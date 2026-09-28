@@ -1,0 +1,10 @@
+apiVersion: v1
+kind: ConfigMap
+metadata: {name: gramly-welcome-web-compression, namespace: gramly-welcome}
+data:
+  compression.conf: |
+    gzip on;
+    gzip_vary on;
+    gzip_min_length 1024;
+    gzip_comp_level 3;
+    gzip_types text/css application/javascript application/json image/svg+xml;

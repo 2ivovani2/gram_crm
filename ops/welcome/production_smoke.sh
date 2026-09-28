@@ -21,7 +21,7 @@ app_html="$(curl --fail --silent --show-error --location --max-time 60 \
 asset_paths="$(grep -Eo '/assets/[^\" ]+\.(js|css)' <<<"${app_html}" | sort -u)"
 [[ -n "${asset_paths}" ]] || { echo "Mini App HTML does not reference built assets." >&2; exit 1; }
 while IFS= read -r asset_path; do
-  curl --fail --silent --show-error --location --max-time 60 \
+  curl --fail --silent --show-error --compressed --location --max-time 60 \
     "https://hello.gramly.tech${asset_path}" >/dev/null
 done <<<"${asset_paths}"
 

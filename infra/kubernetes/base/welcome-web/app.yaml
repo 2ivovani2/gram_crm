@@ -34,10 +34,12 @@ spec:
             requests: {cpu: 50m, memory: 32Mi}
             limits: {cpu: 500m, memory: 128Mi}
           volumeMounts:
+            - {name: compression, mountPath: /etc/nginx/conf.d/compression.conf, subPath: compression.conf, readOnly: true}
             - {name: nginx-cache, mountPath: /var/cache/nginx}
             - {name: nginx-run, mountPath: /var/run}
             - {name: nginx-tmp, mountPath: /tmp}
       volumes:
+        - {name: compression, configMap: {name: gramly-welcome-web-compression}}
         - {name: nginx-cache, emptyDir: {sizeLimit: 64Mi}}
         - {name: nginx-run, emptyDir: {sizeLimit: 8Mi}}
         - {name: nginx-tmp, emptyDir: {sizeLimit: 16Mi}}

@@ -3,6 +3,7 @@ kind: Kustomization
 
 resources:
   - app.yaml
+  - compression.yaml
   - admin-auth.yaml
   - routes.yaml
   - network-policy.yaml
