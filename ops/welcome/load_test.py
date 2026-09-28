@@ -56,6 +56,13 @@ async def fire(
                     "id": f"gramly-load-{update_id}",
                     "question": "staging-load",
                     "options": [],
+                    "total_voter_count": 0,
+                    "is_closed": False,
+                    "is_anonymous": True,
+                    "type": "regular",
+                    "allows_multiple_answers": False,
+                    "allows_revoting": False,
+                    "members_only": False,
                 },
             },
         )

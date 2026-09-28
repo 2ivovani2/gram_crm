@@ -1,12 +1,28 @@
 from __future__ import annotations
 
+import json
 import time
 
 import httpx
 import pytest
+from aiogram.types import Update
 from anyio import EndOfStream
 
 from ops.welcome.load_test import Results, fire, percentile
+
+
+@pytest.mark.asyncio
+async def test_load_update_is_valid_for_event_worker() -> None:
+    async def accept(request: httpx.Request) -> httpx.Response:
+        Update.model_validate(json.loads(request.content))
+        return httpx.Response(200, json={"ok": True})
+
+    results = Results()
+    async with httpx.AsyncClient(transport=httpx.MockTransport(accept)) as client:
+        await fire(client, "https://example.test", "secret", 1, time.perf_counter(), results)
+
+    assert results.accepted == 1
+    assert results.failed == 0
 
 
 def test_percentile_uses_nearest_rank() -> None:
