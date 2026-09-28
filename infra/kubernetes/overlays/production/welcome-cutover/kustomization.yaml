@@ -17,6 +17,9 @@ patches:
       - op: add
         path: /spec/template/spec/imagePullSecrets/-
         value: {name: gramly-forgejo-registry}
+      - op: add
+        path: /spec/progressDeadlineSeconds
+        value: 3600
   - target:
       group: batch
       version: v1
