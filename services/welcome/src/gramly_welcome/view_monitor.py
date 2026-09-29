@@ -63,12 +63,14 @@ async def send_daily() -> None:
             try:
                 await _send(
                     owner.telegram_id,
-                    f"<b>Сводка · {html.escape(report.title)}</b>\n"
-                    f"Подписчики · {subscribers}\n"
-                    f"Рост за 7 дней · {growth}\n"
-                    f"Средние просмотры поста через 24 ч · {views}\n"
+                    f"<b>Сводка · {html.escape(report.title)}</b>\n\n"
+                    f"Подписчики · <b>{subscribers}</b>\n"
+                    f"Рост за 7 дней · <b>{growth}</b>\n"
+                    f"Средние просмотры поста за 24 ч · <b>{views}</b>\n"
                     f"<blockquote>По {report.views_samples_24h or 0} публикациям. "
-                    f"Данные на {report.observed_at:%d.%m.%Y %H:%M} UTC.</blockquote>",
+                    "Показаны текущие просмотры постов за период.</blockquote>\n"
+                    f"<i>Данные на {report.observed_at:%d.%m.%Y %H:%M} UTC</i>",
+                    icon="monitor",
                 )
             except TelegramAPIError as exc:
                 logger.warning("GramlyView monitor delivery failed monitor_id=%s class=%s", row.id, type(exc).__name__)

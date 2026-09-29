@@ -227,6 +227,7 @@ async def _dispatch_batch(limit: int, gate_cache: dict[tuple[int, int], tuple[bo
                     f'<a href="https://t.me/{html.escape(source)}/{post_id}">Открыть публикацию</a>\n'
                     "<blockquote>Найдено среди отслеживаемых публичных каналов GramlyView. "
                     "Это не полный поиск по Telegram.</blockquote>",
+                    icon="mentions",
                 ), timeout=4)
                 sent = True
             except TelegramForbiddenError:
