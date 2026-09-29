@@ -134,9 +134,7 @@ def test_attribution_is_visible_text_not_only_inline_button(monkeypatch: pytest.
         lambda: Settings(view_bot_username="gramly_view_bot"),
     )
     card = attribution("<b>Канал</b>\nНет данных")
-    assert card.endswith(
-        'Аналитика подготовлена в GramlyView · <a href="https://t.me/gramly_view_bot">Открыть бот</a>'
-    )
+    assert card.endswith('<i>GramlyView · <a href="https://t.me/gramly_view_bot">Открыть бот</a></i>')
 
 
 def test_unknown_metrics_are_not_rendered_as_zero() -> None:
@@ -148,9 +146,10 @@ def test_unknown_metrics_are_not_rendered_as_zero() -> None:
         ViewWindows(None, None, None, None, None),
     )
     assert "Канал &amp; друзья" in card
-    assert "Средние просмотры постов за 24 / 48 / 72 ч · нет данных / нет данных / нет данных" in card
-    assert "ER24 · нет данных" in card
-    assert "<blockquote>" in card and "</blockquote>" in card
+    assert "Средние просмотры поста" in card
+    assert all(f"{hours} ч · <b>нет данных</b> · 0 постов" in card for hours in (24, 48, 72))
+    assert "<b>ER за 24 ч</b> · нет данных" in card
+    assert "<blockquote expandable>" in card and "</blockquote>" in card
 
 
 @pytest.mark.asyncio
@@ -277,6 +276,28 @@ def test_report_actions_have_premium_icons_and_navigation() -> None:
         "view:export:-10077", "view:menu",
     }
     assert all(button.icon_custom_emoji_id for button in buttons)
+
+
+def test_view_uses_distinct_icons_for_actions_and_navigation() -> None:
+    from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup
+
+    from gramly_welcome.bot_ui import DEFAULT_PREMIUM_EMOJI
+    from gramly_welcome.view_bot import VIEW_EMOJI, _menu
+
+    menu = _styled_markup(_menu())
+    menu_buttons = [button for row in menu.inline_keyboard for button in row]
+    assert all(button.icon_custom_emoji_id for button in menu_buttons)
+    assert menu_buttons[0].icon_custom_emoji_id == VIEW_EMOJI["analytics"][0]
+    assert menu_buttons[1].icon_custom_emoji_id == VIEW_EMOJI["picture"][0]
+    assert menu_buttons[0].icon_custom_emoji_id != DEFAULT_PREMIUM_EMOJI["analytics"]
+
+    navigation = _styled_markup(InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text="Назад", callback_data="view:menu"),
+        InlineKeyboardButton(text="Далее", callback_data="view:list:key:1"),
+    ]]))
+    assert [button.icon_custom_emoji_id for button in navigation.inline_keyboard[0]] == [
+        VIEW_EMOJI["back"][0], VIEW_EMOJI["next"][0],
+    ]
 
 
 @pytest.mark.asyncio
