@@ -6,23 +6,30 @@ from django.urls import reverse
 @override_settings(
     TELEGRAM_BOT_USERNAME="@gramly_crm_bot",
     GRAMLY_HELLO_BOT_USERNAME="@gramly_welcome_bot",
+    GRAMLY_VIEW_BOT_USERNAME="@gramly_view_bot",
 )
-def test_landing_promotes_welcome_bot(client):
+def test_landing_promotes_hello_and_view_bots(client):
     response = client.get(reverse("landing"))
 
     assert response.status_code == 200
     assert response.context["bot_username"] == "gramly_crm_bot"
     assert response.context["welcome_bot_username"] == "gramly_welcome_bot"
+    assert response.context["view_bot_username"] == "gramly_view_bot"
     assert b"https://t.me/gramly_welcome_bot" in response.content
-    assert "Gramly — персональные приветствия в Telegram" in response.content.decode()
+    assert b"https://t.me/gramly_view_bot?start=from_landing" in response.content
+    assert "Gramly — приветствия и аналитика Telegram-каналов" in response.content.decode()
 
 
-def test_landing_focuses_on_welcome_without_public_crm_access(client):
+def test_landing_presents_hello_and_view_without_public_crm_access(client):
     content = client.get(reverse("landing")).content.decode()
 
-    assert "Каждого нового участника" in content
-    assert "Создать приветствие" in content
-    assert "БАЗА И РАССЫЛКИ" in content
+    assert "Встречайте подписчиков" in content
+    assert "Понимайте канал" in content
+    assert "GRAMLY HELLO" in content
+    assert "GRAMLY VIEW" in content
+    assert "Настроить Hello" in content
+    assert "Анализировать канал" in content
+    assert "Максимальный охват поста" in content
     assert "CRM" not in content
     assert "Защищено · SSO" not in content
 
@@ -136,7 +143,7 @@ def test_private_access_gate_is_disabled_for_crm_runtime(client):
     response = client.get("/", HTTP_HOST="crm.gramly.tech")
 
     assert response.status_code == 200
-    assert "Gramly — персональные приветствия в Telegram" in response.content.decode()
+    assert "Gramly — приветствия и аналитика Telegram-каналов" in response.content.decode()
 
 
 @override_settings(DEBUG=False, ALLOWED_HOSTS=["gramly.tech"])
@@ -160,4 +167,4 @@ def test_public_surface_keeps_landing_available(client):
     response = client.get("/", HTTP_HOST="gramly.tech")
 
     assert response.status_code == 200
-    assert "Gramly — персональные приветствия в Telegram" in response.content.decode()
+    assert "Gramly — приветствия и аналитика Telegram-каналов" in response.content.decode()
