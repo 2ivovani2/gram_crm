@@ -58,7 +58,7 @@ from .view_reports import (
     NetworkMetric,
     ReportPoint,
     ViewReport,
-    network_summary_value,
+    network_period,
     render_network_png,
     render_report_png,
 )
@@ -376,25 +376,8 @@ def _channel_card(
         "",
         f'{_emoji("analytics")} <b>ER за 24 ч</b> · '
         + (f"<b>{windows.er24_percent:.2f}%</b>" if windows.er24_percent is not None else "нет данных"),
-        "<blockquote expandable>Это текущие просмотры постов, опубликованных за указанный период, "
-        "а не просмотры, набранные ровно за 24 / 48 / 72 часа. "
-        "ER = средние просмотры поста за 24 ч / подписчики.",
-        f"Найдено при сборе · <b>{windows.scanned_posts_count}</b> "
-        f"{_plural(windows.scanned_posts_count, 'пост', 'поста', 'постов')}"
-        if windows.observed_at else "Замеры постов ещё не запускались.",
-        "Точные замеры к возрасту поста:",
     ]
-    exact = (
-        (24, windows.exact_views_24h, windows.exact_posts_24h),
-        (48, windows.exact_views_48h, windows.exact_posts_48h),
-        (72, windows.exact_views_72h, windows.exact_posts_72h),
-    )
-    for index, (hours, value, count) in enumerate(exact):
-        branch = "└" if index == 2 else "├"
-        lines.append(f"{branch} {hours} ч · {shown(value)} · {count} "
-                     f"{_plural(count, 'пост', 'поста', 'постов')}")
     lines += [
-        "</blockquote>",
         "",
         f"<i>Подписчики · {observed:%d.%m.%Y %H:%M} UTC</i>",
         "<i>Просмотры · "
@@ -504,6 +487,7 @@ async def _report_for(owner_id: int, channel_id: int) -> ViewReport | None:
         exact_posts_48h=windows.exact_posts_48h,
         exact_posts_72h=windows.exact_posts_72h,
         username=latest.username or None,
+        channel_id=channel_id,
     )
 
 
@@ -568,7 +552,8 @@ async def _network_reports(owner_id: int, ids: list[int]) -> list[ViewReport]:
         except TelegramAPIError:
             return None
 
-    return [report for report in await asyncio.gather(*(one(channel_id) for channel_id in ids[:20]))
+    unique_ids = list(dict.fromkeys(ids))[:20]
+    return [report for report in await asyncio.gather(*(one(channel_id) for channel_id in unique_ids))
             if report is not None]
 
 
@@ -651,29 +636,26 @@ async def _send_batch_summary(
         f"<b>Сеть · {len(reports)} каналов</b>",
         f"Подписчики · <b>{total}</b> · {len(subscribers)}/{len(reports)} каналов",
         "",
-        f'{_emoji("views")} <b>Средние просмотры поста</b>',
+        f'{_emoji("views")} <b>Просмотры сетки</b>',
     ]
     for hours in (24, 48, 72):
-        measured = [
-            (getattr(report, f"views_{hours}h"), getattr(report, f"views_samples_{hours}h"))
-            for report in reports
-        ]
-        valid = [(value, count) for value, count in measured if value is not None and count > 0]
-        count = sum(count for _, count in valid)
-        average = round(sum(value * count for value, count in valid) / count) if count else None
-        shown = f"{average:,}".replace(",", " ") if average is not None else "нет данных"
+        period = network_period(reports, hours)
+        shown = f"{period.views:,}".replace(",", " ") if period.views is not None else "нет данных"
         lines.append(f"{'└' if hours == 72 else '├'} {hours} ч · <b>{shown}</b> · "
-                     f"{count} {_plural(count, 'пост', 'поста', 'постов')} / "
-                     f"{len(valid)} {_plural(len(valid), 'канал', 'канала', 'каналов')}")
-    er = network_summary_value(reports, "er")
-    lines += ["", f'{_emoji("analytics")} <b>ER за 24 ч</b> · '
-              + (f"<b>{er:.2f}%</b>" if er is not None else "нет данных")]
-    scanned = sum(report.scanned_posts_count for report in reports)
-    lines.append(f"<blockquote>Найдено при сборе: {scanned} постов. Показаны текущие просмотры постов, "
-                 "вышедших за указанный период; это не просмотры, набранные за 24/48/72 часа.</blockquote>")
+                     f"{period.channels}/{len(reports)} каналов")
+    lines += ["", f'{_emoji("analytics")} <b>ER сетки</b>']
+    for hours in (24, 48, 72):
+        period = network_period(reports, hours)
+        shown = f"{period.er:.2f}%" if period.er is not None else "нет данных"
+        lines.append(f"{'└' if hours == 72 else '├'} {hours} ч · <b>{shown}</b> · "
+                     f"{period.er_channels}/{len(reports)} каналов")
     if failures:
-        lines.append(f"Не удалось проверить {len(failures)}: {', '.join(html.escape(item[:35]) for item in failures[:3])}"
-                     + (" и другие" if len(failures) > 3 else ""))
+        lines.append(f"Не удалось проверить {len(failures)}: "
+                     + ", ".join(html.escape(item[:35]) for item in failures))
+    reported_ids = {report.channel_id for report in reports if report.channel_id is not None}
+    missing_ids = [channel_id for channel_id in ids if reported_ids and channel_id not in reported_ids]
+    if missing_ids:
+        lines.append("Не вошли в расчёт: " + ", ".join(f"ID {channel_id}" for channel_id in missing_ids))
     if overflow:
         lines.append(f"Ещё {overflow} {_plural(overflow, 'ссылка', 'ссылки', 'ссылок')} "
                      f"вне лимита {MAX_CHANNELS}; пришлите их отдельно.")
@@ -1061,7 +1043,7 @@ async def _analyze(chat_id: int, owner_id: int, query: str) -> list[int]:
     succeeded = failed = 0
     fresh_deadline = asyncio.get_running_loop().time() + (90 if batch else 30)
     for index, target in enumerate(targets, 1):
-        target_label = "Закрытый канал" if parse_invites(target) else html.escape(target)
+        target_label = f"Закрытый канал №{index}" if parse_invites(target) else target
         try:
             private_post = PRIVATE_POST_PATTERN.fullmatch(target)
             invites = parse_invites(target)
@@ -1121,20 +1103,20 @@ async def _analyze(chat_id: int, owner_id: int, query: str) -> list[int]:
             failures.append(target_label)
             reason = str(exc) if isinstance(exc, PrivateChannelError) else "Это не канал"
             if not batch:
-                await _send(chat_id, f"<b>Не удалось открыть канал</b>\n{target_label} · {html.escape(reason)}",
+                await _send(chat_id, f"<b>Не удалось открыть канал</b>\n{html.escape(target_label)} · {html.escape(reason)}",
                             icon="warning")
         except TelegramAPIError:
             failed += 1
             failures.append(target_label)
             if not batch:
-                await _send(chat_id, f"<b>Нет данных канала</b>\n{target_label} · проверьте ссылку и доступ.",
+                await _send(chat_id, f"<b>Нет данных канала</b>\n{html.escape(target_label)} · проверьте ссылку и доступ.",
                             icon="warning")
         except Exception as exc:
             failed += 1
             failures.append(target_label)
             logger.error("GramlyView analysis failed owner_id=%s class=%s", owner_id, type(exc).__name__)
             if not batch:
-                await _send(chat_id, f"<b>Анализ не завершён</b>\n{target_label} · попробуйте позже.",
+                await _send(chat_id, f"<b>Анализ не завершён</b>\n{html.escape(target_label)} · попробуйте позже.",
                             icon="warning")
         if isinstance(progress, Message) and index % 5 == 0 and index < len(targets):
             status = _caption(f"<b>Проверено {index} из {len(targets)} каналов</b>", "timer")
@@ -1961,7 +1943,9 @@ async def process_view_update(payload: dict[str, Any]) -> None:
             "<b>Как считаются показатели</b>\n"
             "Подписчики — текущий счётчик Telegram. Основные просмотры за 24/48/72 часа — "
             "средние <b>текущие</b> просмотры постов, опубликованных за соответствующий период. "
-            "ER24 — среднее по постам за сутки, делённое на число подписчиков.\n"
+            "ER канала — среднее по постам, делённое на число подписчиков.\n"
+            "В сетке просмотры каналов суммируются, а ER — сумма просмотров, "
+            "делённая на сумму подписчиков тех же каналов. Каналы без данных в дробь не входят.\n"
             "<blockquote>Точные просмотры к возрасту поста 24/48/72 часа — отдельные замеры. "
             "Их прошлые значения нельзя восстановить; без замеров пишем «нет данных».</blockquote>",
             icon="help",
