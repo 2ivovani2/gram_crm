@@ -17,6 +17,21 @@ test("Business editor saves ten welcome messages and prevents an eleventh", asyn
   expect(saves[0].data.steps).toHaveLength(10);
 });
 
+test("Business editor keeps ten files and rejects the eleventh", async ({ page }) => {
+  const { saves } = await ownerSetup(page, { maxSteps: 10, maxFiles: 10 });
+  const files = Array.from({ length: 10 }, (_, index) => ({
+    name: `photo-${index + 1}.png`, mimeType: "image/png", buffer: png,
+  }));
+  await page.getByLabel("Добавить файлы", { exact: true }).setInputFiles(files);
+  await expect(page.locator(".media-item")).toHaveCount(10);
+  await page.getByLabel("Добавить файлы", { exact: true }).setInputFiles({
+    name: "extra.png", mimeType: "image/png", buffer: png,
+  });
+  await expect(page.getByRole("alert")).toContainText("осталось мест для 0 файлов");
+  await page.getByRole("button", { name: "Сохранить черновик", exact: true }).click();
+  expect(saves[0].data.steps[0].attachments).toHaveLength(10);
+});
+
 test("Free owner sees all saved steps but cannot republish a long version", async ({ page }) => {
   await ownerSetup(page, { maxSteps: 5, initialSteps: 10 });
   await expect(page.getByText(/Business закончился: новые приветствия/)).toBeVisible();

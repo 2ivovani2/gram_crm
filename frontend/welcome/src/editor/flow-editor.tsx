@@ -201,7 +201,9 @@ export function FlowEditor({
     <section className="flow-workspace" ref={workspace}>
       {doc && chain && (chain.steps.length > doc.flow.max_steps || chain.steps.reduce((n, step) => n + step.attachments.length, 0) > doc.flow.max_files) && (
         <p className="composer-error" role="status">
-          Business закончился: новые доставки используют первые 5 сообщений приветствия и первые 5 файлов цепочки.
+          {doc.flow.kind === "welcome"
+            ? "Business закончился: новые приветствия отправляют первые 5 сообщений и первые 5 файлов цепочки. "
+            : "Business закончился: новые прощания отправляют первые 5 файлов цепочки. "}
           Сохранить новую версию можно после продления Business или сокращения содержимого до лимита Free.
           Уже начатые доставки завершатся полностью.
         </p>
