@@ -41,6 +41,7 @@ class ViewReport:
     exact_posts_24h: int = 0
     exact_posts_48h: int = 0
     exact_posts_72h: int = 0
+    views_observed_at: datetime | None = None
     username: str | None = None
     channel_id: int | None = None
 
@@ -131,19 +132,23 @@ def render_report_png(report: ViewReport, *, bot_username: str = "gramly_view_bo
     draw.line((56, 192, 1144, 192), fill=RULE, width=2)
     draw.text((56, 223), "ПОДПИСЧИКИ", font=_font(20, bold=True), fill=MUTED)
     draw.text((56, 258), _number(report.subscribers), font=_font(72 if report.subscribers is not None else 37, bold=True), fill=PAPER)
-    draw.text((650, 223), "ПОСТЫ ЗА 24 Ч · СРЕДНИЕ ПРОСМОТРЫ", font=_font(19, bold=True), fill=MUTED)
+    draw.text((650, 223), "ПОСТЫ ЗА 24 Ч · МАКС. ОХВАТ", font=_font(19, bold=True), fill=MUTED)
     draw.text((650, 269), _number(report.views_24h), font=_font(55 if report.views_24h is not None else 34, bold=True), fill=PAPER)
     if report.views_samples_24h is not None:
         draw.text((650, 344), f"Постов в периоде: {report.views_samples_24h}", font=_font(20), fill=MUTED)
+    if report.views_observed_at is not None:
+        draw.text((650, 374), f"Замер: {report.views_observed_at:%d.%m.%Y %H:%M} UTC", font=_font(18), fill=MUTED)
     draw.line((56, 407, 1144, 407), fill=RULE, width=2)
     details = (
-        ("ПОСТЫ ЗА 48 Ч", _number(report.views_48h)),
-        ("ПОСТЫ ЗА 72 Ч", _number(report.views_72h)),
-        ("ER24", f"{report.er24:.2f}%" if report.er24 is not None else "нет данных"),
+        ("МАКС. ОХВАТ · 48 Ч", _number(report.views_48h), report.views_samples_48h),
+        ("МАКС. ОХВАТ · 72 Ч", _number(report.views_72h), report.views_samples_72h),
+        ("ER24", f"{report.er24:.2f}%" if report.er24 is not None else "нет данных", None),
     )
-    for x, (label, value) in zip((56, 439, 817), details, strict=True):
+    for x, (label, value, count) in zip((56, 439, 817), details, strict=True):
         draw.text((x, 439), label, font=_font(18, bold=True), fill=MUTED)
         draw.text((x, 476), value, font=_font(34 if value != "нет данных" else 26, bold=True), fill=LIME if label == "ER24" else PAPER)
+        if count is not None:
+            draw.text((x, 521), f"Постов: {count}", font=_font(18), fill=MUTED)
     draw.text((56, 560), "ИСТОРИЯ ПОДПИСЧИКОВ", font=_font(19, bold=True), fill=MUTED)
     points = report.points[-30:]
     if len(points) >= 2:
@@ -237,7 +242,7 @@ def render_network_png(
         draw.text((56, 270), "ТОЛЬКО ОТСЛЕЖИВАЕМЫЕ ПУБЛИЧНЫЕ КАНАЛЫ", font=_font(17), fill=MUTED)
     draw.line((56, 300, 1144, 300), fill=RULE, width=2)
     draw.text((56, 315), "КАНАЛ", font=_font(17, bold=True), fill=MUTED)
-    row_label = {"views": "ПРОСМОТРЫ ПОСТА · 24 Ч", "er": "ER КАНАЛА · 24 Ч"}.get(metric, labels[metric][0].upper())
+    row_label = {"views": "МАКС. ОХВАТ · 24 Ч", "er": "ER КАНАЛА · 24 Ч"}.get(metric, labels[metric][0].upper())
     draw.text((850, 315), row_label, font=_font(17, bold=True), fill=MUTED)
     for index, report in enumerate(rows):
         y = 350 + index * 66

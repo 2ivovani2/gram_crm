@@ -14,6 +14,7 @@ type Document = {
     bot_username: string;
     channel_ids: number[];
     max_steps: number;
+    max_files: number;
   };
   version: {
     id: number;
@@ -99,7 +100,7 @@ export function FlowEditor({
   }, [dirty]);
   const save = async (): Promise<Document | null> => {
     if (!chain || !doc) return null;
-    const problem = validateChain(chain, doc.flow.max_steps);
+    const problem = validateChain(chain, doc.flow.max_steps, doc.flow.max_files);
     if (problem) {
       setError(problem);
       setPage("edit");
@@ -137,7 +138,7 @@ export function FlowEditor({
     if (dirty) {
       if (!(await save())) return;
     } else if (chain) {
-      const problem = validateChain(chain, doc?.flow.max_steps || 5);
+      const problem = validateChain(chain, doc?.flow.max_steps || 5, doc?.flow.max_files || 5);
       if (problem) {
         setError(problem);
         return;
@@ -198,10 +199,12 @@ export function FlowEditor({
     );
   return (
     <section className="flow-workspace" ref={workspace}>
-      {doc && chain && chain.steps.length > doc.flow.max_steps && (
+      {doc && chain && (chain.steps.length > doc.flow.max_steps || chain.steps.reduce((n, step) => n + step.attachments.length, 0) > doc.flow.max_files) && (
         <p className="composer-error" role="status">
-          Business закончился: новые приветствия отправляют первые 5 сообщений.
-          Сохранить новую версию можно после продления Business или сокращения цепочки до 5 сообщений.
+          {doc.flow.kind === "welcome"
+            ? "Business закончился: новые приветствия отправляют первые 5 сообщений и первые 5 файлов цепочки. "
+            : "Business закончился: новые прощания отправляют первые 5 файлов цепочки. "}
+          Сохранить новую версию можно после продления Business или сокращения содержимого до лимита Free.
           Уже начатые доставки завершатся полностью.
         </p>
       )}
@@ -295,6 +298,7 @@ export function FlowEditor({
                     onChange={setChain}
                     scope="owner"
                     maxSteps={doc.flow.max_steps}
+                    maxFiles={doc.flow.max_files}
                     onBusyChange={setUploading}
                   />
                 </div>

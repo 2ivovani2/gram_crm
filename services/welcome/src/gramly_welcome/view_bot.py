@@ -38,7 +38,6 @@ from .config import get_settings
 from .crypto import TokenKeyring
 from .db import session_factory
 from .models import (
-    OwnerServiceActivity,
     ViewChannelSnapshot,
     ViewCollection,
     ViewCollectionClaim,
@@ -361,7 +360,7 @@ def _channel_card(
         f'<b><a href="{link}">{safe_name}</a></b>' if link else f"<b>{safe_name}</b> · закрытый канал",
         f"Подписчики · <b>{shown(members)}</b>",
         "",
-        f'{_emoji("views")} <b>Средние просмотры поста</b>',
+        f'{_emoji("views")} <b>Максимальный охват поста</b>',
     ]
     periods = (
         (24, windows.views_24h, windows.posts_24h),
@@ -486,6 +485,7 @@ async def _report_for(owner_id: int, channel_id: int) -> ViewReport | None:
         exact_posts_24h=windows.exact_posts_24h,
         exact_posts_48h=windows.exact_posts_48h,
         exact_posts_72h=windows.exact_posts_72h,
+        views_observed_at=windows.observed_at,
         username=latest.username or None,
         channel_id=channel_id,
     )
@@ -705,7 +705,7 @@ async def _handle_cpm_text(chat_id: int, owner_id: int, action: str, text: str) 
     await _send(
         chat_id,
         f"<b>Цена рекламы · {html.escape(report.title)}</b>\n\n"
-        f"Средние просмотры поста за 24 ч · <b>{report.views_24h:,}</b>\n"
+        f"Максимальный охват поста за 24 ч · <b>{report.views_24h:,}</b>\n"
         f"Ваш CPM · <b>{cpm:g} ₽</b> / 1 000 просмотров\n"
         f"Ориентир · <b>{estimate:,.2f} ₽</b>".replace(",", " ")
         + f"\n<blockquote>{report.views_samples_24h or 0} постов в выборке. "
@@ -1527,50 +1527,28 @@ async def _handle_collection_text(chat_id: int, owner_id: int, text: str) -> boo
     return False
 
 
-async def _maybe_offer_hello(chat_id: int, owner_id: int) -> None:
+async def _send_hello_promo(chat_id: int) -> None:
     settings = get_settings()
     if not settings.interface_bot_username:
         return
-    now = datetime.now(UTC)
-    async with session_factory() as session, session.begin():
-        activity = await session.scalar(
-            select(OwnerServiceActivity)
-            .where(
-                OwnerServiceActivity.owner_id == owner_id,
-                OwnerServiceActivity.service == "view",
-            )
-            .with_for_update()
-        )
-        hello = await session.scalar(
-            select(OwnerServiceActivity.id).where(
-                OwnerServiceActivity.owner_id == owner_id,
-                OwnerServiceActivity.service == "hello",
-            )
-        )
-        if (
-            activity is None
-            or hello is not None
-            or activity.cross_offer_hidden
-            or (activity.cross_offer_at and activity.cross_offer_at > now - timedelta(days=30))
-        ):
-            return
-        activity.cross_offer_at = now
     keyboard = InlineKeyboardMarkup(
         inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="Открыть Gramly Hello",
-                    url=f"https://t.me/{settings.interface_bot_username.lstrip('@')}?start=from_view",
-                )
-            ],
-            [InlineKeyboardButton(text="Скрыть предложение", callback_data="view:hide_offer")],
+            [InlineKeyboardButton(
+                text="Настроить приветствие",
+                url=f"https://t.me/{settings.interface_bot_username.lstrip('@')}?start=from_view",
+            )],
         ]
     )
-    await _send(
-        chat_id,
-        "<b>Ещё есть Gramly Hello</b>\nОн встречает новых участников канала персональными сообщениями.",
-        keyboard=keyboard,
-    )
+    try:
+        await _send(
+            chat_id,
+            "<b>Канал измерен. Встретьте нового подписчика красиво.</b>\n"
+            "Gramly Hello отправит персональное приветствие с медиа и кнопками, "
+            "когда человек подаст заявку.",
+            keyboard=keyboard, icon="mascot",
+        )
+    except TelegramAPIError:
+        logger.warning("Gramly Hello offer was not delivered chat_id=%s", chat_id)
 
 
 async def process_view_update(payload: dict[str, Any]) -> None:
@@ -1637,32 +1615,25 @@ async def process_view_update(payload: dict[str, Any]) -> None:
             if state and pending:
                 state.pending_query = ""
                 await session.commit()
+        analyzed = False
         if pending:
             if pending.startswith("sealed:"):
                 pending = TokenKeyring.parse(get_settings().token_encryption_keys).decrypt(pending[7:])
             if pending.startswith("private:") and pending[8:].lstrip("-").isdigit():
-                await _analyze_private(chat_id, owner_id, int(pending[8:]))
+                analyzed = await _analyze_private(chat_id, owner_id, int(pending[8:]))
             elif not await _handle_collection_text(chat_id, owner_id, pending):
-                await _analyze(chat_id, owner_id, pending)
+                analyzed = bool(await _analyze(chat_id, owner_id, pending))
         else:
             await _send(
                 chat_id,
                 "Подписка подтверждена. Отправьте @канал, ссылку на публикацию или список каналов.",
                 keyboard=_menu(),
             )
-        await _maybe_offer_hello(chat_id, owner_id)
+        if analyzed:
+            await _send_hello_promo(chat_id)
         return
     if data == "view:hide_offer":
-        async with session_factory() as session, session.begin():
-            activity = await session.scalar(
-                select(OwnerServiceActivity).where(
-                    OwnerServiceActivity.owner_id == owner_id,
-                    OwnerServiceActivity.service == "view",
-                )
-            )
-            if activity:
-                activity.cross_offer_hidden = True
-        await _send(chat_id, "Больше не будем предлагать Gramly Hello. Ссылка на него остаётся в меню.")
+        await _send(chat_id, "Gramly Hello доступен в меню.")
         return
     pending_query = f"private:{private_origin_id}" if private_origin_id else query
     if not await _gate(chat_id, owner_id, pending_query if not pending_query.startswith("/start") else ""):
@@ -1942,9 +1913,9 @@ async def process_view_update(payload: dict[str, Any]) -> None:
             chat_id,
             "<b>Как считаются показатели</b>\n"
             "Подписчики — текущий счётчик Telegram. Основные просмотры за 24/48/72 часа — "
-            "средние <b>текущие</b> просмотры постов, опубликованных за соответствующий период. "
-            "ER канала — среднее по постам, делённое на число подписчиков.\n"
-            "В сетке просмотры каналов суммируются, а ER — сумма просмотров, "
+            "максимальные <b>текущие</b> просмотры одного поста, опубликованного за соответствующий период. "
+            "ER канала — этот максимум, делённый на число подписчиков.\n"
+            "В сетке максимумы каналов суммируются, а ER — эта сумма, "
             "делённая на сумму подписчиков тех же каналов. Каналы без данных в дробь не входят.\n"
             "<blockquote>Точные просмотры к возрасту поста 24/48/72 часа — отдельные замеры. "
             "Их прошлые значения нельзя восстановить; без замеров пишем «нет данных».</blockquote>",
@@ -1998,10 +1969,9 @@ async def process_view_update(payload: dict[str, Any]) -> None:
             "или список ссылок. Для сети покажем одну сводку и картинку.</blockquote>",
             keyboard=_menu(), icon="wave",
         )
-        if text.startswith("/start"):
-            await _maybe_offer_hello(chat_id, owner_id)
     elif private_origin_id:
-        await _analyze_private(chat_id, owner_id, private_origin_id)
+        if await _analyze_private(chat_id, owner_id, private_origin_id):
+            await _send_hello_promo(chat_id)
     elif query:
         async with session_factory() as session:
             state = await session.get(ViewUserState, owner_id)
@@ -2014,8 +1984,11 @@ async def process_view_update(payload: dict[str, Any]) -> None:
             successful_ids = await _analyze(chat_id, owner_id, query)
             if len(successful_ids) == 1:
                 await _send_report_image(chat_id, owner_id, successful_ids[0])
+            if successful_ids:
+                await _send_hello_promo(chat_id)
         elif not await _handle_collection_text(chat_id, owner_id, query):
-            await _analyze(chat_id, owner_id, query)
+            if await _analyze(chat_id, owner_id, query):
+                await _send_hello_promo(chat_id)
     else:
         await _send(
             chat_id, "Перешлите публикацию или отправьте ссылку на публичный либо закрытый канал.", keyboard=_menu()

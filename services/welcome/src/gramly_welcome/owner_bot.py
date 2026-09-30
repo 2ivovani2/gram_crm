@@ -35,7 +35,7 @@ from aiogram.types import (
 from aiogram.types import (
     InlineKeyboardButton as TelegramInlineKeyboardButton,
 )
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from .billing import create_crypto_checkout, create_stars_checkout, settle_stars_payment
@@ -55,6 +55,7 @@ from .config import Settings, get_settings
 from .content_compiler import AttachmentSpec, compile_step
 from .content_service import (
     ContentValidationError,
+    _flow_usage,
     add_draft_step,
     clone_bot_configuration,
     copy_step,
@@ -65,6 +66,7 @@ from .content_service import (
     flow_timeline_seconds,
     move_step,
     open_draft,
+    owner_flow_attachment_limit,
     owner_flow_step_limit,
     publish_draft,
     replace_draft_step,
@@ -92,6 +94,7 @@ from .learning import schedule_learning_notifications
 from .message_catalog import install_template
 from .models import (
     Channel,
+    ContentAttachment,
     ContentFlow,
     FlowChannelAssignment,
     ManagedBot,
@@ -1292,6 +1295,8 @@ async def send_chain_editor(
     async with session_factory() as session:
         snapshot = await draft_snapshot(session, owner.id, version_id)
         max_steps = await owner_flow_step_limit(session, owner.id, snapshot.flow.kind)
+        max_files = await owner_flow_attachment_limit(session, owner.id)
+        _, used_files = await _flow_usage(session, version_id)
         bot = await session.get(ManagedBot, snapshot.flow.bot_id)
         channel_query = select(Channel).where(
             Channel.bot_id == snapshot.flow.bot_id,
@@ -1314,10 +1319,13 @@ async def send_chain_editor(
         f"\nЧерновик версии <b>{snapshot.version.version}</b>",
         f"Первое сообщение: <b>{_format_delay(snapshot.version.first_delay_seconds)}</b>",
     ]
-    lines.append(f"Лимит цепочки: до {max_steps} сообщений и до 5 файлов.")
+    lines.append(f"Лимит цепочки: до {max_steps} сообщений и до {max_files} файлов.")
     if len(snapshot.steps) > max_steps:
         lines.append("⚠️ Business закончился: новые приветствия отправляют первые 5 сообщений. "
                      "Для сохранения полной цепочки и отправки всех шагов продлите Business.")
+    if used_files > max_files:
+        lines.append("⚠️ Business закончился: новые доставки используют первые 5 файлов. "
+                     "Для отправки всех вложений продлите Business.")
     if not is_farewell:
         timeline = flow_timeline_seconds(snapshot.version, snapshot.steps)
         if timeline <= JOIN_REQUEST_MAX_TIMELINE_SECONDS:
@@ -1451,6 +1459,8 @@ async def add_chain_step(callback: CallbackQuery, owner: Owner, state: FSMContex
         async with session_factory() as session:
             snapshot = await draft_snapshot(session, owner.id, version_id)
             max_steps = await owner_flow_step_limit(session, owner.id, snapshot.flow.kind)
+            max_files = await owner_flow_attachment_limit(session, owner.id)
+            _, used_files = await _flow_usage(session, version_id)
     except ContentValidationError:
         await callback.answer("Черновик уже недоступен.", show_alert=True)
         return
@@ -1468,6 +1478,7 @@ async def add_chain_step(callback: CallbackQuery, owner: Owner, state: FSMContex
             "composer_mode": "add",
             "composer_items": [],
             "composer_attachments": [],
+            "composer_max_files": max(0, max_files - used_files),
         }
     )
     await owner_answer(
@@ -1499,7 +1510,8 @@ def _composer_summary(data: dict[str, Any]) -> str:
     text_count = sum(1 for item in items if item.get("kind") == "message")
     return (
         f"Сейчас в шаге: <b>{text_count}</b> текстовых элементов и "
-        f"<b>{len(attachments)}</b> файлов."
+        f"<b>{len(attachments)}</b> файлов. "
+        f"Мест для файлов: <b>{max(0, int(data.get('composer_max_files', 5)) - len(attachments))}</b>."
     )
 
 
@@ -1591,43 +1603,9 @@ async def receive_welcome(message: Message, owner: Owner, state: FSMContext) -> 
         data = await state.get_data()
         composer_items = list(data.get("composer_items") or [])
         composer_attachments = list(data.get("composer_attachments") or [])
-        if message.media_group_id:
-            if message.content_type not in {"photo", "video", "audio", "document"} or not media:
-                raise ValueError("Этот тип вложения нельзя сохранить внутри Telegram-альбома.")
-            current = await state.get_data()
-            current_group = str(current.get("album_group") or "")
-            if current_group and current_group != message.media_group_id:
-                raise ValueError("Дождитесь сохранения предыдущего альбома.")
-            album_items = list(current.get("album_items") or [])
-            album_items.append(
-                {"payload": payload, "media": _merge_attachment_payload(media, payload)}
-            )
-            await state.update_data(
-                album_group=message.media_group_id,
-                album_items=album_items,
-                album_last_message_id=message.message_id,
-            )
-            await asyncio.sleep(2)
-            latest = await state.get_data()
-            if int(latest.get("album_last_message_id") or 0) != message.message_id:
-                return
-            collected = list(latest.get("album_items") or [])
-            latest_items = list(latest.get("composer_items") or [])
-            latest_attachments = list(latest.get("composer_attachments") or [])
-            for item in collected:
-                attachment_index = len(latest_attachments)
-                latest_attachments.append(item["media"])
-                latest_items.append(
-                    {"kind": "attachment", "attachment_index": attachment_index}
-                )
-            await state.update_data(
-                composer_items=latest_items,
-                composer_attachments=latest_attachments,
-                album_group=None,
-                album_items=[],
-                album_last_message_id=None,
-            )
-        elif media:
+        if media and len(composer_attachments) >= int(data.get("composer_max_files", 5)):
+            raise ContentValidationError("Лимит файлов цепочки исчерпан. Удалите вложение или продлите Business.")
+        if media:
             attachment_index = len(composer_attachments)
             composer_attachments.append(_merge_attachment_payload(media, payload))
             composer_items.append(
@@ -1643,6 +1621,8 @@ async def receive_welcome(message: Message, owner: Owner, state: FSMContext) -> 
         if imported_keyboard:
             await state.update_data(composer_keyboard=imported_keyboard)
     except (ValueError, MediaTooLargeError, ContentValidationError) as exc:
+        if media:
+            await storage.delete_many([str(media["storage_key"])])
         await owner_answer(message, f"⚠️ {exc}")
         return
     except Exception:
@@ -1947,6 +1927,11 @@ async def replace_chain_step(callback: CallbackQuery, owner: Owner, state: FSMCo
     try:
         async with session_factory() as session:
             snapshot = await draft_snapshot(session, owner.id, version_id)
+            max_files = await owner_flow_attachment_limit(session, owner.id)
+            _, used_files = await _flow_usage(session, version_id)
+            old_files = int(await session.scalar(
+                select(func.count(ContentAttachment.id)).where(ContentAttachment.step_id == step_id)
+            ) or 0)
     except ContentValidationError:
         await callback.answer("Черновик уже недоступен.", show_alert=True)
         return
@@ -1962,6 +1947,7 @@ async def replace_chain_step(callback: CallbackQuery, owner: Owner, state: FSMCo
             "composer_mode": "replace",
             "composer_items": [],
             "composer_attachments": [],
+            "composer_max_files": max(0, max_files - used_files + old_files),
         }
     )
     await owner_answer(

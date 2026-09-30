@@ -46,6 +46,7 @@ MAX_KEYBOARD_URL_LENGTH = 1024
 MAX_FLOW_STEPS = 5
 MAX_BUSINESS_WELCOME_STEPS = 10
 MAX_FLOW_ATTACHMENTS = 5
+MAX_BUSINESS_FLOW_ATTACHMENTS = 10
 
 
 def flow_step_limit(kind: str, plan_slug: str | None) -> int:
@@ -55,6 +56,15 @@ def flow_step_limit(kind: str, plan_slug: str | None) -> int:
 async def owner_flow_step_limit(session: AsyncSession, owner_id: int, kind: str) -> int:
     access = await access_for_owner(session, owner_id)
     return flow_step_limit(kind, access.plan_slug)
+
+
+def flow_attachment_limit(plan_slug: str | None) -> int:
+    return MAX_BUSINESS_FLOW_ATTACHMENTS if plan_slug == "business" else MAX_FLOW_ATTACHMENTS
+
+
+async def owner_flow_attachment_limit(session: AsyncSession, owner_id: int) -> int:
+    access = await access_for_owner(session, owner_id)
+    return flow_attachment_limit(access.plan_slug)
 
 
 async def has_long_published_welcome(session: AsyncSession, owner_id: int) -> bool:
@@ -90,15 +100,18 @@ async def _flow_usage(session: AsyncSession, version_id: int) -> tuple[int, int]
     return step_count, attachment_count
 
 
-def _validate_flow_limits(step_count: int, attachment_count: int, *, max_steps: int = MAX_FLOW_STEPS) -> None:
+def _validate_flow_limits(
+    step_count: int, attachment_count: int, *,
+    max_steps: int = MAX_FLOW_STEPS, max_attachments: int = MAX_FLOW_ATTACHMENTS,
+) -> None:
     if step_count > max_steps:
         raise ContentValidationError(
             f"В одной цепочке можно сохранить не более {max_steps} сообщений"
             + (". Для 6–10 сообщений требуется Business" if max_steps == MAX_FLOW_STEPS else "")
         )
-    if attachment_count > MAX_FLOW_ATTACHMENTS:
+    if attachment_count > max_attachments:
         raise ContentValidationError(
-            f"В одной цепочке можно сохранить не более {MAX_FLOW_ATTACHMENTS} файлов"
+            f"В одной цепочке можно сохранить не более {max_attachments} файлов"
         )
 
 
@@ -619,7 +632,8 @@ async def add_draft_step(
     if flow is None:
         raise ContentValidationError("Content flow was not found")
     _validate_flow_limits(step_count + 1, attachment_count + len(attachments),
-                          max_steps=await owner_flow_step_limit(session, owner_id, flow.kind))
+                          max_steps=await owner_flow_step_limit(session, owner_id, flow.kind),
+                          max_attachments=await owner_flow_attachment_limit(session, owner_id))
     max_position = await session.scalar(
         select(func.max(ContentStep.position)).where(ContentStep.version_id == version.id)
     )
@@ -767,7 +781,8 @@ async def copy_step(session: AsyncSession, owner_id: int, step_id: int) -> Conte
     if flow is None:
         raise ContentValidationError("Content flow was not found")
     _validate_flow_limits(step_count + 1, attachment_count + copied_attachment_count,
-                          max_steps=await owner_flow_step_limit(session, owner_id, flow.kind))
+                          max_steps=await owner_flow_step_limit(session, owner_id, flow.kind),
+                          max_attachments=await owner_flow_attachment_limit(session, owner_id))
     await session.execute(
         update(ContentStep)
         .where(
@@ -830,6 +845,7 @@ async def replace_draft_step(
         step_count,
         attachment_count - len(old_attachments) + len(attachments),
         max_steps=await owner_flow_step_limit(session, owner_id, flow.kind),
+        max_attachments=await owner_flow_attachment_limit(session, owner_id),
     )
     candidate_keys = [item.storage_key for item in old_attachments]
     await session.execute(
@@ -1051,7 +1067,8 @@ async def publish_draft(session: AsyncSession, owner_id: int, version_id: int) -
         or 0
     )
     _validate_flow_limits(len(steps), attachment_count,
-                          max_steps=await owner_flow_step_limit(session, owner_id, flow.kind))
+                          max_steps=await owner_flow_step_limit(session, owner_id, flow.kind),
+                          max_attachments=await owner_flow_attachment_limit(session, owner_id))
     for step in steps[:-1]:
         if not 0 <= step.delay_after_seconds <= MAX_DELAY_SECONDS:
             raise ContentValidationError("Every non-final step needs a 0s–180d delay")

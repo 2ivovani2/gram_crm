@@ -14,9 +14,11 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from gramly_welcome import flow_delivery
 from gramly_welcome.catalog_starters import starter_entries
+from gramly_welcome.content_compiler import AttachmentSpec, CompiledOperation, compile_step
 from gramly_welcome.content_service import (
     ContentValidationError,
     _validate_flow_limits,
+    flow_attachment_limit,
     flow_step_limit,
     flow_timeline_seconds,
 )
@@ -47,11 +49,13 @@ from gramly_welcome.models import (
 )
 def test_step_limit_only_expands_business_welcome(kind: str, plan: str, limit: int) -> None:
     assert flow_step_limit(kind, plan) == limit
-    _validate_flow_limits(limit, 5, max_steps=limit)
+    max_files = flow_attachment_limit(plan)
+    assert max_files == (10 if plan == "business" else 5)
+    _validate_flow_limits(limit, max_files, max_steps=limit, max_attachments=max_files)
     with pytest.raises(ContentValidationError, match=f"не более {limit} сообщений"):
         _validate_flow_limits(limit + 1, 0, max_steps=limit)
-    with pytest.raises(ContentValidationError, match="не более 5 файлов"):
-        _validate_flow_limits(1, 6, max_steps=limit)
+    with pytest.raises(ContentValidationError, match=f"не более {max_files} файлов"):
+        _validate_flow_limits(1, max_files + 1, max_steps=limit, max_attachments=max_files)
 
 
 def test_editor_schema_allows_ten_but_not_eleven_steps() -> None:
@@ -83,6 +87,61 @@ def test_long_catalog_template_requires_business_welcome(count: int) -> None:
             {**base, "kind": "welcome", "requires_business": True,
              "spec": {"steps": [{"payload": {"text": "Привет"}}] * 11}}
         )
+
+
+@pytest.mark.parametrize("kind", ["welcome", "farewell"])
+def test_template_with_ten_files_requires_business(kind: str) -> None:
+    base = starter_entries()[0]
+    files = [{"media_type": "photo", "storage_key": f"catalog/photo-{index}"}
+             for index in range(10)]
+    spec = {"steps": [{"payload": {"text": "Привет"}, "attachments": files}]}
+    entry = CatalogEntry.model_validate({**base, "kind": kind, "requires_business": True, "spec": spec})
+    assert len(entry.spec.steps[0].attachments) == 10
+    with pytest.raises(ValidationError, match="только для Business"):
+        CatalogEntry.model_validate({**base, "kind": kind, "requires_business": False, "spec": spec})
+    with pytest.raises(ValidationError):
+        CatalogEntry.model_validate({**base, "kind": kind, "requires_business": True,
+                                     "spec": {"steps": [{"payload": {"text": "Привет"},
+                                                         "attachments": files + files[:1]}]}})
+
+
+def test_free_delivery_keeps_first_five_files_text_formatting_and_buttons() -> None:
+    first = [CompiledOperation("media_group", {"family": "visual"}, [
+        {"media_type": "photo", "payload": {}} for _ in range(4)
+    ])]
+    kept, remaining = flow_delivery.limit_delivery_media(first, 5)
+    assert len(kept[0].media) == 4 and remaining == 1
+    second = [
+        CompiledOperation("text", {"type": "text", "text": "Сохранённый текст"}, []),
+        CompiledOperation("media_group", {"family": "visual"}, [
+            {"media_type": "photo", "payload": {"caption": "Подпись", "caption_entities": [{"type": "bold", "offset": 0, "length": 7}]}},
+            {"media_type": "photo", "payload": {"caption": "Ещё текст"}},
+        ]),
+        CompiledOperation("photo", {"keyboard": {"kind": "inline", "rows": [[{"text": "Ссылка"}]]}}, [
+            {"media_type": "photo", "payload": {"caption": "Финал"}},
+        ]),
+    ]
+    limited, remaining = flow_delivery.limit_delivery_media(second, remaining)
+    assert remaining == 0
+    assert [item.operation_type for item in limited] == ["text", "photo", "text", "text"]
+    assert sum(len(item.media) for item in kept + limited) == 5
+    assert limited[2].payload["text"] == "Ещё текст"
+    assert limited[3].payload["text"] == "Финал"
+    assert limited[3].payload["keyboard"] == second[-1].payload["keyboard"]
+    assert len(first[0].media) == 4 and len(second[1].media) == 2  # published content unchanged
+
+
+def test_ten_media_items_compile_as_album_and_keep_keyboard() -> None:
+    files = [AttachmentSpec("photo", f"test/{index}") for index in range(10)]
+    payload = {"sequence": [{"kind": "attachment", "attachment_index": index} for index in range(10)]}
+    assert [len(item.media) for item in compile_step(payload, files)] == [10]
+    keyboard = {"kind": "inline", "rows": [[{"text": "Открыть", "url": "https://gramly.tech"}]]}
+    operations = compile_step(payload, files, keyboard)
+    assert [len(item.media) for item in operations] == [9, 1]
+    assert operations[-1].payload["keyboard"] == keyboard
+    assert [item["storage_key"] for operation in operations for item in operation.media] == [
+        f"test/{index}" for index in range(10)
+    ]
 
 
 @pytest.mark.asyncio

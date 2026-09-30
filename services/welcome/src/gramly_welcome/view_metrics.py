@@ -86,7 +86,7 @@ async def measured_windows(
         cutoff = run.observed_at - timedelta(hours=hours)
         covered = run.complete or run.coverage_start_at <= cutoff
         values = [row.views for row in latest_per_post.values() if row.published_at >= cutoff] if covered else []
-        cohorts[hours] = (round(sum(values) / len(values)) if values else None, len(values))
+        cohorts[hours] = (max(values) if values else None, len(values))
 
     # Preserve the exact-age measurements as secondary data. A post's current
     # lifetime total cannot be substituted for its views at age 24/48/72h.

@@ -72,6 +72,7 @@ function TemplateWizard({
     [savedItem, setSavedItem] = useState<Item | null>(null),
     [exit, setExit] = useState(false);
   const maxSteps = entry.kind === "welcome" && entry.requires_business ? 10 : 5;
+  const maxFiles = entry.requires_business ? 10 : 5;
   const baseline = useRef(JSON.stringify(initial));
   const dirty = JSON.stringify(entry) !== baseline.current;
   useEffect(() => {
@@ -119,7 +120,7 @@ function TemplateWizard({
       }
     }
     if (next > 1) {
-      const problem = validateChain(entry.spec, maxSteps);
+      const problem = validateChain(entry.spec, maxSteps, maxFiles);
       if (problem) {
         setError(problem);
         setStage(1);
@@ -130,7 +131,7 @@ function TemplateWizard({
     window.scrollTo({ top: 0, behavior: "smooth" });
   };
   const save = async (publish = false): Promise<boolean> => {
-    const problem = metadataError() || validateChain(entry.spec, maxSteps);
+    const problem = metadataError() || validateChain(entry.spec, maxSteps, maxFiles);
     if (problem) {
       setError(problem);
       setStage(metadataError() ? 0 : 1);
@@ -329,6 +330,7 @@ function TemplateWizard({
               onChange={(spec) => update({ spec, screenshots: [] })}
               scope="admin"
               maxSteps={maxSteps}
+              maxFiles={maxFiles}
               onBusyChange={setUploading}
             />
             <div className="desktop-preview">

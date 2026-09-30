@@ -22,6 +22,7 @@ export async function ownerSetup(
     noChannels = false,
     rotateSessionBeforeInstall = false,
     maxSteps = 5,
+    maxFiles = 5,
     initialSteps = 1,
   } = {},
 ) {
@@ -60,6 +61,7 @@ export async function ownerSetup(
       bot_username: "gramly_test",
       channel_ids: [],
       max_steps: maxSteps,
+      max_files: maxFiles,
     },
     version: {
       id: 101,

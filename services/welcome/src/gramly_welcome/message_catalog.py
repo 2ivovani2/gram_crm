@@ -54,7 +54,7 @@ class CatalogAttachment(BaseModel):
 class CatalogStep(BaseModel):
     model_config = ConfigDict(extra="forbid")
     payload: dict[str, Any]
-    attachments: list[CatalogAttachment] = Field(default_factory=list, max_length=5)
+    attachments: list[CatalogAttachment] = Field(default_factory=list, max_length=10)
     keyboard: dict[str, Any] | None = None
     delay_after_seconds: int = Field(default=0, ge=0, le=MAX_DELAY_SECONDS)
 
@@ -89,8 +89,8 @@ class CatalogSpec(BaseModel):
 
     @model_validator(mode="after")
     def file_limit(self) -> CatalogSpec:
-        if sum(len(step.attachments) for step in self.steps) > 5:
-            raise ValueError("Maximum five files per template")
+        if sum(len(step.attachments) for step in self.steps) > 10:
+            raise ValueError("Maximum ten files per template")
         return self
 
 
@@ -112,6 +112,8 @@ class CatalogEntry(BaseModel):
     def business_step_limit(self) -> CatalogEntry:
         if len(self.spec.steps) > 5 and (self.kind != "welcome" or not self.requires_business):
             raise ValueError("Шаблон с 6–10 сообщениями доступен только для Business-приветствия")
+        if sum(len(step.attachments) for step in self.spec.steps) > 5 and not self.requires_business:
+            raise ValueError("Шаблон с 6–10 файлами доступен только для Business")
         return self
 
     @field_validator("tags")
@@ -158,7 +160,9 @@ async def install_template(session: AsyncSession, *, owner_id: int, bot_id: int,
     if template is None:
         raise ContentValidationError("Шаблон больше недоступен")
     access = await access_for_owner(session, owner_id)
-    if (template.requires_business or len((template.spec or {}).get("steps", [])) > 5) and access.plan_slug != "business":
+    template_steps = (template.spec or {}).get("steps", [])
+    template_files = sum(len(step.get("attachments", [])) for step in template_steps)
+    if (template.requires_business or len(template_steps) > 5 or template_files > 5) and access.plan_slug != "business":
         raise ContentValidationError("Для этого шаблона необходим Business")
     spec = CatalogSpec.model_validate(template.spec)
     flow = ContentFlow(bot_id=bot_id, kind=template.kind, name=f"{template.title[:110]} · {uuid.uuid4().hex[:8]}",
