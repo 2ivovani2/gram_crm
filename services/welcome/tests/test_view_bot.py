@@ -112,12 +112,14 @@ async def test_picture_input_opens_image_after_single_channel(monkeypatch: pytes
     analyze = AsyncMock(return_value=[-10042])
     image = AsyncMock()
     clear = AsyncMock()
+    promo = AsyncMock()
     monkeypatch.setattr(view_bot, "session_factory", lambda: Session())
     monkeypatch.setattr(view_bot, "owner_from_telegram", AsyncMock(return_value=SimpleNamespace(id=7)))
     monkeypatch.setattr(view_bot, "_gate", AsyncMock(return_value=True))
     monkeypatch.setattr(view_bot, "_analyze", analyze)
     monkeypatch.setattr(view_bot, "_send_report_image", image)
     monkeypatch.setattr(view_bot, "_clear_pending_action", clear)
+    monkeypatch.setattr(view_bot, "_send_hello_promo", promo)
     await view_bot.process_view_update({"message": {
         "from": {"id": 42, "is_bot": False, "first_name": "Test"},
         "chat": {"id": 42},
@@ -126,6 +128,55 @@ async def test_picture_input_opens_image_after_single_channel(monkeypatch: pytes
     clear.assert_awaited_once_with(7)
     analyze.assert_awaited_once_with(42, 7, "https://t.me/channel1")
     image.assert_awaited_once_with(42, 7, -10042)
+    promo.assert_awaited_once_with(42)
+
+
+@pytest.mark.asyncio
+async def test_hello_promo_follows_only_successful_user_analysis(monkeypatch: pytest.MonkeyPatch) -> None:
+    from gramly_welcome import view_bot
+
+    class Session:
+        async def __aenter__(self) -> Session:
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+        async def get(self, _model: object, _key: int) -> SimpleNamespace:
+            return SimpleNamespace(pending_action="")
+
+    analyze = AsyncMock(side_effect=[[-1001, -1002], [], [-1001]])
+    promo = AsyncMock()
+    monkeypatch.setattr(view_bot, "session_factory", lambda: Session())
+    monkeypatch.setattr(view_bot, "owner_from_telegram", AsyncMock(return_value=SimpleNamespace(id=7)))
+    monkeypatch.setattr(view_bot, "_gate", AsyncMock(return_value=True))
+    monkeypatch.setattr(view_bot, "_analyze", analyze)
+    monkeypatch.setattr(view_bot, "_send_hello_promo", promo)
+    monkeypatch.setattr(view_bot, "_handle_collection_text", AsyncMock(return_value=False))
+    monkeypatch.setattr(view_bot, "_handle_cpm_text", AsyncMock(return_value=False))
+    for text in ("https://t.me/channel1 https://t.me/channel2", "bad link", "https://t.me/channel1"):
+        await view_bot.process_view_update({"message": {
+            "from": {"id": 42, "is_bot": False, "first_name": "Test"},
+            "chat": {"id": 42}, "text": text,
+        }})
+    assert promo.await_count == 2
+    assert analyze.await_count == 3
+
+
+@pytest.mark.asyncio
+async def test_hello_promo_uses_premium_mascot_and_deep_link(monkeypatch: pytest.MonkeyPatch) -> None:
+    from gramly_welcome import view_bot
+
+    send = AsyncMock()
+    monkeypatch.setattr(view_bot, "get_settings", lambda: Settings(interface_bot_username="gramly_hello_bot"))
+    monkeypatch.setattr(view_bot, "_send", send)
+    await view_bot._send_hello_promo(42)
+    assert send.await_args is not None
+    assert "Канал измерен" in send.await_args.args[1]
+    assert send.await_args.kwargs["icon"] == "mascot"
+    button = send.await_args.kwargs["keyboard"].inline_keyboard[0][0]
+    assert button.url == "https://t.me/gramly_hello_bot?start=from_view"
+    assert button.text == "Настроить приветствие"
 
 
 def test_attribution_is_visible_text_not_only_inline_button(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -146,7 +197,7 @@ def test_unknown_metrics_are_not_rendered_as_zero() -> None:
         ViewWindows(None, None, None, None, None),
     )
     assert "Канал &amp; друзья" in card
-    assert "Средние просмотры поста" in card
+    assert "Максимальный охват поста" in card
     assert all(f"{hours} ч · <b>нет данных</b> · 0 постов" in card for hours in (24, 48, 72))
     assert "<b>ER за 24 ч</b> · нет данных" in card
     assert "Найдено при сборе" not in card
@@ -477,8 +528,8 @@ async def test_measured_windows_use_only_collected_posts_and_never_invent_histor
     result = await measured_windows(FakeSession(), -100123, 1000, now=now)  # type: ignore[arg-type]
     assert (result.views_24h, result.views_48h, result.views_72h, result.er24_percent) == (
         100,
-        200,
         300,
+        500,
         10.0,
     )
     assert (result.posts_24h, result.posts_48h, result.posts_72h) == (1, 2, 3)
@@ -500,7 +551,7 @@ async def test_measured_windows_use_only_collected_posts_and_never_invent_histor
     assert missing.views_24h is None and missing.er24_percent is None
     run.coverage_start_at = now - timedelta(hours=49)
     partial = await measured_windows(FakeSession(), -100123, 1000, now=now)  # type: ignore[arg-type]
-    assert (partial.views_24h, partial.views_48h, partial.views_72h) == (100, 200, None)
+    assert (partial.views_24h, partial.views_48h, partial.views_72h) == (100, 300, None)
 
 
 @pytest.mark.asyncio
@@ -533,8 +584,30 @@ async def test_recent_posts_are_reported_without_exact_age_samples() -> None:
     result = await measured_windows(FakeSession(), run.channel_id, 1000, now=now)  # type: ignore[arg-type]
     assert result.scanned_posts_count == 61
     assert (result.posts_24h, result.posts_48h, result.posts_72h) == (61, 61, 61)
-    assert (result.views_24h, result.views_48h, result.views_72h) == (131, 131, 131)
+    assert (result.views_24h, result.views_48h, result.views_72h) == (161, 161, 161)
     assert (result.exact_posts_24h, result.exact_posts_48h, result.exact_posts_72h) == (0, 0, 0)
+
+
+@pytest.mark.asyncio
+async def test_maximum_current_views_include_exact_period_boundaries() -> None:
+    now = datetime(2026, 9, 30, tzinfo=UTC)
+    run = ViewCollectionRun(channel_id=-10042, observed_at=now,
+                            coverage_start_at=now - timedelta(hours=73),
+                            complete=True, post_count=4, error_code="")
+    posts = [ViewPostObservation(channel_id=-10042, post_id=i, observed_at=now,
+                                 published_at=now - timedelta(hours=age), views=views)
+             for i, (age, views) in enumerate(((2, 50), (24, 100), (48, 200), (72, 300), (73, 999)), 1)]
+
+    class Session:
+        async def scalar(self, _statement: object) -> ViewCollectionRun:
+            return run
+
+        async def scalars(self, _statement: object) -> SimpleNamespace:
+            return SimpleNamespace(all=lambda: posts)
+
+    windows = await measured_windows(Session(), -10042, 1000, now=now, include_exact=False)  # type: ignore[arg-type]
+    assert (windows.views_24h, windows.views_48h, windows.views_72h) == (100, 200, 300)
+    assert (windows.posts_24h, windows.posts_48h, windows.posts_72h) == (2, 3, 4)
 
 
 @pytest.mark.asyncio

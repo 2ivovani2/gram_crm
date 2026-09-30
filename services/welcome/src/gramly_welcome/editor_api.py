@@ -13,6 +13,7 @@ from sqlalchemy import delete, select, update
 from .app_api import CsrfUserDep, CurrentUserDep, SessionDep, flow_draft
 from .content_compiler import AttachmentSpec, compile_step
 from .content_service import (
+    owner_flow_attachment_limit,
     owner_flow_step_limit,
     publish_draft,
     set_flow_assignments,
@@ -41,7 +42,7 @@ router = APIRouter(prefix="/api/v1/editor", tags=["chain-editor"])
 class EditorStep(BaseModel):
     id: int | None = None
     payload: dict[str, Any]
-    attachments: list[dict[str, Any]] = Field(default_factory=list, max_length=5)
+    attachments: list[dict[str, Any]] = Field(default_factory=list, max_length=10)
     keyboard: dict[str, Any] | None = None
     delay_after_seconds: int = Field(default=0, ge=0, le=MAX_DELAY_SECONDS)
 
@@ -139,6 +140,7 @@ async def editor_document(flow_id: int, user: Any, session: Any) -> dict[str, An
         bot_username=bot.username,
         channel_ids=[c.id for c in channels] if flow.assignment_mode == "all" else selected,
         max_steps=await owner_flow_step_limit(session, user.auth.owner.id, flow.kind),
+        max_files=await owner_flow_attachment_limit(session, user.auth.owner.id),
     )
     document["channels"] = [
         {"id": c.id, "title": c.title, "can_invite_users": c.can_invite_users} for c in channels
@@ -225,8 +227,9 @@ async def save_editor(
             raise ValueError(f"Для этой цепочки доступно до {max_steps} сообщений. Для 6–10 требуется Business")
         if payload.button_style not in {None, "default", "primary", "success", "danger"}:
             raise ValueError("Неизвестный цвет кнопок")
-        if sum(len(s.attachments) for s in payload.steps) > 5:
-            raise ValueError("В цепочке допускается до 5 файлов")
+        max_files = await owner_flow_attachment_limit(session, owner_id)
+        if sum(len(s.attachments) for s in payload.steps) > max_files:
+            raise ValueError(f"В цепочке допускается до {max_files} файлов")
         existing_steps = {
             s.id: s
             for s in await session.scalars(select(ContentStep).where(ContentStep.version_id == version_id))

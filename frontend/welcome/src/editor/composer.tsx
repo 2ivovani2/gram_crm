@@ -242,11 +242,11 @@ function KeyboardEditor({
     </section>
   );
 }
-export function validateChain(chain: Chain, maxSteps = 5): string | null {
+export function validateChain(chain: Chain, maxSteps = 5, maxFiles = 5): string | null {
   if (!chain.steps.length || chain.steps.length > maxSteps)
     return `Добавьте от 1 до ${maxSteps} сообщений.${maxSteps === 5 ? " Для 6–10 сообщений требуется Business." : ""}`;
-  if (chain.steps.reduce((n, s) => n + s.attachments.length, 0) > 5)
-    return "Допускается до 5 файлов на цепочку.";
+  if (chain.steps.reduce((n, s) => n + s.attachments.length, 0) > maxFiles)
+    return `Допускается до ${maxFiles} файлов на цепочку.`;
   for (let i = 0; i < chain.steps.length; i++) {
     const s = chain.steps[i];
     const text = stepRich(s).text;
@@ -379,10 +379,12 @@ export function ChainComposer({
   onBusyChange,
   problem,
   maxSteps = 5,
+  maxFiles = 5,
   allowSubscribe = true,
 }: {
   problem?: string;
   maxSteps?: number;
+  maxFiles?: number;
   allowSubscribe?: boolean;
   value: Chain;
   onChange: (v: Chain) => void;
@@ -429,7 +431,7 @@ export function ChainComposer({
       setError("Максимальный размер файла — 20 МБ.");
       return;
     }
-    const available = 5 - value.steps.reduce((n, s) => n + s.attachments.length, 0)
+    const available = maxFiles - value.steps.reduce((n, s) => n + s.attachments.length, 0)
       + (replace === undefined ? 0 : 1);
     if (files.length > available || (replace !== undefined && files.length !== 1)) {
       setError(`В цепочке осталось мест для ${available} файлов. Удалите или замените вложения.`);
@@ -548,7 +550,7 @@ export function ChainComposer({
                       />
                     )}
                     <section className="media-editor">
-                      <div className="media-editor-heading"><div><h4>Медиа сообщения {index + 1}</h4><p>Фото, видео, аудио и документы отправятся в порядке ниже вместе с текстом и кнопками.</p></div><span>{step.attachments.length} в сообщении · {value.steps.reduce((n, s) => n + s.attachments.length, 0)}/5 в цепочке</span></div>
+                      <div className="media-editor-heading"><div><h4>Медиа сообщения {index + 1}</h4><p>Фото, видео, аудио и документы отправятся в порядке ниже вместе с текстом и кнопками.</p></div><span>{step.attachments.length} в сообщении · {value.steps.reduce((n, s) => n + s.attachments.length, 0)}/{maxFiles} в цепочке</span></div>
                       <div className="media-list">
                         {step.attachments.map((media, position) => (
                           <div
@@ -638,7 +640,7 @@ export function ChainComposer({
                           />
                         </label>
                       )}
-                      <small>Можно выбрать несколько файлов сразу. До 5 файлов на цепочку, до 20 МБ каждый; другие форматы отправляются как документы.</small>
+                      <small>Можно выбрать несколько файлов сразу. До {maxFiles} файлов на цепочку, до 20 МБ каждый; другие форматы отправляются как документы.</small>
                       {uploadingStep === index && uploadProgress && <p className="media-upload-progress" role="status"><span className="media-upload-spinner" aria-hidden="true"/>{uploadProgress}</p>}
                     </section>
                     <KeyboardEditor

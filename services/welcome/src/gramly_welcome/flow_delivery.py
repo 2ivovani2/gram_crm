@@ -14,7 +14,7 @@ from .audience import build_subscribe_token
 from .commercial import access_for_owner
 from .config import get_settings
 from .content_compiler import AttachmentSpec, CompiledOperation, compile_step
-from .content_service import flow_step_limit, flow_timeline_seconds
+from .content_service import flow_attachment_limit, flow_step_limit, flow_timeline_seconds
 from .metrics import JOIN_REQUEST_GREETINGS
 from .models import (
     Channel,
@@ -59,6 +59,53 @@ async def effective_delivery_steps(
         return steps
     access = await access_for_owner(session, owner_id)
     return steps[:flow_step_limit(kind, access.plan_slug)]
+
+
+def limit_delivery_media(
+    operations: list[CompiledOperation], remaining: int,
+) -> tuple[list[CompiledOperation], int]:
+    """Freeze the first entitled files while keeping captions and buttons deliverable."""
+    result: list[CompiledOperation] = []
+    for operation in operations:
+        if not operation.media:
+            result.append(operation)
+            continue
+        kept = operation.media[:remaining]
+        omitted = operation.media[remaining:]
+        remaining -= len(kept)
+        if kept:
+            if len(kept) == len(operation.media):
+                result.append(operation)
+            elif len(kept) == 1:
+                media = kept[0]
+                result.append(CompiledOperation(
+                    str(media["media_type"]),
+                    {**(media.get("payload") or {}), **({"keyboard": operation.payload["keyboard"]}
+                     if "keyboard" in operation.payload else {})},
+                    kept,
+                ))
+            else:
+                result.append(CompiledOperation("media_group", dict(operation.payload), kept))
+        for media in omitted:
+            payload = media.get("payload") or {}
+            caption = payload.get("caption") or payload.get("text")
+            if caption:
+                result.append(CompiledOperation("text", {
+                    "type": "text", "text": caption,
+                    "entities": payload.get("caption_entities") or payload.get("entities") or [],
+                }, []))
+        if not kept and "keyboard" in operation.payload:
+            if result:
+                last = result[-1]
+                result[-1] = CompiledOperation(
+                    last.operation_type, {**last.payload, "keyboard": operation.payload["keyboard"]}, last.media,
+                )
+            else:
+                result.append(CompiledOperation("text", {
+                    "type": "text", "text": "Ссылки к сообщению",
+                    "keyboard": operation.payload["keyboard"],
+                }, []))
+    return result, remaining
 
 
 def should_reuse_recent_welcome_delivery(*, kind: str, target_chat_id: int | None) -> bool:
@@ -206,6 +253,8 @@ async def schedule_content_flow(
         ).all()
     )
     steps = await effective_delivery_steps(session, owner_id=bot.owner_id, kind=kind, steps=steps)
+    access = await access_for_owner(session, bot.owner_id)
+    remaining_media = flow_attachment_limit(access.plan_slug)
     if max_timeline_seconds is not None and flow_timeline_seconds(version, steps) > max_timeline_seconds:
         return None
     if target_chat_id is not None and (
@@ -290,6 +339,7 @@ async def schedule_content_flow(
             ],
             await keyboard_payload(session, step.id),
         )
+        compiled, remaining_media = limit_delivery_media(compiled, remaining_media)
         for item in compiled:
             operation = DeliveryOperation(
                 flow_delivery_id=delivery_id,
