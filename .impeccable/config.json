@@ -1,0 +1,26 @@
+{
+  "detector": {
+    "ignoreRules": [],
+    "ignoreFiles": [],
+    "ignoreValues": [
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "frontend/welcome/src/editor/editor.css"
+        ],
+        "createdAt": "2026-09-30T21:59:14.716Z",
+        "reason": "Telegram quote preview uses a left rule to denote quoted content, not a decorative card accent."
+      },
+      {
+        "rule": "flat-type-hierarchy",
+        "value": "*",
+        "files": [
+          "services/crm/templates/landing.html"
+        ],
+        "createdAt": "2026-09-30T23:37:45.351Z",
+        "reason": "External CSS defines a strong hierarchy: hero 64-138px, section headings 52-100px, body 18px; HTML-only detector false positive."
+      }
+    ]
+  }
+}
