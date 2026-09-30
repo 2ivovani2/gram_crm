@@ -17,35 +17,63 @@ export function initLandingMotion() {
 
   const context = gsap.context(() => {
     gsap.utils.toArray("[data-reveal]").forEach((heading) => gsap.from(heading, {
-      y: 34, autoAlpha: 0, duration: .78, ease: "power3.out",
-      scrollTrigger: { trigger: heading, start: "top 88%", once: true },
+      y: 38, opacity: 0, duration: .82, ease: "power3.out",
+      scrollTrigger: { trigger: heading, start: "top 90%", once: true },
     }));
 
-    const story = document.querySelector("[data-welcome-story]");
-    if (story) {
-      const cards = story.querySelectorAll("[data-float-card]");
-      const mascot = story.querySelector(".mascot-core");
-      const rings = story.querySelectorAll(".orbit-ring");
-      const message = story.querySelector("[data-welcome-message]");
-      gsap.set([cards, mascot, rings, message], { autoAlpha: 0 });
+    const stage = document.querySelector("[data-brand-stage]");
+    if (stage) {
+      const cards = stage.querySelectorAll("[data-stage-item]");
+      const mascot = stage.querySelector("[data-stage-mascot]");
+      const signal = stage.querySelector("[data-signal-path]");
+      const signalLength = signal?.getTotalLength() || 0;
+      gsap.set([cards, mascot], { opacity: 0 });
+      if (signal) gsap.set(signal, { strokeDasharray: signalLength, strokeDashoffset: signalLength });
       gsap.timeline({ defaults: { ease: "power3.out" }, delay: .15 })
-        .fromTo(story, { y: 24, autoAlpha: 0 }, { y: 0, autoAlpha: 1, duration: .55 })
-        .to(rings, { autoAlpha: 1, scale: 1, duration: .55, stagger: .08 })
-        .fromTo(mascot, { scale: .7 }, { scale: 1, autoAlpha: 1, duration: .48 }, "<+.12")
-        .fromTo(cards, { y: 20 }, { y: 0, autoAlpha: 1, duration: .38, stagger: .09 }, "<+.15")
-        .fromTo(message, { y: 18 }, { y: 0, autoAlpha: 1, duration: .45 }, ">-.04");
-      gsap.to(".core-pulse", { scale: 1.12, opacity: .2, repeat: -1, yoyo: true, duration: 1.6, ease: "sine.inOut" });
-      cards.forEach((card, index) => gsap.to(card, { y: index % 2 ? 7 : -7, repeat: -1, yoyo: true, duration: 2.8 + index * .22, ease: "sine.inOut" }));
+        .fromTo(mascot, { scale: .78 }, { scale: 1, opacity: 1, duration: .6 })
+        .to(signal, { strokeDashoffset: 0, duration: 1.05, ease: "power2.inOut" }, "<+.1")
+        .fromTo(cards, { y: 22 }, { y: 0, opacity: 1, duration: .46, stagger: .1 }, "<+.18");
+      gsap.to(".hero-mascot__halo", { scale: 1.045, repeat: -1, yoyo: true, duration: 2.4, ease: "sine.inOut" });
+      cards.forEach((card, index) => gsap.to(card, {
+        y: index % 2 ? 6 : -6,
+        repeat: -1,
+        yoyo: true,
+        duration: 3.2 + index * .2,
+        ease: "sine.inOut",
+      }));
     }
 
-    gsap.utils.toArray("[data-story-visual]").forEach((visual) => gsap.from(visual, {
-      y: 38, autoAlpha: 0, duration: .72, ease: "power3.out",
-      scrollTrigger: { trigger: visual, start: "top 86%", once: true },
+    gsap.utils.toArray("[data-product-stage]").forEach((product) => gsap.from(product, {
+      y: 46, opacity: 0, duration: .82, ease: "power3.out",
+      scrollTrigger: { trigger: product, start: "top 84%", once: true },
     }));
-    [".launch-grid", ".template-cards", ".lesson-library"].forEach((selector) => {
+
+    gsap.utils.toArray(".view-bars i").forEach((bar) => gsap.from(bar, {
+      scaleX: 0,
+      transformOrigin: "left center",
+      duration: .75,
+      ease: "power2.out",
+      scrollTrigger: { trigger: bar, start: "top 88%", once: true },
+    }));
+
+    const flowLine = document.querySelector("[data-flow-track] .flow-track__line i");
+    if (flowLine) gsap.to(flowLine, {
+      scaleX: 1,
+      ease: "none",
+      scrollTrigger: { trigger: "[data-flow-track]", start: "top 78%", end: "bottom 64%", scrub: .5 },
+    });
+
+    [".product-facts", ".flow-track", ".lesson-library", ".choose-grid"].forEach((selector) => {
       const group = document.querySelector(selector);
       if (!group) return;
-      gsap.from(group.children, { y: 28, autoAlpha: 0, stagger: .09, duration: .55, ease: "power2.out", scrollTrigger: { trigger: group, start: "top 88%", once: true } });
+      gsap.from(group.children, {
+        y: 24,
+        opacity: 0,
+        stagger: .07,
+        duration: .55,
+        ease: "power2.out",
+        scrollTrigger: { trigger: group, start: "top 88%", once: true },
+      });
     });
   });
 

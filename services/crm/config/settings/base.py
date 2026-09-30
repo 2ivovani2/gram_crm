@@ -257,6 +257,7 @@ TELEGRAM_WEBHOOK_URL = env("TELEGRAM_WEBHOOK_URL", default="")
 # Public landing link only. Gramly Welcome is an independent FastAPI product;
 # Django does not receive its tokens, webhook secrets or runtime settings.
 GRAMLY_HELLO_BOT_USERNAME = env("GRAMLY_HELLO_BOT_USERNAME", default="")
+GRAMLY_VIEW_BOT_USERNAME = env("GRAMLY_VIEW_BOT_USERNAME", default="gramly_view_bot")
 
 # Shared Google Sheets link shown to workers and curators as "База каналов"
 CHANNELS_DB_URL = env(
