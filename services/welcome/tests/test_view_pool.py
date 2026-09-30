@@ -4,6 +4,7 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 
 import pytest
 from cryptography.fernet import Fernet
@@ -144,7 +145,7 @@ def test_network_screenshot_arithmetic_and_partial_coverage(monkeypatch: pytest.
     drawn: list[str] = []
     original = ImageDraw.ImageDraw.text
 
-    def record(draw: ImageDraw.ImageDraw, xy: tuple[int, int], value: str, **kwargs: object) -> None:
+    def record(draw: ImageDraw.ImageDraw, xy: tuple[int, int], value: str, **kwargs: Any) -> None:
         drawn.append(value)
         original(draw, xy, value, **kwargs)
 
