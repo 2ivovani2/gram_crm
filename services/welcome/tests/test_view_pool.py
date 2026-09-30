@@ -16,6 +16,7 @@ from gramly_welcome.view_private import _joined_channel, parse_invites
 from gramly_welcome.view_reports import (
     ReportPoint,
     ViewReport,
+    network_period,
     network_summary_value,
     render_network_png,
     render_report_png,
@@ -101,19 +102,60 @@ def test_network_image_keeps_twenty_channel_total_but_mobile_size() -> None:
         render_network_png(reports, "invalid")  # type: ignore[arg-type]
 
 
-def test_network_views_use_one_post_weighted_formula() -> None:
+def test_network_views_sum_channel_reach_and_er_uses_same_subscribers() -> None:
     now = datetime(2026, 9, 26, tzinfo=UTC)
     reports = [
         ViewReport(title="A", subscribers=100, observed_at=now, points=(),
-                   views_24h=100, er24=100, views_samples_24h=1),
+                   views_24h=100, er24=100, views_samples_24h=1, channel_id=1),
         ViewReport(title="B", subscribers=1000, observed_at=now, points=(),
-                   views_24h=1000, er24=100, views_samples_24h=9),
+                   views_24h=1000, er24=100, views_samples_24h=9, channel_id=2),
     ]
-    assert network_summary_value(reports, "views") == 910
+    assert network_summary_value(reports, "views") == 1100
+    assert network_summary_value(reports, "er") == 100
     assert network_summary_value(reports, "subscribers") == 1100
     assert network_summary_value([reports[0], ViewReport(
         title="C", subscribers=50, observed_at=now, points=(), views_24h=None, er24=None,
     )], "views") == 100  # partial coverage is shown with its channel count
+
+
+def test_network_screenshot_arithmetic_and_partial_coverage(monkeypatch: pytest.MonkeyPatch) -> None:
+    from PIL import ImageDraw
+
+    now = datetime(2026, 9, 29, tzinfo=UTC)
+    reports = [ViewReport(
+        title=f"Канал {index}", subscribers=10_000 if index < 9 else 89_461,
+        observed_at=now, points=(),
+        views_24h=500 if index < 9 else 761,
+        views_48h=550 if index < 9 else 834,
+        views_72h=850 if index < 9 else 1345,
+        er24=None,
+        views_samples_24h=1, views_samples_48h=1, views_samples_72h=1,
+        channel_id=index + 1,
+    ) for index in range(10)]
+    assert network_summary_value(reports, "subscribers") == 179_461
+    assert [(network_period(reports, hours).views, network_period(reports, hours).er)
+            for hours in (24, 48, 72)] == [(5261, 2.93), (5784, 3.22), (8995, 5.01)]
+    assert network_period(reports + [ViewReport(
+        title="Без замера", subscribers=10_307, observed_at=now, points=(),
+        views_24h=None, er24=None, channel_id=11,
+    )], 24).channels == 10
+    assert network_period([], 24).views is None
+
+    drawn: list[str] = []
+    original = ImageDraw.ImageDraw.text
+
+    def record(draw: ImageDraw.ImageDraw, xy: tuple[int, int], value: str, **kwargs: object) -> None:
+        drawn.append(value)
+        original(draw, xy, value, **kwargs)
+
+    monkeypatch.setattr(ImageDraw.ImageDraw, "text", record)
+    render_network_png(reports, "views")
+    assert "5 261" in drawn
+    assert any("48 ч · 5 784" in value and "72 ч · 8 995" in value for value in drawn)
+    drawn.clear()
+    render_network_png(reports, "er")
+    assert "2.93%" in drawn
+    assert any("48 ч · 3.22%" in value and "72 ч · 5.01%" in value for value in drawn)
 
 
 @pytest.mark.asyncio

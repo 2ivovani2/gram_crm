@@ -149,7 +149,8 @@ def test_unknown_metrics_are_not_rendered_as_zero() -> None:
     assert "Средние просмотры поста" in card
     assert all(f"{hours} ч · <b>нет данных</b> · 0 постов" in card for hours in (24, 48, 72))
     assert "<b>ER за 24 ч</b> · нет данных" in card
-    assert "<blockquote expandable>" in card and "</blockquote>" in card
+    assert "Найдено при сборе" not in card
+    assert "<blockquote expandable>" not in card
 
 
 @pytest.mark.asyncio
@@ -193,8 +194,8 @@ async def test_network_summary_is_one_message_followed_by_one_image(monkeypatch:
     reports = [
         ViewReport("A", 1000, now, (), 200, 20, views_48h=300, views_72h=400,
                    views_samples_24h=2, views_samples_48h=3, views_samples_72h=4,
-                   scanned_posts_count=8),
-        ViewReport("B", 2000, now, (), None, None, scanned_posts_count=6),
+                   scanned_posts_count=8, channel_id=-1001),
+        ViewReport("B", 2000, now, (), None, None, scanned_posts_count=6, channel_id=-1002),
     ]
     send = AsyncMock()
     photo = AsyncMock()
@@ -202,13 +203,29 @@ async def test_network_summary_is_one_message_followed_by_one_image(monkeypatch:
     monkeypatch.setattr(view_bot, "_network_reports", AsyncMock(return_value=reports))
     monkeypatch.setattr(view_bot, "_send", send)
     monkeypatch.setattr(view_bot, "_send_network_photo", photo)
-    await view_bot._send_batch_summary(42, 7, [-1001, -1002], failures=["bad"], overflow=1)
+    await view_bot._send_batch_summary(42, 7, [-1001, -1002, -1003, -1001], failures=["bad"], overflow=1)
     assert send.await_count == 1
     assert photo.await_count == 1
     text = send.call_args.args[1]
-    assert "2 поста / 1 канал" in text
+    assert "Просмотры сетки" in text
+    assert "200</b> · 1/2 каналов" in text
+    assert "Найдено при сборе" not in text
     assert "Не удалось проверить 1" in text
+    assert "Не вошли в расчёт: ID -1003" in text
     assert "Ещё 1 ссылка вне лимита" in text
+
+
+@pytest.mark.asyncio
+async def test_network_reports_fetch_each_telegram_id_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    from gramly_welcome import view_bot
+    from gramly_welcome.view_reports import ViewReport
+
+    report = ViewReport("Канал", 100, datetime(2026, 9, 29, tzinfo=UTC), (), 10, 10,
+                        views_samples_24h=1)
+    fetch = AsyncMock(return_value=report)
+    monkeypatch.setattr(view_bot, "_report_for", fetch)
+    assert len(await view_bot._network_reports(7, [-1001, -1001, -1002])) == 2
+    assert [call.args[1] for call in fetch.await_args_list] == [-1001, -1002]
 
 
 @pytest.mark.asyncio

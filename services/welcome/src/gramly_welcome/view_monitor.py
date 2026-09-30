@@ -67,8 +67,6 @@ async def send_daily() -> None:
                     f"Подписчики · <b>{subscribers}</b>\n"
                     f"Рост за 7 дней · <b>{growth}</b>\n"
                     f"Средние просмотры поста за 24 ч · <b>{views}</b>\n"
-                    f"<blockquote>По {report.views_samples_24h or 0} публикациям. "
-                    "Показаны текущие просмотры постов за период.</blockquote>\n"
                     f"<i>Данные на {report.observed_at:%d.%m.%Y %H:%M} UTC</i>",
                     icon="monitor",
                 )

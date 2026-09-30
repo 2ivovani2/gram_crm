@@ -42,6 +42,33 @@ class ViewReport:
     exact_posts_48h: int = 0
     exact_posts_72h: int = 0
     username: str | None = None
+    channel_id: int | None = None
+
+
+@dataclass(frozen=True)
+class NetworkPeriod:
+    views: int | None
+    er: float | None
+    channels: int
+    er_channels: int
+
+
+def network_period(reports: Sequence[ViewReport], hours: int) -> NetworkPeriod:
+    if hours not in (24, 48, 72):
+        raise ValueError("unknown network period")
+    measured = [
+        (report, getattr(report, f"views_{hours}h"), getattr(report, f"views_samples_{hours}h"))
+        for report in reports
+    ]
+    present = [(report, value, count) for report, value, count in measured if value is not None and count and count > 0]
+    with_subscribers = [(report, value) for report, value, _ in present if report.subscribers and report.subscribers > 0]
+    subscribers = sum(report.subscribers or 0 for report, _ in with_subscribers)
+    return NetworkPeriod(
+        views=sum(value for _, value, _ in present) if present else None,
+        er=round(100 * sum(value for _, value in with_subscribers) / subscribers, 2) if subscribers else None,
+        channels=len(present),
+        er_channels=len(with_subscribers),
+    )
 
 
 def _font(size: int, *, bold: bool = False) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
@@ -153,15 +180,13 @@ def _network_format(value: int | float | None, metric: NetworkMetric) -> str:
 
 
 def network_summary_value(reports: Sequence[ViewReport], metric: NetworkMetric) -> int | float | None:
+    if metric in ("views", "er"):
+        period = network_period(reports, 24)
+        return period.views if metric == "views" else period.er
     measured = [(report, _network_value(report, metric)) for report in reports]
     present = [(report, float(value)) for report, value in measured if value is not None]
     if not present:
         return None
-    if metric in ("views", "er"):
-        weighted = [(value, report.views_samples_24h or 0) for report, value in present]
-        total_posts = sum(count for _, count in weighted)
-        return (round(sum(value * count for value, count in weighted) / total_posts, 2 if metric == "er" else 0)
-                if total_posts else None)
     return round(sum(value for _, value in present))
 
 
@@ -173,8 +198,8 @@ def render_network_png(
     labels = {
         "subscribers": ("Подписчики", "ИТОГО"),
         "growth": ("Рост за 7 дней", "ИТОГО"),
-        "views": ("Посты за 24 ч · просмотры", "СРЕДНЕЕ ПО ПОСТАМ"),
-        "er": ("ER24", "СРЕДНЕЕ ПО ПОСТАМ"),
+        "views": ("Просмотры сетки · 24 ч", "СУММА ПО КАНАЛАМ"),
+        "er": ("ER сетки · 24 ч", "ПРОСМОТРЫ / ПОДПИСЧИКИ"),
         "mentions": ("Упоминания · 7 дней", "ИТОГО"),
     }
     if metric not in labels:
@@ -197,13 +222,23 @@ def render_network_png(
     draw.text((56, 219), summary_text, font=_font(42 if len(summary_text) < 17 else 28, bold=True), fill=LIME)
     coverage = f"{labels[metric][1]} · с данными {len(present)}/{len(all_reports)}"
     if metric in ("views", "er"):
-        coverage += f" · постов {sum(report.views_samples_24h or 0 for report in all_reports)}"
+        period = network_period(all_reports, 24)
+        covered = period.channels if metric == "views" else period.er_channels
+        coverage = f"{labels[metric][1]} · с данными {covered}/{len(all_reports)}"
+        parts = []
+        for hours in (48, 72):
+            later = network_period(all_reports, hours)
+            later_value = later.views if metric == "views" else later.er
+            count = later.channels if metric == "views" else later.er_channels
+            parts.append(f"{hours} ч · {_network_format(later_value, metric)} ({count}/{len(all_reports)})")
+        draw.text((56, 270), "     ".join(parts), font=_font(20, bold=True), fill=PAPER)
     draw.text((650, 231), coverage, font=_font(20), fill=MUTED)
     if metric == "mentions":
         draw.text((56, 270), "ТОЛЬКО ОТСЛЕЖИВАЕМЫЕ ПУБЛИЧНЫЕ КАНАЛЫ", font=_font(17), fill=MUTED)
     draw.line((56, 300, 1144, 300), fill=RULE, width=2)
     draw.text((56, 315), "КАНАЛ", font=_font(17, bold=True), fill=MUTED)
-    draw.text((850, 315), labels[metric][0].upper(), font=_font(17, bold=True), fill=MUTED)
+    row_label = {"views": "ПРОСМОТРЫ ПОСТА · 24 Ч", "er": "ER КАНАЛА · 24 Ч"}.get(metric, labels[metric][0].upper())
+    draw.text((850, 315), row_label, font=_font(17, bold=True), fill=MUTED)
     for index, report in enumerate(rows):
         y = 350 + index * 66
         if index % 2 == 0:
