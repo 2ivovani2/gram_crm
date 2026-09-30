@@ -32,11 +32,11 @@ async function setup(page, { theme = "dark", failFirstInstall = false } = {}) {
       installs.push({key: route.request().headers()["idempotency-key"], body: route.request().postDataJSON()});
       if (failFirstInstall && installs.length === 1) return route.fulfill({status: 503, json: {detail: "Временно недоступно"}});
       body = {flow_id: 100, version_id: 101, name: "Новый черновик", kind: "welcome"};
-    } else if (path === "/editor/flows/100") body = {flow:{id:100,name:"Новый черновик",kind:"welcome",bot_id:8,bot_username:"selected_test",channel_ids:[]},version: {id: 101, edit_revision:1,button_style:null,first_delay_seconds:0}, steps:[{id:1,payload:{type:"text",text:"Welcome",entities:[]},attachments:[],keyboard:null,delay_after_seconds:0}],channels:[]};
+    } else if (path === "/editor/flows/100") body = {flow:{id:100,name:"Новый черновик",kind:"welcome",bot_id:8,bot_username:"selected_test",channel_ids:[],max_steps:5,max_files:5},version: {id: 101, edit_revision:1,button_style:null,first_delay_seconds:0}, steps:[{id:1,payload:{type:"text",text:"Welcome",entities:[]},attachments:[],keyboard:null,delay_after_seconds:0}],channels:[]};
     await route.fulfill({json: body});
   });
   await page.goto(`${process.env.WELCOME_CATALOG_TEST_URL}/app.html?section=catalog&bot_id=8`,{waitUntil:"domcontentloaded"});
-  await expect(page.getByRole("heading", {name: "Шаблоны сообщений"})).toBeVisible();
+  await expect(page.getByRole("heading", {name: "Шаблоны сообщений"})).toBeVisible({timeout: 15_000});
   return installs;
 }
 

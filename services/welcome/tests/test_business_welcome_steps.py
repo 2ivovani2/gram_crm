@@ -14,7 +14,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from gramly_welcome import flow_delivery
 from gramly_welcome.catalog_starters import starter_entries
-from gramly_welcome.content_compiler import CompiledOperation
+from gramly_welcome.content_compiler import AttachmentSpec, CompiledOperation, compile_step
 from gramly_welcome.content_service import (
     ContentValidationError,
     _validate_flow_limits,
@@ -129,6 +129,19 @@ def test_free_delivery_keeps_first_five_files_text_formatting_and_buttons() -> N
     assert limited[3].payload["text"] == "Финал"
     assert limited[3].payload["keyboard"] == second[-1].payload["keyboard"]
     assert len(first[0].media) == 4 and len(second[1].media) == 2  # published content unchanged
+
+
+def test_ten_media_items_compile_as_album_and_keep_keyboard() -> None:
+    files = [AttachmentSpec("photo", f"test/{index}") for index in range(10)]
+    payload = {"sequence": [{"kind": "attachment", "attachment_index": index} for index in range(10)]}
+    assert [len(item.media) for item in compile_step(payload, files)] == [10]
+    keyboard = {"kind": "inline", "rows": [[{"text": "Открыть", "url": "https://gramly.tech"}]]}
+    operations = compile_step(payload, files, keyboard)
+    assert [len(item.media) for item in operations] == [9, 1]
+    assert operations[-1].payload["keyboard"] == keyboard
+    assert [item["storage_key"] for operation in operations for item in operation.media] == [
+        f"test/{index}" for index in range(10)
+    ]
 
 
 @pytest.mark.asyncio

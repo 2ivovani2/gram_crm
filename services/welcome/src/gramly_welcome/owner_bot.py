@@ -1603,46 +1603,9 @@ async def receive_welcome(message: Message, owner: Owner, state: FSMContext) -> 
         data = await state.get_data()
         composer_items = list(data.get("composer_items") or [])
         composer_attachments = list(data.get("composer_attachments") or [])
-        album_items = list(data.get("album_items") or [])
-        if media and len(composer_attachments) + len(album_items) >= int(data.get("composer_max_files", 5)):
+        if media and len(composer_attachments) >= int(data.get("composer_max_files", 5)):
             raise ContentValidationError("Лимит файлов цепочки исчерпан. Удалите вложение или продлите Business.")
-        if message.media_group_id:
-            if message.content_type not in {"photo", "video", "audio", "document"} or not media:
-                raise ValueError("Этот тип вложения нельзя сохранить внутри Telegram-альбома.")
-            current = await state.get_data()
-            current_group = str(current.get("album_group") or "")
-            if current_group and current_group != message.media_group_id:
-                raise ValueError("Дождитесь сохранения предыдущего альбома.")
-            album_items = list(current.get("album_items") or [])
-            album_items.append(
-                {"payload": payload, "media": _merge_attachment_payload(media, payload)}
-            )
-            await state.update_data(
-                album_group=message.media_group_id,
-                album_items=album_items,
-                album_last_message_id=message.message_id,
-            )
-            await asyncio.sleep(2)
-            latest = await state.get_data()
-            if int(latest.get("album_last_message_id") or 0) != message.message_id:
-                return
-            collected = list(latest.get("album_items") or [])
-            latest_items = list(latest.get("composer_items") or [])
-            latest_attachments = list(latest.get("composer_attachments") or [])
-            for item in collected:
-                attachment_index = len(latest_attachments)
-                latest_attachments.append(item["media"])
-                latest_items.append(
-                    {"kind": "attachment", "attachment_index": attachment_index}
-                )
-            await state.update_data(
-                composer_items=latest_items,
-                composer_attachments=latest_attachments,
-                album_group=None,
-                album_items=[],
-                album_last_message_id=None,
-            )
-        elif media:
+        if media:
             attachment_index = len(composer_attachments)
             composer_attachments.append(_merge_attachment_payload(media, payload))
             composer_items.append(
