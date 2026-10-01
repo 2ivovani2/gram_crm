@@ -67,8 +67,8 @@ async def measured_windows(
             scanned_posts_count=run.post_count if run else 0,
             last_error_code=last_error,
         )
-    # The primary metric is the maximum current views inside each trailing
-    # period plus its nearest older post. It is not views at post age.
+    # The primary metric is the current views of the one post closest to each
+    # target age. It is not a historical observation at that exact age.
     latest = select(ViewPostObservation).where(
         ViewPostObservation.channel_id == channel_id,
         ViewPostObservation.observed_at == run.observed_at,
@@ -86,11 +86,17 @@ async def measured_windows(
         cutoff = run.observed_at - timedelta(hours=hours)
         boundary_post = next((row for row in ordered_posts if row.published_at < cutoff), None)
         covered = run.complete or (boundary_post is not None and run.coverage_start_at <= cutoff)
-        candidates = [row for row in ordered_posts if row.published_at >= cutoff]
-        if boundary_post is not None:
-            candidates.append(boundary_post)
-        values = [row.views for row in candidates] if covered else []
-        cohorts[hours] = (max(values) if values else None, len(values))
+        nearest = min(
+            ordered_posts,
+            key=lambda row: (
+                abs((row.published_at - cutoff).total_seconds()),
+                0 if row.published_at < cutoff else 1,
+                -row.views,
+                row.post_id,
+            ),
+            default=None,
+        )
+        cohorts[hours] = (nearest.views, 1) if covered and nearest is not None else (None, 0)
 
     # Preserve the exact-age measurements as secondary data. A post's current
     # lifetime total cannot be substituted for its views at age 24/48/72h.

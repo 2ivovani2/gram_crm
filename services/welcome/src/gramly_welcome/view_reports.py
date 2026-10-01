@@ -132,7 +132,7 @@ def render_report_png(report: ViewReport, *, bot_username: str = "gramly_view_bo
     draw.line((56, 192, 1144, 192), fill=RULE, width=2)
     draw.text((56, 223), "ПОДПИСЧИКИ", font=_font(20, bold=True), fill=MUTED)
     draw.text((56, 258), _number(report.subscribers), font=_font(72 if report.subscribers is not None else 37, bold=True), fill=PAPER)
-    draw.text((650, 223), "ПОСТЫ ЗА 24 Ч · МАКС. ОХВАТ", font=_font(19, bold=True), fill=MUTED)
+    draw.text((650, 223), "ОХВАТ ПОСТА К 24 Ч", font=_font(19, bold=True), fill=MUTED)
     draw.text((650, 269), _number(report.views_24h), font=_font(55 if report.views_24h is not None else 34, bold=True), fill=PAPER)
     if report.views_samples_24h is not None:
         draw.text((650, 344), f"Постов в выборке: {report.views_samples_24h}", font=_font(20), fill=MUTED)
@@ -140,8 +140,8 @@ def render_report_png(report: ViewReport, *, bot_username: str = "gramly_view_bo
         draw.text((650, 374), f"Замер: {report.views_observed_at:%d.%m.%Y %H:%M} UTC", font=_font(18), fill=MUTED)
     draw.line((56, 407, 1144, 407), fill=RULE, width=2)
     details = (
-        ("МАКС. ОХВАТ · 48 Ч", _number(report.views_48h), report.views_samples_48h),
-        ("МАКС. ОХВАТ · 72 Ч", _number(report.views_72h), report.views_samples_72h),
+        ("ОХВАТ ПОСТА К 48 Ч", _number(report.views_48h), report.views_samples_48h),
+        ("ОХВАТ ПОСТА К 72 Ч", _number(report.views_72h), report.views_samples_72h),
         ("ER24", f"{report.er24:.2f}%" if report.er24 is not None else "нет данных", None),
     )
     for x, (label, value, count) in zip((56, 439, 817), details, strict=True):
@@ -242,7 +242,7 @@ def render_network_png(
         draw.text((56, 270), "ТОЛЬКО ОТСЛЕЖИВАЕМЫЕ ПУБЛИЧНЫЕ КАНАЛЫ", font=_font(17), fill=MUTED)
     draw.line((56, 300, 1144, 300), fill=RULE, width=2)
     draw.text((56, 315), "КАНАЛ", font=_font(17, bold=True), fill=MUTED)
-    row_label = {"views": "МАКС. ОХВАТ · 24 Ч", "er": "ER КАНАЛА · 24 Ч"}.get(metric, labels[metric][0].upper())
+    row_label = {"views": "ОХВАТ К 24 Ч", "er": "ER КАНАЛА · 24 Ч"}.get(metric, labels[metric][0].upper())
     draw.text((850, 315), row_label, font=_font(17, bold=True), fill=MUTED)
     for index, report in enumerate(rows):
         y = 350 + index * 66
