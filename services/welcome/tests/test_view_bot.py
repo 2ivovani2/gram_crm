@@ -200,7 +200,7 @@ def test_unknown_metrics_are_not_rendered_as_zero() -> None:
         ViewWindows(None, None, None, None, None),
     )
     assert "Канал &amp; друзья" in card
-    assert "Максимальный охват поста" in card
+    assert "Охват поста к возрасту" in card
     assert all(f"{hours} ч · <b>нет данных</b> · 0 постов" in card for hours in (24, 48, 72))
     assert "<b>ER за 24 ч</b> · нет данных" in card
     assert "Найдено при сборе" not in card
@@ -589,7 +589,7 @@ async def test_measured_windows_use_only_collected_posts_and_never_invent_histor
         500,
         30.0,
     )
-    assert (result.posts_24h, result.posts_48h, result.posts_72h) == (2, 3, 3)
+    assert (result.posts_24h, result.posts_48h, result.posts_72h) == (1, 1, 1)
     assert (result.exact_views_24h, result.exact_views_48h, result.exact_views_72h) == (700, 1000, 1200)
     assert (result.exact_posts_24h, result.exact_posts_48h, result.exact_posts_72h) == (2, 1, 1)
     assert result.scanned_posts_count == 4
@@ -640,13 +640,13 @@ async def test_recent_posts_are_reported_without_exact_age_samples() -> None:
 
     result = await measured_windows(FakeSession(), run.channel_id, 1000, now=now)  # type: ignore[arg-type]
     assert result.scanned_posts_count == 61
-    assert (result.posts_24h, result.posts_48h, result.posts_72h) == (61, 61, 61)
+    assert (result.posts_24h, result.posts_48h, result.posts_72h) == (1, 1, 1)
     assert (result.views_24h, result.views_48h, result.views_72h) == (161, 161, 161)
     assert (result.exact_posts_24h, result.exact_posts_48h, result.exact_posts_72h) == (0, 0, 0)
 
 
 @pytest.mark.asyncio
-async def test_maximum_current_views_include_nearest_older_boundary_post() -> None:
+async def test_closest_post_uses_exact_age_and_ignores_higher_distant_views() -> None:
     now = datetime(2026, 9, 30, tzinfo=UTC)
     run = ViewCollectionRun(channel_id=-10042, observed_at=now,
                             coverage_start_at=now - timedelta(hours=75),
@@ -666,8 +666,33 @@ async def test_maximum_current_views_include_nearest_older_boundary_post() -> No
             return SimpleNamespace(all=lambda: posts)
 
     windows = await measured_windows(Session(), -10042, 1000, now=now, include_exact=False)  # type: ignore[arg-type]
+    assert (windows.views_24h, windows.views_48h, windows.views_72h) == (100, 200, 300)
+    assert (windows.posts_24h, windows.posts_48h, windows.posts_72h) == (1, 1, 1)
+
+
+@pytest.mark.asyncio
+async def test_closest_post_prefers_older_on_equal_distance() -> None:
+    now = datetime(2026, 9, 30, tzinfo=UTC)
+    run = ViewCollectionRun(channel_id=-10042, observed_at=now,
+                            coverage_start_at=now - timedelta(hours=75),
+                            complete=True, post_count=7, error_code="")
+    posts = [ViewPostObservation(channel_id=-10042, post_id=i, observed_at=now,
+                                 published_at=now - timedelta(hours=age), views=views)
+             for i, (age, views) in enumerate((
+                 (23, 9_000), (25, 600), (47, 8_000), (49, 700),
+                 (71, 7_000), (73, 800), (74, 99_999),
+             ), 1)]
+
+    class Session:
+        async def scalar(self, _statement: object) -> ViewCollectionRun:
+            return run
+
+        async def scalars(self, _statement: object) -> SimpleNamespace:
+            return SimpleNamespace(all=lambda: posts)
+
+    windows = await measured_windows(Session(), -10042, 1000, now=now, include_exact=False)  # type: ignore[arg-type]
     assert (windows.views_24h, windows.views_48h, windows.views_72h) == (600, 700, 800)
-    assert (windows.posts_24h, windows.posts_48h, windows.posts_72h) == (3, 5, 7)
+    assert (windows.posts_24h, windows.posts_48h, windows.posts_72h) == (1, 1, 1)
 
 
 @pytest.mark.asyncio
