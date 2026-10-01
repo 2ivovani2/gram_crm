@@ -67,25 +67,29 @@ async def measured_windows(
             scanned_posts_count=run.post_count if run else 0,
             last_error_code=last_error,
         )
-    # The primary metric is current views of posts published in each trailing
-    # period, taken from one complete collection. It is not views at post age.
+    # The primary metric is the maximum current views inside each trailing
+    # period plus its nearest older post. It is not views at post age.
     latest = select(ViewPostObservation).where(
         ViewPostObservation.channel_id == channel_id,
         ViewPostObservation.observed_at == run.observed_at,
-        ViewPostObservation.published_at >= run.observed_at - timedelta(hours=72),
         ViewPostObservation.published_at <= run.observed_at,
     )
     latest_rows = (await session.scalars(latest)).all()
     latest_per_post = {
         row.post_id: row for row in latest_rows
         if row.observed_at == run.observed_at
-        and run.observed_at - timedelta(hours=72) <= row.published_at <= run.observed_at
+        and row.published_at <= run.observed_at
     }
+    ordered_posts = sorted(latest_per_post.values(), key=lambda row: row.published_at, reverse=True)
     cohorts: dict[int, tuple[int | None, int]] = {}
     for hours in WINDOW_HOURS:
         cutoff = run.observed_at - timedelta(hours=hours)
-        covered = run.complete or run.coverage_start_at <= cutoff
-        values = [row.views for row in latest_per_post.values() if row.published_at >= cutoff] if covered else []
+        boundary_post = next((row for row in ordered_posts if row.published_at < cutoff), None)
+        covered = run.complete or (boundary_post is not None and run.coverage_start_at <= cutoff)
+        candidates = [row for row in ordered_posts if row.published_at >= cutoff]
+        if boundary_post is not None:
+            candidates.append(boundary_post)
+        values = [row.views for row in candidates] if covered else []
         cohorts[hours] = (max(values) if values else None, len(values))
 
     # Preserve the exact-age measurements as secondary data. A post's current

@@ -174,6 +174,9 @@ async def test_hello_promo_uses_premium_mascot_and_deep_link(monkeypatch: pytest
     assert send.await_args is not None
     assert "Канал измерен" in send.await_args.args[1]
     assert send.await_args.kwargs["icon"] == "mascot"
+    assert send.await_args.kwargs["footer"] == (
+        "Gramly Hello", "https://t.me/gramly_hello_bot?start=from_view",
+    )
     button = send.await_args.kwargs["keyboard"].inline_keyboard[0][0]
     assert button.url == "https://t.me/gramly_hello_bot?start=from_view"
     assert button.text == "Настроить приветствие"
@@ -447,6 +450,60 @@ async def test_collection_name_rejects_channel_link(monkeypatch: pytest.MonkeyPa
 
 
 @pytest.mark.asyncio
+async def test_collector_keeps_one_view_bearing_post_beyond_horizon(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gramly_welcome import view_collector
+
+    now = datetime.now(UTC)
+    messages = [
+        SimpleNamespace(id=1, date=now - timedelta(hours=1), views=100, forwards=0,
+                        replies=None, reactions=None),
+        SimpleNamespace(id=2, date=now - timedelta(hours=76), views=None, forwards=None,
+                        replies=None, reactions=None),
+        SimpleNamespace(id=3, date=now - timedelta(hours=80), views=800, forwards=0,
+                        replies=None, reactions=None),
+        SimpleNamespace(id=4, date=now - timedelta(hours=90), views=9_000, forwards=0,
+                        replies=None, reactions=None),
+    ]
+    saved_posts: list[ViewPostObservation] = []
+    saved_runs: list[ViewCollectionRun] = []
+
+    class Client:
+        async def get_entity(self, _username: object) -> SimpleNamespace:
+            return SimpleNamespace(username=None)
+
+        async def iter_messages(self, _entity: object, *, limit: int) -> AsyncIterator[SimpleNamespace]:
+            assert limit == view_collector.MAX_POSTS_PER_CHANNEL
+            for message in messages:
+                yield message
+
+    class Session:
+        async def __aenter__(self) -> Session:
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+        def begin(self) -> Session:
+            return self
+
+        def add_all(self, rows: list[ViewPostObservation]) -> None:
+            saved_posts.extend(rows)
+
+        def add(self, row: ViewCollectionRun) -> None:
+            saved_runs.append(row)
+
+    monkeypatch.setattr(view_collector, "session_factory", lambda: Session())
+    monkeypatch.setattr("gramly_welcome.view_collector.utils.get_peer_id", lambda _entity: -10042)
+
+    assert await view_collector.collect_one(Client(), "channel", -10042)
+    assert [row.post_id for row in saved_posts] == [1, 3]
+    assert saved_runs[0].complete is True
+    assert saved_runs[0].post_count == 1
+
+
+@pytest.mark.asyncio
 async def test_measured_windows_use_only_collected_posts_and_never_invent_history() -> None:
     now = datetime(2026, 9, 26, 1, tzinfo=UTC)
     run = ViewCollectionRun(
@@ -527,12 +584,12 @@ async def test_measured_windows_use_only_collected_posts_and_never_invent_histor
 
     result = await measured_windows(FakeSession(), -100123, 1000, now=now)  # type: ignore[arg-type]
     assert (result.views_24h, result.views_48h, result.views_72h, result.er24_percent) == (
-        100,
         300,
         500,
-        10.0,
+        500,
+        30.0,
     )
-    assert (result.posts_24h, result.posts_48h, result.posts_72h) == (1, 2, 3)
+    assert (result.posts_24h, result.posts_48h, result.posts_72h) == (2, 3, 3)
     assert (result.exact_views_24h, result.exact_views_48h, result.exact_views_72h) == (700, 1000, 1200)
     assert (result.exact_posts_24h, result.exact_posts_48h, result.exact_posts_72h) == (2, 1, 1)
     assert result.scanned_posts_count == 4
@@ -551,7 +608,7 @@ async def test_measured_windows_use_only_collected_posts_and_never_invent_histor
     assert missing.views_24h is None and missing.er24_percent is None
     run.coverage_start_at = now - timedelta(hours=49)
     partial = await measured_windows(FakeSession(), -100123, 1000, now=now)  # type: ignore[arg-type]
-    assert (partial.views_24h, partial.views_48h, partial.views_72h) == (100, 300, None)
+    assert (partial.views_24h, partial.views_48h, partial.views_72h) == (300, 500, None)
 
 
 @pytest.mark.asyncio
@@ -589,14 +646,17 @@ async def test_recent_posts_are_reported_without_exact_age_samples() -> None:
 
 
 @pytest.mark.asyncio
-async def test_maximum_current_views_include_exact_period_boundaries() -> None:
+async def test_maximum_current_views_include_nearest_older_boundary_post() -> None:
     now = datetime(2026, 9, 30, tzinfo=UTC)
     run = ViewCollectionRun(channel_id=-10042, observed_at=now,
-                            coverage_start_at=now - timedelta(hours=73),
-                            complete=True, post_count=4, error_code="")
+                            coverage_start_at=now - timedelta(hours=75),
+                            complete=True, post_count=8, error_code="")
     posts = [ViewPostObservation(channel_id=-10042, post_id=i, observed_at=now,
                                  published_at=now - timedelta(hours=age), views=views)
-             for i, (age, views) in enumerate(((2, 50), (24, 100), (48, 200), (72, 300), (73, 999)), 1)]
+             for i, (age, views) in enumerate((
+                 (2, 50), (24, 100), (25, 600), (48, 200),
+                 (49, 700), (72, 300), (73, 800), (74, 9_999),
+             ), 1)]
 
     class Session:
         async def scalar(self, _statement: object) -> ViewCollectionRun:
@@ -606,8 +666,8 @@ async def test_maximum_current_views_include_exact_period_boundaries() -> None:
             return SimpleNamespace(all=lambda: posts)
 
     windows = await measured_windows(Session(), -10042, 1000, now=now, include_exact=False)  # type: ignore[arg-type]
-    assert (windows.views_24h, windows.views_48h, windows.views_72h) == (100, 200, 300)
-    assert (windows.posts_24h, windows.posts_48h, windows.posts_72h) == (2, 3, 4)
+    assert (windows.views_24h, windows.views_48h, windows.views_72h) == (600, 700, 800)
+    assert (windows.posts_24h, windows.posts_48h, windows.posts_72h) == (3, 5, 7)
 
 
 @pytest.mark.asyncio

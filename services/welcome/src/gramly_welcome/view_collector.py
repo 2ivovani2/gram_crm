@@ -50,11 +50,10 @@ async def collect_one(client: TelegramClient, username: object, expected_id: int
             if message.date is None:
                 continue
             oldest_seen_at = min(oldest_seen_at, message.date) if oldest_seen_at else message.date
-            if message.date < cutoff:
-                complete = True
-                break
-            eligible_count += 1
-            if source_username:
+            boundary_post = message.date < cutoff
+            if not boundary_post:
+                eligible_count += 1
+            if source_username and not boundary_post:
                 mention_posts.append((
                     message.id, message.date, str(getattr(message, "message", None) or ""),
                     [str(entity.url) for entity in (getattr(message, "entities", None) or ())
@@ -77,6 +76,11 @@ async def collect_one(client: TelegramClient, username: object, expected_id: int
                     ),
                 )
             )
+            if boundary_post:
+                # Keep exactly one view-bearing post beyond the 72h collection
+                # horizon so every reporting window has a nearest older boundary.
+                complete = True
+                break
         else:
             # Reaching the limit cannot prove full 72-hour coverage. An
             # exhausted short channel can; the conservative choice is to

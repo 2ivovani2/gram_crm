@@ -135,7 +135,7 @@ def render_report_png(report: ViewReport, *, bot_username: str = "gramly_view_bo
     draw.text((650, 223), "ПОСТЫ ЗА 24 Ч · МАКС. ОХВАТ", font=_font(19, bold=True), fill=MUTED)
     draw.text((650, 269), _number(report.views_24h), font=_font(55 if report.views_24h is not None else 34, bold=True), fill=PAPER)
     if report.views_samples_24h is not None:
-        draw.text((650, 344), f"Постов в периоде: {report.views_samples_24h}", font=_font(20), fill=MUTED)
+        draw.text((650, 344), f"Постов в выборке: {report.views_samples_24h}", font=_font(20), fill=MUTED)
     if report.views_observed_at is not None:
         draw.text((650, 374), f"Замер: {report.views_observed_at:%d.%m.%Y %H:%M} UTC", font=_font(18), fill=MUTED)
     draw.line((56, 407, 1144, 407), fill=RULE, width=2)

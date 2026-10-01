@@ -117,8 +117,8 @@ def _emoji(key: str) -> str:
     return f'<tg-emoji emoji-id="{emoji_id}">{fallback}</tg-emoji>'
 
 
-def _caption(text: str, icon: str) -> str:
-    return attribution(f"{_emoji(icon)} {text}")
+def _caption(text: str, icon: str, *, footer: tuple[str, str] | None = None) -> str:
+    return attribution(f"{_emoji(icon)} {text}", footer=footer)
 
 
 def view_bot() -> Bot:
@@ -131,13 +131,16 @@ def view_bot() -> Bot:
     return _bot
 
 
-def attribution(text: str) -> str:
-    username = get_settings().view_bot_username.lstrip("@")
-    if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{4,31}", username):
-        raise RuntimeError("WELCOME_VIEW_BOT_USERNAME is missing or invalid")
+def attribution(text: str, *, footer: tuple[str, str] | None = None) -> str:
+    if footer is None:
+        username = get_settings().view_bot_username.lstrip("@")
+        if not re.fullmatch(r"[A-Za-z][A-Za-z0-9_]{4,31}", username):
+            raise RuntimeError("WELCOME_VIEW_BOT_USERNAME is missing or invalid")
+        footer = ("GramlyView", f"https://t.me/{username}")
+    label, url = footer
     return (
         f"{text.rstrip()}\n\n"
-        f'<i>GramlyView · <a href="https://t.me/{username}">Открыть бот</a></i>'
+        f'<i>{html.escape(label)} · <a href="{html.escape(url, quote=True)}">Открыть бот</a></i>'
     )
 
 
@@ -271,14 +274,14 @@ def _styled_markup(markup: InlineKeyboardMarkup) -> InlineKeyboardMarkup:
 
 async def _send(
     chat_id: int, text: str, *, keyboard: InlineKeyboardMarkup | None = None,
-    icon: str = "info",
+    icon: str = "info", footer: tuple[str, str] | None = None,
 ) -> Any:
     # One exit point ensures even error and collection cards retain attribution
     # when forwarded or copied without their inline keyboard.
     markup = _styled_markup(keyboard or InlineKeyboardMarkup(inline_keyboard=[
         [InlineKeyboardButton(text="Меню", callback_data="view:menu")],
     ]))
-    rich = _caption(text, icon)
+    rich = _caption(text, icon, footer=footer)
     try:
         return await view_bot().send_message(
             chat_id, rich, parse_mode=ParseMode.HTML, reply_markup=markup,
@@ -1531,11 +1534,12 @@ async def _send_hello_promo(chat_id: int) -> None:
     settings = get_settings()
     if not settings.interface_bot_username:
         return
+    hello_url = f"https://t.me/{settings.interface_bot_username.lstrip('@')}?start=from_view"
     keyboard = InlineKeyboardMarkup(
         inline_keyboard=[
             [InlineKeyboardButton(
                 text="Настроить приветствие",
-                url=f"https://t.me/{settings.interface_bot_username.lstrip('@')}?start=from_view",
+                url=hello_url,
             )],
         ]
     )
@@ -1545,7 +1549,7 @@ async def _send_hello_promo(chat_id: int) -> None:
             "<b>Канал измерен. Встретьте нового подписчика красиво.</b>\n"
             "Gramly Hello отправит персональное приветствие с медиа и кнопками, "
             "когда человек подаст заявку.",
-            keyboard=keyboard, icon="mascot",
+            keyboard=keyboard, icon="mascot", footer=("Gramly Hello", hello_url),
         )
     except TelegramAPIError:
         logger.warning("Gramly Hello offer was not delivered chat_id=%s", chat_id)
@@ -1913,7 +1917,8 @@ async def process_view_update(payload: dict[str, Any]) -> None:
             chat_id,
             "<b>Как считаются показатели</b>\n"
             "Подписчики — текущий счётчик Telegram. Основные просмотры за 24/48/72 часа — "
-            "максимальные <b>текущие</b> просмотры одного поста, опубликованного за соответствующий период. "
+            "максимальные <b>текущие</b> просмотры одного поста из соответствующего периода "
+            "и одного ближайшего более старого поста. "
             "ER канала — этот максимум, делённый на число подписчиков.\n"
             "В сетке максимумы каналов суммируются, а ER — эта сумма, "
             "делённая на сумму подписчиков тех же каналов. Каналы без данных в дробь не входят.\n"
