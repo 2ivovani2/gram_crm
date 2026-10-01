@@ -495,9 +495,9 @@ async def test_collector_keeps_one_view_bearing_post_beyond_horizon(
             saved_runs.append(row)
 
     monkeypatch.setattr(view_collector, "session_factory", lambda: Session())
-    monkeypatch.setattr(view_collector.utils, "get_peer_id", lambda _entity: -10042)
+    monkeypatch.setattr("gramly_welcome.view_collector.utils.get_peer_id", lambda _entity: -10042)
 
-    assert await view_collector.collect_one(Client(), "channel", -10042)  # type: ignore[arg-type]
+    assert await view_collector.collect_one(Client(), "channel", -10042)
     assert [row.post_id for row in saved_posts] == [1, 3]
     assert saved_runs[0].complete is True
     assert saved_runs[0].post_count == 1
