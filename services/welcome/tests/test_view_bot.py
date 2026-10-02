@@ -381,7 +381,7 @@ async def test_network_summary_is_text_with_an_explicit_image_button(monkeypatch
     assert "Найдено при сборе" not in text
     buttons = [button for row in send.call_args.kwargs["keyboard"].inline_keyboard for button in row]
     assert [button.text for button in buttons] == [
-        "Статистика картинкой", "Каналы по отдельности", "Методика", "Меню",
+        "Статистика картинкой", "Каналы по отдельности", "Меню",
     ]
     assert buttons[0].callback_data.startswith("view:net:")
     assert buttons[0].callback_data.endswith(":summary")
@@ -417,6 +417,7 @@ async def test_channel_detail_is_text_with_image_button_and_checks_access(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("data,photo", [
     ("view:image:-1001", False), ("view:net:abc:summary", False), ("view:net:abc:views", True),
+    ("view:net:abc:growth", True), ("view:net:abc:mentions", True),
 ])
 async def test_picture_callbacks_send_or_edit_only_picture_without_promo(
     monkeypatch: pytest.MonkeyPatch, data: str, photo: bool,
@@ -450,7 +451,9 @@ async def test_picture_callbacks_send_or_edit_only_picture_without_promo(
         image.assert_awaited_once_with(42, 7, -1001)
         network.assert_not_awaited()
     else:
-        network.assert_awaited_once_with(42, 7, [-1001, -1002], "abc", data.rsplit(":", 1)[1],
+        metric = data.rsplit(":", 1)[1]
+        metric = "summary" if metric in {"growth", "mentions"} else metric
+        network.assert_awaited_once_with(42, 7, [-1001, -1002], "abc", metric,
                                           message_id=99 if photo else None)
         image.assert_not_awaited()
     promo.assert_not_awaited()
@@ -578,7 +581,10 @@ async def test_view_message_falls_back_if_telegram_rejects_premium(monkeypatch: 
 
 
 @pytest.mark.asyncio
-async def test_back_from_collection_name_treats_next_link_as_channel(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("data", ["view:menu", "view:method"])
+async def test_back_from_collection_name_treats_next_link_as_channel(
+    monkeypatch: pytest.MonkeyPatch, data: str,
+) -> None:
     from gramly_welcome import view_bot
 
     state = SimpleNamespace(pending_action="collection_name", pending_query="")
@@ -605,7 +611,7 @@ async def test_back_from_collection_name_treats_next_link_as_channel(monkeypatch
     monkeypatch.setattr(view_bot, "_analyze", analyze)
     user = {"id": 42, "is_bot": False, "first_name": "Test"}
     await view_bot.process_view_update({"callback_query": {
-        "id": "cb", "from": user, "data": "view:menu", "message": {"chat": {"id": 42}},
+        "id": "cb", "from": user, "data": data, "message": {"chat": {"id": 42}},
     }})
     assert state.pending_action == ""
     await view_bot.process_view_update({"message": {
