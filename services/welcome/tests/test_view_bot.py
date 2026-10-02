@@ -96,10 +96,11 @@ async def test_batch_limit_reports_skipped_links_and_preserves_valid_results(mon
 
 
 @pytest.mark.asyncio
-async def test_single_analysis_returns_one_report_image(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_single_analysis_returns_text_without_automatic_image(monkeypatch: pytest.MonkeyPatch) -> None:
     from gramly_welcome import view_bot
 
     image = AsyncMock()
+    detail = AsyncMock()
     send = AsyncMock()
     monkeypatch.setattr(view_bot, "analytics_available", AsyncMock(return_value=True))
     monkeypatch.setattr(view_bot, "_reserve_analysis", AsyncMock(return_value=True))
@@ -108,9 +109,11 @@ async def test_single_analysis_returns_one_report_image(monkeypatch: pytest.Monk
     )))
     monkeypatch.setattr(view_bot, "_collect_public_if_needed", AsyncMock())
     monkeypatch.setattr(view_bot, "_send_report_image", image)
+    monkeypatch.setattr(view_bot, "_send_channel_detail", detail)
     monkeypatch.setattr(view_bot, "_send", send)
     assert await view_bot._analyze(42, 7, "https://t.me/channel1") == [-10042]
-    image.assert_awaited_once_with(42, 7, -10042)
+    detail.assert_awaited_once_with(42, 7, -10042)
+    image.assert_not_awaited()
     send.assert_not_awaited()
 
 
@@ -333,7 +336,7 @@ async def test_cpm_shows_only_a_transparent_estimate(monkeypatch: pytest.MonkeyP
 
 
 @pytest.mark.asyncio
-async def test_network_summary_is_one_message_followed_by_one_image(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_network_summary_is_text_with_an_explicit_image_button(monkeypatch: pytest.MonkeyPatch) -> None:
     from gramly_welcome import view_bot
     from gramly_welcome.view_reports import ViewReport
 
@@ -363,15 +366,94 @@ async def test_network_summary_is_one_message_followed_by_one_image(monkeypatch:
     monkeypatch.setattr(view_bot, "_network_reports", AsyncMock(return_value=reports))
     monkeypatch.setattr(view_bot, "_send", send)
     monkeypatch.setattr(view_bot, "_send_network_photo", photo)
-    await view_bot._send_batch_summary(42, 7, [-1001, -1002, -1003, -1001], failures=["bad"], overflow=1)
-    assert send.await_count == 0
-    assert photo.await_count == 1
-    assert photo.await_args is not None
-    assert photo.await_args.args[4] == "summary"
-    note = photo.await_args.kwargs["note"]
-    assert "Не удалось проверить 1" in note
-    assert "Не вошли в расчёт: 1" in note
-    assert "Ещё 1 ссылка вне лимита" in note
+    await view_bot._send_batch_summary(42, 7, [-1001, -1002, -1003, -1001], failures=["<bad>"], overflow=1)
+    send.assert_awaited_once()
+    photo.assert_not_awaited()
+    text = send.call_args.args[1]
+    assert "Сеть · 2 каналов" in text
+    assert "Подписчики · <b>3 000</b> · 2/2 каналов" in text
+    for hours, views, er in ((24, 200, "20.00"), (48, 300, "30.00"), (72, 400, "40.00")):
+        assert f"{hours} ч · <b>{views}</b> · 1/2 каналов" in text
+        assert f"{hours} ч · <b>{er}%</b> · 1/2 каналов" in text
+    assert "Не удалось проверить 1: &lt;bad&gt;" in text
+    assert "Не вошли в расчёт: 1" in text
+    assert "Ещё 1 ссылка вне лимита" in text
+    assert "Найдено при сборе" not in text
+    buttons = [button for row in send.call_args.kwargs["keyboard"].inline_keyboard for button in row]
+    assert [button.text for button in buttons] == [
+        "Статистика картинкой", "Каналы по отдельности", "Методика", "Меню",
+    ]
+    assert buttons[0].callback_data.startswith("view:net:")
+    assert buttons[0].callback_data.endswith(":summary")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("available", [False, True])
+async def test_channel_detail_is_text_with_image_button_and_checks_access(
+    monkeypatch: pytest.MonkeyPatch, available: bool,
+) -> None:
+    from gramly_welcome import view_bot
+    from gramly_welcome.view_reports import ViewReport
+
+    send, image = AsyncMock(), AsyncMock()
+    now = datetime(2026, 10, 2, tzinfo=UTC)
+    report = ViewReport("A < B", None, now, (), None, None, channel_id=-1001)
+    monkeypatch.setattr(view_bot, "_report_for", AsyncMock(return_value=report if available else None))
+    monkeypatch.setattr(view_bot, "_send", send)
+    monkeypatch.setattr(view_bot, "_send_report_image", image)
+    await view_bot._send_channel_detail(42, 7, -1001)
+    image.assert_not_awaited()
+    send.assert_awaited_once()
+    text = send.call_args.args[1]
+    if available:
+        assert "A &lt; B" in text
+        assert "Подписчики · <b>нет данных</b>" in text
+        keyboard = send.call_args.kwargs["keyboard"]
+        assert keyboard.inline_keyboard[0][0].callback_data == "view:image:-1001"
+    else:
+        assert "нет доступа" in text
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("data,photo", [
+    ("view:image:-1001", False), ("view:net:abc:summary", False), ("view:net:abc:views", True),
+])
+async def test_picture_callbacks_send_or_edit_only_picture_without_promo(
+    monkeypatch: pytest.MonkeyPatch, data: str, photo: bool,
+) -> None:
+    from gramly_welcome import view_bot
+
+    class Session:
+        async def __aenter__(self) -> Session:
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+        async def get(self, _model: object, _key: int) -> SimpleNamespace:
+            return SimpleNamespace(report_channel_ids=[-1001, -1002], report_key="abc")
+
+    image, network, promo = AsyncMock(), AsyncMock(), AsyncMock()
+    monkeypatch.setattr(view_bot, "session_factory", lambda: Session())
+    monkeypatch.setattr(view_bot, "owner_from_telegram", AsyncMock(return_value=SimpleNamespace(id=7)))
+    monkeypatch.setattr(view_bot, "view_bot", lambda: SimpleNamespace(answer_callback_query=AsyncMock()))
+    monkeypatch.setattr(view_bot, "_clear_pending_action", AsyncMock())
+    monkeypatch.setattr(view_bot, "_gate", AsyncMock(return_value=True))
+    monkeypatch.setattr(view_bot, "_send_report_image", image)
+    monkeypatch.setattr(view_bot, "_send_network_photo", network)
+    monkeypatch.setattr(view_bot, "_send_hello_promo", promo)
+    await view_bot.process_view_update({"callback_query": {
+        "id": "cb", "from": {"id": 42, "is_bot": False, "first_name": "Test"}, "data": data,
+        "message": {"chat": {"id": 42}, "message_id": 99, **({"photo": [{}]} if photo else {})},
+    }})
+    if data.startswith("view:image:"):
+        image.assert_awaited_once_with(42, 7, -1001)
+        network.assert_not_awaited()
+    else:
+        network.assert_awaited_once_with(42, 7, [-1001, -1002], "abc", data.rsplit(":", 1)[1],
+                                          message_id=99 if photo else None)
+        image.assert_not_awaited()
+    promo.assert_not_awaited()
 
 
 @pytest.mark.asyncio
