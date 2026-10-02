@@ -26,8 +26,12 @@ def test_delivery_keda_splits_urgent_interactive_and_bulk_queues() -> None:
     assert "operation.due_at <= NOW()" in manifest
     assert "SUM(pending)::numeric / 25" in manifest
     assert "minReplicaCount: 2" in manifest
-    assert "maxReplicaCount: 40" in manifest
-    assert "fallback: {failureThreshold: 3, replicas: 4}" in manifest
+    assert "maxReplicaCount: 40" not in manifest
+    assert "maxReplicaCount: 20" not in manifest
+    assert "maxReplicaCount: 4" in manifest
+    assert "maxReplicaCount: 1" in manifest
+    assert "fallback: {failureThreshold: 3, replicas: 2}" in manifest
+    assert "WHERE bot_id IS NOT NULL AND pending_count > 0" in manifest
 
     alerts = (
         REPO_ROOT / "infra/kubernetes/apps/observability/gramly-welcome-alerts.yaml"

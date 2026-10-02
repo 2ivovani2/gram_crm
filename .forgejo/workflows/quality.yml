@@ -86,6 +86,7 @@ jobs:
       - run: python -m ruff check services/welcome ops/welcome
       - run: cd services/welcome && python -m mypy src tests
       - run: python -m pytest services/welcome/tests ops/welcome/tests -q
+      - run: python ops/welcome/view_queue_load_test.py
 
   frontend:
     runs-on: ubuntu-latest

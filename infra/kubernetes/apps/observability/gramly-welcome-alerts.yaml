@@ -91,12 +91,12 @@ spec:
             summary: "Welcome delivery p95 is over 15 seconds late"
             description: "Delivery capacity is below incoming traffic or a Telegram dependency is slow. Inspect delivery_operation queue age and KEDA replicas."
         - alert: GramlyWelcomeDeliveryBacklogAtCapacity
-          expr: max(welcome_queue_depth{queue="delivery_operation",status="actionable"}) > 500
+          expr: max(welcome_queue_depth{namespace="gramly-welcome",queue="delivery_operation",status="actionable"}) > 100
           for: 5m
           labels: {severity: critical}
           annotations:
             summary: "Welcome delivery backlog exceeds autoscaling capacity"
-            description: "The urgent pool has sustained more work than its 40-pod capacity target."
+            description: "The urgent queue exceeds 25 ready operations per pod at its four-pod ceiling. Inspect Telegram limits and deadline headroom before adding capacity."
         - alert: GramlyWelcomeDependencyCircuitOpen
           expr: max by (dependency) (welcome_dependency_circuit_open) > 0
           for: 30s

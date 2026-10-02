@@ -13,10 +13,33 @@ The delivery executable supports `WELCOME_DELIVERY_LANES`. Production runs
 three isolated pools:
 
 - `urgent,standard`: greeting chains, join requests and activations; 16 actions
-  per pod, 4–40 pods;
+  per pod, 2–4 pods;
 - `interactive`: subscriber and owner-triggered messages; 8 actions per pod,
-  2–20 pods;
-- `bulk`: broadcasts and channel rotation; 8 actions per pod, 0–20 pods.
+  2 pods;
+- `bulk`: broadcasts and channel rotation; 8 actions per pod, 0–1 pods.
+
+The October 2026 advertising capacity ceiling also bounds inbox workers to
+2–4 pods. With current pools (events 3, delivery 4, interactive/bulk 3 and
+View 2 connections per pod, no overflow), these workers consume at most
+39 server connections, versus 25 at the current 2/2/2/1/1 layout. Other
+services and maintenance retain the remainder of PostgreSQL's 150 connection
+budget. This is a conservative ceiling for the existing four 8 GiB nodes,
+not validation of the 155,000 flows/hour objective. Recheck memory and pool
+usage before raising it. Scaler failure falls back to two Hello workers;
+View traffic is excluded from Hello's queue trigger.
+
+View continuously refills four processing slots instead of waiting for a
+whole batch. PostgreSQL claims only the first open update per actor, including
+pending retries and expired leases. This preserves conversational order
+across workers. A timed-out lease is explicitly requeued using the existing
+bounded retry policy. External View work never holds a database connection.
+
+Run `WELCOME_TEST_DATABASE_URL=... python ops/welcome/view_queue_load_test.py`
+against a database ending in `_test` or `_staging`. The script creates and
+removes its own schema, simulates external analysis latency, and checks 200
+View updates alongside 1,000 Hello acknowledgements, timeout recovery,
+expired leases, actor order and slot refill. It does not test Telegram
+delivery throughput or grant a higher production SLO.
 
 Each external action obtains and releases its own short database session. The
 Telegram HTTP client pool is process-scoped, bounded and keyed by an opaque

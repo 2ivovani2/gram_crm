@@ -6,7 +6,8 @@ spec:
   pollingInterval: 10
   cooldownPeriod: 300
   minReplicaCount: 2
-  maxReplicaCount: 20
+  maxReplicaCount: 4
+  fallback: {failureThreshold: 3, replicas: 2}
   advanced:
     horizontalPodAutoscalerConfig:
       behavior:
@@ -18,7 +19,7 @@ spec:
         query: >-
           SELECT COALESCE(CEIL(SUM(pending_count)::numeric / 25), 0)
           FROM inbox_source
-          WHERE source_key != 'view' AND pending_count > 0 AND next_available_at <= NOW()
+          WHERE bot_id IS NOT NULL AND pending_count > 0 AND next_available_at <= NOW()
         targetQueryValue: "1"
         activationTargetQueryValue: "0"
 ---
@@ -30,8 +31,8 @@ spec:
   pollingInterval: 10
   cooldownPeriod: 300
   minReplicaCount: 2
-  maxReplicaCount: 40
-  fallback: {failureThreshold: 3, replicas: 4}
+  maxReplicaCount: 4
+  fallback: {failureThreshold: 3, replicas: 2}
   advanced:
     horizontalPodAutoscalerConfig:
       behavior:
@@ -76,7 +77,7 @@ spec:
   pollingInterval: 10
   cooldownPeriod: 300
   minReplicaCount: 2
-  maxReplicaCount: 20
+  maxReplicaCount: 2
   fallback: {failureThreshold: 3, replicas: 2}
   advanced:
     horizontalPodAutoscalerConfig:
@@ -100,7 +101,7 @@ spec:
   pollingInterval: 10
   cooldownPeriod: 300
   minReplicaCount: 0
-  maxReplicaCount: 20
+  maxReplicaCount: 1
   fallback: {failureThreshold: 3, replicas: 1}
   advanced:
     horizontalPodAutoscalerConfig:
