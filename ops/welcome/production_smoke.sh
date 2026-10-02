@@ -13,6 +13,23 @@ done
 kubectl -n "${namespace}" exec deployment/gramly-welcome-api -- python -c \
   "import httpx; response=httpx.get('http://127.0.0.1:8080/health/ready', timeout=10); response.raise_for_status()"
 
+# Healthy pods do not prove Telegram is using the intended ingress address.
+kubectl -n "${namespace}" exec deployment/gramly-welcome-worker-owner -- python -c '
+import asyncio
+from gramly_welcome.config import get_settings
+from gramly_welcome.owner_bot import interface_bot
+async def check():
+    settings = get_settings()
+    bot = interface_bot()
+    try:
+        info = await bot.get_webhook_info()
+        assert info.url == settings.public_service_base_url.rstrip("/") + "/webhook/", "Owner webhook URL mismatch"
+        assert settings.webhook_ip_address and info.ip_address == settings.webhook_ip_address, "Owner webhook ingress IP drift"
+        print("Owner webhook ingress verified; pending updates:", info.pending_update_count)
+    finally:
+        await bot.session.close()
+asyncio.run(check())'
+
 curl --fail --silent --show-error --location --max-time 60 \
   https://gramly.tech/ >/dev/null
 
