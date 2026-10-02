@@ -229,7 +229,6 @@ def _menu() -> InlineKeyboardMarkup:
         [InlineKeyboardButton(text="Топ публикаций", callback_data="view:globaltop:views"),
          InlineKeyboardButton(text="Мониторинг", callback_data="view:monitors")],
         [InlineKeyboardButton(text="Упоминания", callback_data="view:mentions")],
-        [InlineKeyboardButton(text="Как считаются показатели", callback_data="view:method")],
     ]
     if hello:
         rows.append([InlineKeyboardButton(text="Gramly Hello", url=f"https://t.me/{hello}?start=from_view")])
@@ -249,7 +248,7 @@ def _styled_markup(markup: InlineKeyboardMarkup) -> InlineKeyboardMarkup:
         ("view:collection:analyze:", "analytics"), ("view:collections", "collection"),
         ("view:collection:", "collection"), ("view:favorites", "favorite"),
         ("view:save", "favorite"), ("view:analyze", "analytics"),
-        ("view:method", "help"), ("view:check", "success"),
+        ("view:check", "success"),
         ("view:list:", "channel"), ("view:detail:", "channel"),
         ("view:hide_offer", "remove"), ("view:menu", "menu"),
     )
@@ -416,8 +415,7 @@ def _report_keyboard(channel_id: int, *, public_username: str | None = None) -> 
         [InlineKeyboardButton(text="Статистика картинкой", callback_data=f"view:image:{channel_id}")],
         [InlineKeyboardButton(text="Обновить", callback_data=f"view:refresh:{channel_id}"),
          InlineKeyboardButton(text="Топ публикаций", callback_data=f"view:top:{channel_id}")],
-        [InlineKeyboardButton(text="CSV", callback_data=f"view:export:{channel_id}"),
-         InlineKeyboardButton(text="Методика", callback_data="view:method")],
+        [InlineKeyboardButton(text="CSV", callback_data=f"view:export:{channel_id}")],
         [InlineKeyboardButton(text="Мониторинг", callback_data=f"view:monitor:toggle:{channel_id}"),
          InlineKeyboardButton(text="Динамика", callback_data=f"view:history:{channel_id}")],
     ]
@@ -517,25 +515,21 @@ async def _send_report_image(chat_id: int, owner_id: int, channel_id: int) -> No
         )
 
 
-_NETWORK_METRICS = ("summary", "subscribers", "growth", "views", "er", "mentions")
+_NETWORK_METRICS = ("summary", "subscribers", "views", "er")
 _NETWORK_LABELS = {
-    "summary": "Сводка", "subscribers": "Подписчики", "growth": "Рост", "views": "Просмотры",
-    "er": "ER", "mentions": "Упоминания",
+    "summary": "Сводка", "subscribers": "Подписчики", "views": "Просмотры", "er": "ER",
 }
 
 
-def _network_keyboard(key: str, selected: str, reports: list[ViewReport]) -> InlineKeyboardMarkup:
+def _network_keyboard(key: str, selected: str) -> InlineKeyboardMarkup:
     buttons = [
         InlineKeyboardButton(
-            text=("• " if metric == selected else "")
-            + ("Упоминания: нет данных" if metric == "mentions" and all(
-                report.mentions_7d is None for report in reports
-            ) else label),
+            text=("• " if metric == selected else "") + label,
             callback_data=f"view:net:{key}:{metric}",
         )
         for metric, label in _NETWORK_LABELS.items()
     ]
-    return InlineKeyboardMarkup(inline_keyboard=[buttons[:3], buttons[3:], [
+    return InlineKeyboardMarkup(inline_keyboard=[buttons[:2], buttons[2:], [
         InlineKeyboardButton(text="Каналы по отдельности", callback_data=f"view:list:{key}:0"),
     ], [
         InlineKeyboardButton(text="Меню", callback_data="view:menu"),
@@ -570,11 +564,10 @@ async def _send_network_photo(
     caption = _caption(
         f"<b>Статистика сети · {len(reports)} каналов</b>\n"
         f"Показатель: {_NETWORK_LABELS[metric]} · сформировано {datetime.now(UTC):%d.%m.%Y %H:%M} UTC"
-        + (f"\n{note}" if note else "")
-        + ("\nПокрытие: отслеживаемые публичные каналы." if metric == "mentions" else ""),
+        + (f"\n{note}" if note else ""),
         "picture",
     )
-    markup = _styled_markup(_network_keyboard(key, metric, reports))
+    markup = _styled_markup(_network_keyboard(key, metric))
     image_bytes = render_network_png(
         reports, metric=cast(NetworkMetric, metric), bot_username=get_settings().view_bot_username.lstrip("@"),
     )
@@ -666,8 +659,7 @@ async def _send_batch_summary(
         keyboard=InlineKeyboardMarkup(inline_keyboard=[
             [InlineKeyboardButton(text="Статистика картинкой", callback_data=f"view:net:{key}:summary")],
             [InlineKeyboardButton(text="Каналы по отдельности", callback_data=f"view:list:{key}:0")],
-            [InlineKeyboardButton(text="Методика", callback_data="view:method"),
-             InlineKeyboardButton(text="Меню", callback_data="view:menu")],
+            [InlineKeyboardButton(text="Меню", callback_data="view:menu")],
         ]),
     )
 
@@ -1555,6 +1547,8 @@ async def process_view_update(payload: dict[str, Any]) -> None:
     if not chat_id or chat_id != int(sender["id"]):
         return  # analytics are private; no unsolicited group replies
     data = str(callback.get("data") or "") if isinstance(callback, dict) else ""
+    if data == "view:method":
+        data = "view:menu"
     text = str(message.get("text") or message.get("caption") or "") if message else ""
     targets = parse_message_targets(message) if isinstance(message, dict) else []
     query = "\n".join(targets) if targets else text
@@ -1726,6 +1720,8 @@ async def process_view_update(payload: dict[str, Any]) -> None:
         )
     elif data.startswith("view:net:"):
         parts = data.split(":")
+        if len(parts) == 4 and parts[3] in {"growth", "mentions"}:
+            parts[3] = "summary"
         if len(parts) != 4 or parts[3] not in _NETWORK_METRICS:
             await _send(chat_id, "Показатель не найден.")
             return
@@ -1901,20 +1897,6 @@ async def process_view_update(payload: dict[str, Any]) -> None:
             await _collection_detail(chat_id, owner_id, int(data.rsplit(":", 1)[1]))
         except ValueError:
             await _send(chat_id, "Коллекция не найдена.")
-    elif data == "view:method":
-        await _send(
-            chat_id,
-            "<b>Как считаются показатели</b>\n"
-            "Подписчики — текущий счётчик Telegram. Для 24/48/72 часов берём "
-            "<b>текущие</b> просмотры одного поста, ближайшего по возрасту к выбранной отметке. "
-            "При равном расстоянии выбираем более старый пост. "
-            "ER канала — его охват, делённый на число подписчиков.\n"
-            "В сетке охваты каналов суммируются, а ER — эта сумма, "
-            "делённая на сумму подписчиков тех же каналов. Каналы без данных в дробь не входят.\n"
-            "<blockquote>Точные просмотры к возрасту поста 24/48/72 часа — отдельные замеры. "
-            "Их прошлые значения нельзя восстановить; без замеров пишем «нет данных».</blockquote>",
-            icon="help",
-        )
     elif data.startswith("view:saveprivate:"):
         from .models import ViewPrivateChannel
 
