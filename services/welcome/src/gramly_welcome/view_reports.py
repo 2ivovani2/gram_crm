@@ -13,7 +13,7 @@ from PIL import Image, ImageDraw, ImageFont
 
 INK, SURFACE, PAPER, LIME, MUTED, RULE = "#070908", "#111411", "#F0EEE4", "#DDF45B", "#A6AEA2", "#313A32"
 AVATAR = Path(__file__).resolve().parents[2] / "assets" / "gramlyview-avatar.png"
-NetworkMetric = Literal["subscribers", "growth", "views", "er", "mentions"]
+NetworkMetric = Literal["summary", "subscribers", "growth", "views", "er", "mentions"]
 
 
 @dataclass(frozen=True)
@@ -121,8 +121,8 @@ def _png(image: Image.Image) -> bytes:
 
 
 def render_report_png(report: ViewReport, *, bot_username: str = "gramly_view_bot") -> bytes:
-    """A compact single-channel image with explicit measurement gaps."""
-    width, height = 1200, 760
+    """One complete channel report: audience, reach, ER and subscriber dynamics."""
+    width, height = 1200, 920
     image = Image.new("RGB", (width, height), INK)
     draw = ImageDraw.Draw(image)
     draw.rectangle((0, 0, width, 9), fill=LIME)
@@ -130,42 +130,50 @@ def render_report_png(report: ViewReport, *, bot_username: str = "gramly_view_bo
     _logo(image, 1065, 48, 88)
     draw.text((56, 111), _fit(draw, report.title, 975, 54, bold=True), font=_font(54, bold=True), fill=PAPER)
     draw.line((56, 192, 1144, 192), fill=RULE, width=2)
-    draw.text((56, 223), "ПОДПИСЧИКИ", font=_font(20, bold=True), fill=MUTED)
-    draw.text((56, 258), _number(report.subscribers), font=_font(72 if report.subscribers is not None else 37, bold=True), fill=PAPER)
-    draw.text((650, 223), "ОХВАТ ПОСТА К 24 Ч", font=_font(19, bold=True), fill=MUTED)
-    draw.text((650, 269), _number(report.views_24h), font=_font(55 if report.views_24h is not None else 34, bold=True), fill=PAPER)
-    if report.views_samples_24h is not None:
-        draw.text((650, 344), f"Постов в выборке: {report.views_samples_24h}", font=_font(20), fill=MUTED)
-    if report.views_observed_at is not None:
-        draw.text((650, 374), f"Замер: {report.views_observed_at:%d.%m.%Y %H:%M} UTC", font=_font(18), fill=MUTED)
-    draw.line((56, 407, 1144, 407), fill=RULE, width=2)
-    details = (
-        ("ОХВАТ ПОСТА К 48 Ч", _number(report.views_48h), report.views_samples_48h),
-        ("ОХВАТ ПОСТА К 72 Ч", _number(report.views_72h), report.views_samples_72h),
-        ("ER24", f"{report.er24:.2f}%" if report.er24 is not None else "нет данных", None),
+    top = (
+        ("ПОДПИСЧИКИ", _number(report.subscribers)),
+        ("РОСТ ЗА 7 ДНЕЙ", _network_format(report.growth_7d, "growth")),
+        ("УПОМИНАНИЯ ЗА 7 ДНЕЙ", _number(report.mentions_7d)),
     )
-    for x, (label, value, count) in zip((56, 439, 817), details, strict=True):
-        draw.text((x, 439), label, font=_font(18, bold=True), fill=MUTED)
-        draw.text((x, 476), value, font=_font(34 if value != "нет данных" else 26, bold=True), fill=LIME if label == "ER24" else PAPER)
-        if count is not None:
-            draw.text((x, 521), f"Постов: {count}", font=_font(18), fill=MUTED)
-    draw.text((56, 560), "ИСТОРИЯ ПОДПИСЧИКОВ", font=_font(19, bold=True), fill=MUTED)
+    for x, (label, value) in zip((56, 440, 817), top, strict=True):
+        draw.text((x, 222), label, font=_font(18, bold=True), fill=MUTED)
+        draw.text((x, 260), value, font=_font(38 if value != "нет данных" else 27, bold=True), fill=PAPER)
+    draw.line((56, 326, 1144, 326), fill=RULE, width=2)
+    draw.text((56, 351), "ПЕРИОД", font=_font(17, bold=True), fill=MUTED)
+    draw.text((260, 351), "ОХВАТ ПОСТА", font=_font(17, bold=True), fill=MUTED)
+    draw.text((610, 351), "ER", font=_font(17, bold=True), fill=MUTED)
+    draw.text((850, 351), "ПОСТОВ В ВЫБОРКЕ", font=_font(17, bold=True), fill=MUTED)
+    for index, (hours, views, count) in enumerate((
+        (24, report.views_24h, report.views_samples_24h),
+        (48, report.views_48h, report.views_samples_48h),
+        (72, report.views_72h, report.views_samples_72h),
+    )):
+        y = 394 + index * 72
+        if index % 2 == 0:
+            draw.rectangle((48, y - 10, 1152, y + 52), fill=SURFACE)
+        er = round(100 * views / report.subscribers, 2) if views is not None and report.subscribers else None
+        draw.text((64, y), f"{hours} часов", font=_font(28, bold=True), fill=PAPER)
+        draw.text((260, y), _number(views), font=_font(30, bold=True), fill=LIME)
+        draw.text((610, y), f"{er:.2f}%" if er is not None else "нет данных", font=_font(27, bold=True), fill=PAPER)
+        draw.text((850, y), str(count or 0) if views is not None else "нет данных", font=_font(27), fill=PAPER)
+    draw.text((56, 628), "ДИНАМИКА ПОДПИСЧИКОВ · 30 ДНЕЙ", font=_font(19, bold=True), fill=MUTED)
     points = report.points[-30:]
     if len(points) >= 2:
         values = [point.subscribers for point in points]
         low, high = min(values), max(values)
-        coords = [(56 + i * 1088 / (len(points) - 1), 647 - (point.subscribers - low) * 62 / max(1, high - low)) for i, point in enumerate(points)]
+        coords = [(56 + i * 1088 / (len(points) - 1), 775 - (point.subscribers - low) * 92 / max(1, high - low)) for i, point in enumerate(points)]
         draw.line(coords, fill=LIME, width=4, joint="curve")
-        draw.text((56, 655), points[0].day.strftime("%d.%m"), font=_font(17), fill=MUTED)
-        draw.text((1080, 655), points[-1].day.strftime("%d.%m"), font=_font(17), fill=MUTED)
+        draw.text((56, 790), points[0].day.strftime("%d.%m"), font=_font(17), fill=MUTED)
+        draw.text((1080, 790), points[-1].day.strftime("%d.%m"), font=_font(17), fill=MUTED)
     else:
-        draw.text((56, 613), "Появится после следующих измерений", font=_font(22), fill=MUTED)
-    _footer(draw, width, 697, report.observed_at, bot_username=bot_username)
+        draw.text((56, 700), "Появится после следующих измерений", font=_font(22), fill=MUTED)
+    _footer(draw, width, 845, report.observed_at, bot_username=bot_username)
     return _png(image)
 
 
 def _network_value(report: ViewReport, metric: NetworkMetric) -> int | float | None:
     return {
+        "summary": None,
         "subscribers": report.subscribers,
         "growth": report.growth_7d,
         "views": report.views_24h,
@@ -185,6 +193,8 @@ def _network_format(value: int | float | None, metric: NetworkMetric) -> str:
 
 
 def network_summary_value(reports: Sequence[ViewReport], metric: NetworkMetric) -> int | float | None:
+    if metric == "summary":
+        return None
     if metric in ("views", "er"):
         period = network_period(reports, 24)
         return period.views if metric == "views" else period.er
@@ -200,6 +210,52 @@ def render_network_png(
     *, bot_username: str = "gramly_view_bot",
 ) -> bytes:
     """A network image for up to twenty channel rows; no invented zeroes."""
+    all_reports = reports[:20]
+    if metric == "summary":
+        width, height = 1200, 920
+        image = Image.new("RGB", (width, height), INK)
+        draw = ImageDraw.Draw(image)
+        draw.rectangle((0, 0, width, 9), fill=LIME)
+        draw.text((56, 48), "GRAMLYVIEW  /  СЕТЬ КАНАЛОВ", font=_font(23, bold=True), fill=LIME)
+        _logo(image, 1065, 43, 88)
+        draw.text((56, 108), f"Каналов: {len(all_reports)}", font=_font(48, bold=True), fill=PAPER)
+        subscribers = [report.subscribers for report in all_reports if report.subscribers is not None]
+        growth = [report.growth_7d for report in all_reports if report.growth_7d is not None]
+        mentions = [report.mentions_7d for report in all_reports if report.mentions_7d is not None]
+        top = (
+            ("ПОДПИСЧИКИ", _number(sum(subscribers)) if subscribers else "нет данных"),
+            ("РОСТ ЗА 7 ДНЕЙ", _network_format(sum(growth), "growth") if growth else "нет данных"),
+            ("УПОМИНАНИЯ ЗА 7 ДНЕЙ", _number(sum(mentions)) if mentions else "нет данных"),
+        )
+        for x, (label, value) in zip((56, 440, 817), top, strict=True):
+            draw.text((x, 190), label, font=_font(18, bold=True), fill=MUTED)
+            draw.text((x, 227), value, font=_font(37 if value != "нет данных" else 27, bold=True), fill=PAPER)
+        draw.line((56, 292, 1144, 292), fill=RULE, width=2)
+        draw.text((56, 317), "ПЕРИОД", font=_font(17, bold=True), fill=MUTED)
+        draw.text((260, 317), "ПРОСМОТРЫ СЕТКИ", font=_font(17, bold=True), fill=MUTED)
+        draw.text((610, 317), "ER СЕТКИ", font=_font(17, bold=True), fill=MUTED)
+        draw.text((850, 317), "ПОКРЫТИЕ", font=_font(17, bold=True), fill=MUTED)
+        for index, hours in enumerate((24, 48, 72)):
+            period = network_period(all_reports, hours)
+            y = 360 + index * 72
+            if index % 2 == 0:
+                draw.rectangle((48, y - 10, 1152, y + 52), fill=SURFACE)
+            draw.text((64, y), f"{hours} часов", font=_font(28, bold=True), fill=PAPER)
+            draw.text((260, y), _number(period.views), font=_font(30, bold=True), fill=LIME)
+            draw.text((610, y), f"{period.er:.2f}%" if period.er is not None else "нет данных", font=_font(27, bold=True), fill=PAPER)
+            draw.text((850, y), f"{period.channels}/{len(all_reports)} каналов", font=_font(25), fill=PAPER)
+        draw.text((56, 590), "КАНАЛЫ · ПОДПИСЧИКИ / ОХВАТ 24 Ч", font=_font(18, bold=True), fill=MUTED)
+        for index, report in enumerate(all_reports[:4]):
+            y = 630 + index * 47
+            draw.text((64, y), _fit(draw, report.title, 690, 25, bold=True), font=_font(25, bold=True), fill=PAPER)
+            value = f"{_number(report.subscribers)}  /  {_number(report.views_24h)}"
+            draw.text((820, y), value, font=_font(23), fill=MUTED)
+        if len(all_reports) > 4:
+            draw.text((56, 810), f"ЕЩЁ {len(all_reports) - 4} КАНАЛОВ · ОТКРОЙТЕ СПИСОК ПОД ОТЧЁТОМ", font=_font(20, bold=True), fill=LIME)
+        observed = max((report.observed_at for report in all_reports), default=datetime.now().astimezone())
+        _footer(draw, width, 845, observed, bot_username=bot_username)
+        return _png(image)
+
     labels = {
         "subscribers": ("Подписчики", "ИТОГО"),
         "growth": ("Рост за 7 дней", "ИТОГО"),
@@ -210,7 +266,6 @@ def render_network_png(
     if metric not in labels:
         raise ValueError("unknown network metric")
     width = 1200
-    all_reports = reports[:20]
     rows = all_reports[:6]
     height = max(610, 490 + 66 * len(rows))
     image = Image.new("RGB", (width, height), INK)

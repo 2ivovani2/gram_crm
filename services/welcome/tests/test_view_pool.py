@@ -94,7 +94,7 @@ def test_network_image_keeps_twenty_channel_total_but_mobile_size() -> None:
         title=f"Канал {index}", subscribers=100 if index % 2 else None,
         observed_at=now, points=(), views_24h=None, er24=None,
     ) for index in range(20)]
-    for metric in ("subscribers", "growth", "views", "er", "mentions"):
+    for metric in ("summary", "subscribers", "growth", "views", "er", "mentions"):
         with Image.open(BytesIO(render_network_png(reports, metric))) as image:
             assert image.width == 1200
             assert 800 <= image.height < 1000
