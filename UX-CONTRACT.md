@@ -27,3 +27,13 @@
 - Delay starts at the original Telegram request timestamp. Changing it affects future requests; scheduled requests retain their snapshot.
 - Disabling cancels only unstarted approval operations in that channel, preserving greetings and the saved delay.
 - Missing invite rights prevents enabling; rights can be checked again. Revision conflicts preserve input and offer a reload.
+
+## Admin visibility and billing
+
+- All authenticated Hello administrators can view View account status. Session uploads,
+  account changes and alert-recipient changes remain limited to View operators.
+- The View API returns `can_manage`; the UI hides unavailable mutation controls.
+  Loading or access errors never imply the account pool is empty.
+- **Оплаты и инвойсы** is the payment ledger; **Настройки тарифов** configures pricing
+  and links to paid invoices. A failed ledger request preserves existing rows and
+  shows an error with retry instead of an empty financial history.

@@ -101,6 +101,7 @@ async def current_admin(
 
 
 AdminDep = Annotated[AdminIdentity, Depends(current_admin)]
+VIEW_OPERATOR_GROUPS = {"gramly-owners", "authentik Admins"}
 
 
 async def mutation_admin(
@@ -116,7 +117,7 @@ MutationAdminDep = Annotated[AdminIdentity, Depends(mutation_admin)]
 
 
 async def view_operator(admin: AdminDep) -> AdminIdentity:
-    if not admin.groups.intersection({"gramly-owners", "authentik Admins"}):
+    if not admin.groups.intersection(VIEW_OPERATOR_GROUPS):
         raise HTTPException(status.HTTP_403_FORBIDDEN, "GramlyView account operator access is required")
     return admin
 
@@ -137,7 +138,7 @@ ViewOperatorMutationDep = Annotated[AdminIdentity, Depends(view_operator_mutatio
 
 
 @router.get("/view/accounts")
-async def view_accounts(_admin: ViewOperatorDep, session: SessionDep) -> dict[str, object]:
+async def view_accounts(_admin: AdminDep, session: SessionDep) -> dict[str, object]:
     rows = (await session.scalars(select(ViewMtprotoAccount).order_by(ViewMtprotoAccount.id))).all()
     assignment_rows = (await session.execute(
         select(ViewPrivateChannel.account_id, func.count(ViewPrivateChannel.id))
@@ -154,6 +155,7 @@ async def view_accounts(_admin: ViewOperatorDep, session: SessionDep) -> dict[st
     available = await analytics_available()
     settings = get_settings()
     return {
+        "can_manage": bool(_admin.groups.intersection(VIEW_OPERATOR_GROUPS)),
         "healthy": count,
         "minimum": MIN_HEALTHY_ACCOUNTS,
         "available": available,

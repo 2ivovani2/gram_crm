@@ -79,7 +79,7 @@ def test_admin_api_rejects_non_owner_group_before_database_access(client: TestCl
 
 def test_view_account_credentials_require_elevated_group_and_mutation_header(client: TestClient) -> None:
     ordinary = {"X-authentik-username": "editor", "X-authentik-groups": "gramly-hello-admin"}
-    assert client.get("/api/admin/v1/view/accounts", headers=ordinary).status_code == 403
+    assert client.get("/api/admin/v1/view/accounts").status_code == 403
     assert client.post(
         "/api/admin/v1/view/accounts",
         headers={**ordinary, "X-Gramly-Admin-Request": "1"},
@@ -100,6 +100,37 @@ def test_view_account_credentials_require_elevated_group_and_mutation_header(cli
         "/api/admin/v1/view/alert-recipients/1",
         headers=elevated,
     ).status_code == 403
+
+
+@pytest.mark.parametrize("group", sorted({"gramly-owners", "authentik Admins", "Business", "Product", "gramly-hello-admin"}))
+def test_view_account_status_is_visible_to_all_admins(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, group: str,
+) -> None:
+    from gramly_welcome import admin_api
+
+    async def count() -> int:
+        return 3
+
+    async def available() -> bool:
+        return True
+
+    async def execute(self: FakeSession, statement: object) -> FakeScalarResult:
+        return FakeScalarResult()
+
+    async def get(self: FakeSession, model: object, key: object) -> None:
+        return None
+
+    monkeypatch.setattr(admin_api, "healthy_count", count)
+    monkeypatch.setattr(admin_api, "analytics_available", available)
+    monkeypatch.setattr(FakeSession, "execute", execute, raising=False)
+    monkeypatch.setattr(FakeSession, "get", get, raising=False)
+    response = client.get("/api/admin/v1/view/accounts", headers={
+        "X-authentik-username": "editor", "X-authentik-groups": group,
+    })
+    assert response.status_code == 200
+    assert response.json()["healthy"] == 3
+    assert response.json()["can_manage"] == (group in admin_api.VIEW_OPERATOR_GROUPS)
+    assert "encrypted_session" not in response.text
 
 
 @pytest.mark.parametrize("group", ["gramly-owners", "authentik Admins", "Business", "Product", "gramly-hello-admin"])

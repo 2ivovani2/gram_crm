@@ -85,6 +85,13 @@ assert webhook_pins == {
     "gramly-welcome-worker-events": "45.77.149.91",
     "gramly-welcome-worker-owner": "45.77.149.91",
 }, "Telegram webhooks must bypass the browser edge via the direct public ingress"
+maintenance_pin = [op["value"] for patch in cutover["patches"]
+                   if patch["target"].get("name") == "gramly-welcome-maintenance"
+                   for op in yaml.safe_load(patch["patch"])
+                   if op["path"].endswith("/env")]
+assert maintenance_pin == [[{"name": "WELCOME_WEBHOOK_IP_ADDRESS", "value": "45.77.149.91"}]], (
+    "Release webhook jobs cloned from maintenance must retain the direct ingress pin"
+)
 # Check rendered PodSpecs, not only patch text: a typo in a regex target must
 # not silently leave one image consumer unable to pull after rescheduling.
 def rendered(path):
