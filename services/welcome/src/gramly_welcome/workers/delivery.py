@@ -36,6 +36,7 @@ from ..broadcasts import (
     finish_broadcast_recipient,
     load_broadcast_context,
 )
+from ..channel_approval import approval_settings, channel_approval_enabled
 from ..commercial import access_for_owner
 from ..config import Settings, get_settings
 from ..crypto import TokenDecryptionError, TokenKeyring
@@ -714,6 +715,7 @@ async def _process_join_request(
 ) -> None:
     async with session_factory() as session:
         context = await load_join_request_context(session, request_id)
+        per_channel = await channel_approval_enabled(session)
     if context is None:
         async with session_factory() as session:
             await finish_join_request(
@@ -728,10 +730,22 @@ async def _process_join_request(
             )
         DELIVERY_ATTEMPTS.labels("approval_cancelled").inc()
         return
-    if not context.bot.auto_approve:
+    enabled, _ = approval_settings(context.bot, context.channel, enabled=per_channel)
+    if not enabled:
         async with session_factory() as session:
             await pause_join_request(session, request_id, worker_id)
         DELIVERY_ATTEMPTS.labels("approval_cancelled").inc()
+        return
+    not_before = context.request.approval_not_before_at
+    if per_channel and not_before is not None and not_before > datetime.now(UTC):
+        async with session_factory() as session:
+            await defer_join_request(
+                session,
+                request_id,
+                worker_id,
+                delay_seconds=max(1, int((not_before - datetime.now(UTC)).total_seconds())),
+                error="waiting_for_approval_delay",
+            )
         return
     if context.request.welcome_delivery_id is not None:
         deadline = (
@@ -742,7 +756,7 @@ async def _process_join_request(
         async with session_factory() as session:
             delivery = await session.get(FlowDelivery, context.request.welcome_delivery_id)
         action = approval_action(
-            auto_approve=context.bot.auto_approve,
+            auto_approve=enabled,
             delivery_status=delivery.status if delivery is not None else None,
             approval_deadline=deadline,
             now=datetime.now(UTC),
@@ -778,6 +792,25 @@ async def _process_join_request(
         DELIVERY_ATTEMPTS.labels("approval_deferred").inc()
         return
     try:
+        # Re-read after the limiter wait: disabling/reassigning may have invalidated this lease.
+        async with session_factory() as session:
+            fresh = await load_join_request_context(session, request_id)
+            if (
+                fresh is None
+                or fresh.request.lease_owner != worker_id
+                or fresh.request.status != "processing"
+            ):
+                return
+            enabled, _ = approval_settings(fresh.bot, fresh.channel, enabled=per_channel)
+            if not enabled:
+                await pause_join_request(session, request_id, worker_id)
+                return
+            if not fresh.bot.is_active or not fresh.channel.is_active:
+                await finish_join_request(
+                    session, request_id, worker_id, success=False, error="bot_or_channel_inactive"
+                )
+                return
+            context = fresh
         await approve_join_request(context, keyring)
     except TelegramRetryAfter as exc:
         await _record_telegram_cooldown(limiter, context.bot.id, int(exc.retry_after))
@@ -801,9 +834,7 @@ async def _process_join_request(
                 status=status,
                 error=reason,
             )
-        DELIVERY_ATTEMPTS.labels(
-            "approval_already_joined" if status == "joined" else "approval_failed"
-        ).inc()
+        DELIVERY_ATTEMPTS.labels("approval_already_joined" if status == "joined" else "approval_failed").inc()
     except (TelegramForbiddenError, TelegramUnauthorizedError, TokenDecryptionError) as exc:
         async with session_factory() as session:
             if isinstance(exc, TelegramUnauthorizedError):

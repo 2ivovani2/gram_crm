@@ -46,7 +46,9 @@ async def inspect_telegram(bot: Any, managed: Any, channels: list[Any], base_url
     except Exception as exc:
         result["webhook"] = {"error": normalize_delivery_error(exc)}
     for channel in channels:
-        row: dict[str, Any] = {"channel_id": channel.id, "stored_can_invite_users": channel.can_invite_users}
+        row: dict[str, Any] = {"channel_id": channel.id, "stored_can_invite_users": channel.can_invite_users,
+            "auto_approve": getattr(channel, "auto_approve", False),
+            "approval_delay_seconds": getattr(channel, "approval_delay_seconds", 0)}
         try:
             member = await bot.get_chat_member(chat_id=channel.telegram_id, user_id=managed.telegram_id)
             row.update(status=member.status, can_invite_users=getattr(member, "can_invite_users", None),

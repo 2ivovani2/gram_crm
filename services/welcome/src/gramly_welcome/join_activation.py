@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .channel_approval import approval_settings, channel_approval_enabled
 from .flow_delivery import schedule_content_flow
 from .models import (
     Channel,
@@ -121,7 +122,15 @@ async def load_activation_context(
     else:
         raise ValueError("activation identifier is required")
     if for_update:
-        query = query.with_for_update()
+        # Channel settings and ownership transfer lock bot/channel before requests.
+        identity = (await session.execute(query.with_only_columns(
+            JoinRequestActivation.bot_id, JoinRequest.channel_id,
+        ).join(JoinRequest, JoinRequest.id == JoinRequestActivation.join_request_id))).one_or_none()
+        if identity is None:
+            return None
+        await session.get(ManagedBot, identity[0], with_for_update=True, populate_existing=True)
+        await session.get(Channel, identity[1], with_for_update=True, populate_existing=True)
+        query = query.with_for_update().execution_options(populate_existing=True)
     activation = await session.scalar(query)
     if activation is None:
         return None
@@ -253,9 +262,20 @@ async def grant_activation(
     activation.granted_at = current
     activation.delivery_id = delivery_id
     activation.error = ""
-    if context.bot.auto_approve and context.request.status in {"pending", "scheduled", "processing"}:
+    per_channel = await channel_approval_enabled(session)
+    if per_channel:
+        await session.refresh(context.channel, with_for_update=True)
+        await session.refresh(context.request, with_for_update=True)
+    enabled, _ = approval_settings(context.bot, context.channel, enabled=per_channel)
+    # Manual backlog remains manual until its owner explicitly includes it.
+    eligible = context.request.status in (
+        {"scheduled", "processing"} if per_channel else {"pending", "scheduled", "processing"}
+    )
+    if enabled and eligible:
         context.request.status = "scheduled"
-        context.request.due_at = current
+        context.request.due_at = (
+            max(current, context.request.approval_not_before_at or current) if per_channel else current
+        )
         context.request.lease_owner = None
         context.request.lease_expires_at = None
         context.request.error = ""

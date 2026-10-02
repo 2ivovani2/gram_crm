@@ -10,6 +10,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .audience import answer_challenge, create_challenge, unsubscribe, verify_subscribe_token
 from .bot_diagnostics import record_incident
+from .channel_approval import approval_not_before, approval_settings, channel_approval_enabled
 from .flow_delivery import assigned_content_flow_timeline, close_temporary_delivery, schedule_content_flow
 from .join_activation import (
     activation_token_valid,
@@ -59,6 +60,7 @@ ACTIONABLE_UPDATE_KEYS = (
     "callback_query",
 )
 
+
 async def _join_request_greetings_enabled(session: AsyncSession, bot_id: int) -> bool:
     flag = await session.get(FeatureFlag, "join_request_greetings")
     if flag is None or not flag.enabled:
@@ -86,6 +88,8 @@ def _join_request_upsert(
     message_window_expires_at: datetime,
     due_at: datetime | None,
     now: datetime,
+    channel_policy: tuple[bool, int] | None = None,
+    not_before_at: datetime | None = None,
 ) -> Any:
     """Insert a request or refresh an older still-open application.
 
@@ -96,7 +100,10 @@ def _join_request_upsert(
     twice.
     """
 
-    status = "scheduled" if bot.auto_approve else "pending"
+    auto_approve, delay = (
+        channel_policy if channel_policy is not None else (bot.auto_approve, bot.approval_delay_seconds)
+    )
+    status = "scheduled" if auto_approve else "pending"
     statement = insert(JoinRequest).values(
         bot_id=bot.id,
         channel_id=channel_id,
@@ -106,7 +113,8 @@ def _join_request_upsert(
         message_window_expires_at=message_window_expires_at,
         welcome_delivery_id=None,
         status=status,
-        delay_snapshot_seconds=bot.approval_delay_seconds,
+        delay_snapshot_seconds=delay,
+        approval_not_before_at=not_before_at,
         due_at=due_at,
         attempts=0,
         lease_owner=None,
@@ -125,6 +133,7 @@ def _join_request_upsert(
             "welcome_delivery_id": None,
             "status": statement.excluded.status,
             "delay_snapshot_seconds": statement.excluded.delay_snapshot_seconds,
+            "approval_not_before_at": statement.excluded.approval_not_before_at,
             "due_at": statement.excluded.due_at,
             "attempts": 0,
             "lease_owner": None,
@@ -444,11 +453,13 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
                 answer=answer,
             )
             if result in {"wrong", "expired"}:
-                session.add(ClientMessage(
-                    bot_id=bot.id,
-                    contact_id=contact_id,
-                    payload={"kind": f"challenge_{result}"},
-                ))
+                session.add(
+                    ClientMessage(
+                        bot_id=bot.id,
+                        contact_id=contact_id,
+                        payload={"kind": f"challenge_{result}"},
+                    )
+                )
         return
 
     message = payload.get("message")
@@ -524,9 +535,7 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
         )
         greetings_enabled = await _join_request_greetings_enabled(session, bot.id)
         timeline = (
-            await assigned_content_flow_timeline(
-                session, bot_id=bot.id, channel_id=channel_id
-            )
+            await assigned_content_flow_timeline(session, bot_id=bot.id, channel_id=channel_id)
             if greetings_enabled
             else None
         )
@@ -537,6 +546,15 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
         )
         contact = await session.get(Contact, contact_id)
         needs_activation = requires_activation and (contact is None or not contact.bot_started)
+        channel = await session.get(Channel, channel_id)
+        assert channel is not None
+        per_channel = await channel_approval_enabled(session)
+        auto_approve, delay = approval_settings(bot, channel, enabled=per_channel)
+        not_before = approval_not_before(
+            expires_at=message_window_expires_at,
+            created_at=now,
+            delay=delay,
+        )
         due_at = (
             approval_deadline
             if needs_activation and bot.auto_approve
@@ -544,20 +562,24 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
             if bot.auto_approve
             else None
         )
+        if per_channel:
+            due_at = (
+                max(now, not_before, approval_deadline)
+                if auto_approve and needs_activation
+                else (max(now, not_before) if auto_approve else None)
+            )
         request_id = await session.scalar(
             _join_request_upsert(
                 bot=bot,
                 channel_id=channel_id,
                 contact_id=contact_id,
                 update_id=event.update_id,
-                user_chat_id=(
-                    int(join["user_chat_id"])
-                    if join.get("user_chat_id") is not None
-                    else None
-                ),
+                user_chat_id=(int(join["user_chat_id"]) if join.get("user_chat_id") is not None else None),
                 message_window_expires_at=message_window_expires_at,
                 due_at=due_at,
                 now=now,
+                channel_policy=(auto_approve, delay),
+                not_before_at=not_before if per_channel else due_at,
             )
         )
         if needs_activation and join.get("user_chat_id") is not None:
@@ -608,9 +630,7 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
                         context={"join_request_id": int(request_id)},
                     )
                 )
-        elif greetings_enabled and not temporary_chat_available(
-            message_window_expires_at, now=now
-        ):
+        elif greetings_enabled and not temporary_chat_available(message_window_expires_at, now=now):
             session.add(
                 EventLog(
                     bot_id=bot.id,
@@ -654,9 +674,17 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
                 assert open_request is not None and open_request.welcome_delivery_id is not None
                 interrupted = await close_temporary_delivery(session, open_request.welcome_delivery_id)
                 approver = member.get("from") or {}
-                if interrupted and approver.get("is_bot") and isinstance(approver.get("id"), int) and approver["id"] != bot.telegram_id:
+                if (
+                    interrupted
+                    and approver.get("is_bot")
+                    and isinstance(approver.get("id"), int)
+                    and approver["id"] != bot.telegram_id
+                ):
                     await record_incident(
-                        session, bot.id, "external_approval", channel_id=channel_id,
+                        session,
+                        bot.id,
+                        "external_approval",
+                        channel_id=channel_id,
                         approver_id=int(approver["id"]),
                         approver_username=str(approver.get("username") or ""),
                         delivery_id=open_request.welcome_delivery_id,

@@ -10,9 +10,10 @@ from typing import Any
 from sqlalchemy import func, select, text, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .channel_approval import channel_approval_enabled
 from .db import engine, session_factory
 from .join_request_policy import OPEN_JOIN_REQUEST_SQL_PREDICATE
-from .models import InboxEvent, InboxSource, JoinRequest, ManagedBot, QueueStatus
+from .models import Channel, InboxEvent, InboxSource, JoinRequest, ManagedBot, QueueStatus
 
 LEGACY_INBOX_ERROR = "ProgrammingError"
 LEGACY_APPROVAL_ERROR = "TelegramBadRequest"
@@ -34,11 +35,12 @@ def _inbox_criteria() -> tuple[Any, ...]:
     )
 
 
-def _approval_criteria() -> tuple[Any, ...]:
+def _approval_criteria(per_channel: bool = False) -> tuple[Any, ...]:
     return (
         JoinRequest.status == "failed",
         JoinRequest.error == LEGACY_APPROVAL_ERROR,
-        ManagedBot.auto_approve.is_(True),
+        Channel.auto_approve.is_(True) if per_channel else ManagedBot.auto_approve.is_(True),
+        Channel.is_active.is_(True),
         ManagedBot.is_active.is_(True),
     )
 
@@ -61,22 +63,21 @@ async def _recompute_sources(session: AsyncSession, source_keys: set[str]) -> No
             source.next_available_at = next_available
 
 
-async def reconcile(
-    session: AsyncSession, *, apply: bool, batch_size: int = 500
-) -> ReconciliationReport:
+async def reconcile(session: AsyncSession, *, apply: bool, batch_size: int = 500) -> ReconciliationReport:
     report = ReconciliationReport(mode="apply" if apply else "dry-run")
     now = datetime.now(UTC)
+    per_channel = await channel_approval_enabled(session)
 
     if not apply:
         report.inbox_events = int(
-            await session.scalar(select(func.count(InboxEvent.id)).where(*_inbox_criteria()))
-            or 0
+            await session.scalar(select(func.count(InboxEvent.id)).where(*_inbox_criteria())) or 0
         )
         report.approval_requests = int(
             await session.scalar(
                 select(func.count(JoinRequest.id))
                 .join(ManagedBot, ManagedBot.id == JoinRequest.bot_id)
-                .where(*_approval_criteria())
+                .join(Channel, Channel.id == JoinRequest.channel_id)
+                .where(*_approval_criteria(per_channel))
             )
             or 0
         )
@@ -103,8 +104,9 @@ async def reconcile(
             await session.scalars(
                 select(JoinRequest)
                 .join(ManagedBot, ManagedBot.id == JoinRequest.bot_id)
+                .join(Channel, Channel.id == JoinRequest.channel_id)
                 .where(
-                    *_approval_criteria(),
+                    *_approval_criteria(per_channel),
                 )
                 # When legacy failures contain more than one application for
                 # the same contact, only the newest Telegram request can still
@@ -122,9 +124,7 @@ async def reconcile(
     )
     report.approval_requests = len(approval_requests)
 
-    candidate_pairs = {
-        (request.channel_id, request.contact_id) for request in approval_requests
-    }
+    candidate_pairs = {(request.channel_id, request.contact_id) for request in approval_requests}
     occupied_pairs: set[tuple[int, int]] = set()
     if candidate_pairs:
         occupied_pairs = {
@@ -133,9 +133,7 @@ async def reconcile(
                 await session.execute(
                     select(JoinRequest.channel_id, JoinRequest.contact_id)
                     .where(
-                        tuple_(JoinRequest.channel_id, JoinRequest.contact_id).in_(
-                            candidate_pairs
-                        ),
+                        tuple_(JoinRequest.channel_id, JoinRequest.contact_id).in_(candidate_pairs),
                         text(OPEN_JOIN_REQUEST_SQL_PREDICATE),
                     )
                     .with_for_update()
@@ -167,7 +165,7 @@ async def reconcile(
         occupied_pairs.add(pair)
         request.status = "scheduled"
         request.attempts = 0
-        request.due_at = now
+        request.due_at = max(now, request.approval_not_before_at or now) if per_channel else now
         request.lease_owner = None
         request.lease_expires_at = None
         request.processed_at = None

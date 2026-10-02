@@ -11,6 +11,7 @@ from pydantic import BaseModel, Field
 from sqlalchemy import delete, select, update
 
 from .app_api import CsrfUserDep, CurrentUserDep, SessionDep, flow_draft
+from .channel_approval import approval_settings, channel_approval_enabled
 from .content_compiler import AttachmentSpec, compile_step
 from .content_service import (
     owner_flow_attachment_limit,
@@ -142,8 +143,16 @@ async def editor_document(flow_id: int, user: Any, session: Any) -> dict[str, An
         max_steps=await owner_flow_step_limit(session, user.auth.owner.id, flow.kind),
         max_files=await owner_flow_attachment_limit(session, user.auth.owner.id),
     )
+    per_channel = await channel_approval_enabled(session)
     document["channels"] = [
-        {"id": c.id, "title": c.title, "can_invite_users": c.can_invite_users} for c in channels
+        {
+            "id": c.id,
+            "title": c.title,
+            "can_invite_users": c.can_invite_users,
+            "auto_approve": approval_settings(bot, c, enabled=per_channel)[0],
+            "approval_delay_seconds": approval_settings(bot, c, enabled=per_channel)[1],
+        }
+        for c in channels
     ]
     for step in document["steps"]:
         keyboard = await session.scalar(select(ContentKeyboard).where(ContentKeyboard.step_id == step["id"]))

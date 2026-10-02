@@ -190,6 +190,85 @@ async def test_hello_promo_follows_only_successful_user_analysis(monkeypatch: py
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("origin_username", [None, "source_channel"])
+async def test_forwarded_hidden_channel_list_takes_precedence_over_its_origin(
+    monkeypatch: pytest.MonkeyPatch, origin_username: str | None,
+) -> None:
+    from gramly_welcome import view_bot
+
+    class Session:
+        async def __aenter__(self) -> Session:
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+        async def get(self, _model: object, _key: int) -> SimpleNamespace:
+            return SimpleNamespace(pending_action="collection_name")
+
+    text = "🐊 " + "\n".join(f"Канал {index}" for index in range(1, 21))
+    targets = [f"https://t.me/channel{index}" for index in range(1, 21)]
+    entities = [{
+        "type": "text_link",
+        "offset": len(text[:text.index(f"Канал {index}")].encode("utf-16-le")) // 2,
+        "length": len(f"Канал {index}"), "url": targets[index - 1],
+    } for index in range(1, 21)]
+    analyze = AsyncMock(return_value=[-10042])
+    private = AsyncMock(return_value=False)
+    gate = AsyncMock(return_value=True)
+    clear = AsyncMock()
+    monkeypatch.setattr(view_bot, "session_factory", lambda: Session())
+    monkeypatch.setattr(view_bot, "owner_from_telegram", AsyncMock(return_value=SimpleNamespace(id=7)))
+    monkeypatch.setattr(view_bot, "_gate", gate)
+    monkeypatch.setattr(view_bot, "_analyze", analyze)
+    monkeypatch.setattr(view_bot, "_analyze_private", private)
+    monkeypatch.setattr(view_bot, "_clear_pending_action", clear)
+    monkeypatch.setattr(view_bot, "_send_hello_promo", AsyncMock())
+    await view_bot.process_view_update({"message": {
+        "from": {"id": 42, "is_bot": False, "first_name": "Test"},
+        "chat": {"id": 42}, "text": text, "entities": entities,
+        "forward_origin": {"type": "channel", "chat": {
+            "id": -10099, "username": origin_username,
+        }},
+    }})
+    query = "\n".join(targets)
+    gate.assert_awaited_once_with(42, 7, query)
+    analyze.assert_awaited_once_with(42, 7, query)
+    clear.assert_awaited_once_with(7)
+    private.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("available", [False, True])
+@pytest.mark.parametrize("send_errors", [False, True])
+async def test_private_image_request_reports_failure_unless_part_of_a_batch(
+    monkeypatch: pytest.MonkeyPatch, available: bool, send_errors: bool,
+) -> None:
+    from gramly_welcome import view_bot
+
+    class Session:
+        async def __aenter__(self) -> Session:
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            return None
+
+        async def scalar(self, _query: object) -> None:
+            return None
+
+    send = AsyncMock()
+    monkeypatch.setattr(view_bot, "session_factory", lambda: Session())
+    monkeypatch.setattr(view_bot, "analytics_available", AsyncMock(return_value=available))
+    monkeypatch.setattr(view_bot, "_send", send)
+    assert not await view_bot._analyze_private(42, 7, -10099, send_card=False, send_errors=send_errors)
+    if send_errors:
+        send.assert_awaited_once()
+        assert ("ссылка-приглашение" if available else "временно приостановлен") in send.await_args.args[1]
+    else:
+        send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_hello_promo_uses_premium_mascot_and_deep_link(monkeypatch: pytest.MonkeyPatch) -> None:
     from gramly_welcome import view_bot
 

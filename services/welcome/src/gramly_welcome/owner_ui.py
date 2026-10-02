@@ -62,6 +62,7 @@ def _navigation(raw: str) -> bool:
         re.fullmatch(
             r"(?:menu:(?:home|bots|subscription|referrals|analytics)|help:[a-z_-]+|"
             r"(?:bots|bot|guide|requests|stats|show-wdelay|approval-delay|rotation|connect|connect-check|msg|farewell):\d+|"
+            r"requests:\d+:\d+|approval-channel:\d+|toggle-approval:\d+|"
             r"chain:editor:\d+|chain:step:\d+:\d+|chain:assign:\d+(?::\d+)?)",
             raw,
         )

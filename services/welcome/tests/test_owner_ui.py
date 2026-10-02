@@ -302,7 +302,7 @@ async def test_page_switch_updates_anchor_without_rerunning_business_handler() -
 @pytest.mark.parametrize(
     "raw",
     [
-        "toggle-approval:7",
+        "channel-approval-set:7:0:1:new",
         "rot-priority:7:8",
         "chain:assign-toggle:7:8",
         "chain:assign-all:7",
@@ -403,3 +403,9 @@ async def test_unprocessed_or_nonprivate_input_is_not_deleted(outcome: str) -> N
     else:
         await operation
     client.delete_message.assert_not_awaited()
+
+
+@pytest.mark.parametrize("raw", ["toggle-approval:7", "approval-channel:7", "requests:7:1"])
+def test_channel_navigation_and_legacy_toggle_are_read_only(raw: str) -> None:
+    assert _navigation(raw)
+    assert _legacy_navigation(raw)

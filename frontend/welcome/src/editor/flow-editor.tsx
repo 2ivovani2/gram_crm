@@ -2,7 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { api, ApiError, requestId } from "../api";
 import { ChainComposer, ChainPreview, validateChain } from "./composer";
 import { ExitDialog } from "./exit-dialog";
-import { hasPremium } from "./types";
+import { delayLabel, hasPremium } from "./types";
 import type { Chain, Step } from "./types";
 
 type Document = {
@@ -24,7 +24,7 @@ type Document = {
     auto_approve: boolean;
   };
   steps: Step[];
-  channels: { id: number; title: string; can_invite_users: boolean }[];
+  channels: { id: number; title: string; can_invite_users: boolean; auto_approve?: boolean; approval_delay_seconds?: number }[];
 };
 function chainOf(doc: Document): Chain {
   return {
@@ -363,10 +363,13 @@ export function FlowEditor({
                         ? "Все сообщения укладываются в доступное время отправки по заявке."
                         : "Участник сначала получит предложение разрешить сообщения. Полная цепочка запустится после его подтверждения."}
                     </p>
-                    {total > 240 && doc.version.auto_approve && (
+                    {doc.channels.filter(c => channels.includes(c.id)).map(c => <p key={c.id}>
+                      {c.title}: {c.auto_approve ? `автоприём, задержка ${delayLabel(c.approval_delay_seconds || 0)}` : "ручной приём"}.
+                    </p>)}
+                    {total > 240 && doc.channels.some(c => channels.includes(c.id) && c.auto_approve) && (
                       <p>
-                        Автопринятие включено: без подтверждения участник будет
-                        принят, но цепочка не запустится.
+                        Без подтверждения разрешения полная цепочка не запустится.
+                        Приём заявки произойдёт по настройкам выбранного канала.
                       </p>
                     )}
                     {total > 240 &&

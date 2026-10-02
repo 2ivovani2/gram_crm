@@ -1015,7 +1015,8 @@ async def _analyze(chat_id: int, owner_id: int, query: str) -> list[int]:
                 channel_id = -int(f"100{private_post.group(1)}")
                 if channel_id not in seen_channel_ids:
                     if await _analyze_private(chat_id, owner_id, channel_id,
-                                              post_id=int(private_post.group(2)), send_card=False):
+                                              post_id=int(private_post.group(2)), send_card=False,
+                                              send_errors=False):
                         seen_channel_ids.add(channel_id)
                         successful_ids.append(channel_id)
                         succeeded += 1
@@ -1154,11 +1155,11 @@ async def _public_channel_data(username: str) -> tuple[int, str, str, int, datet
 
 
 async def _analyze_private(chat_id: int, owner_id: int, channel_id: int, *, post_id: int | None = None,
-                           send_card: bool = True) -> bool:
+                           send_card: bool = True, send_errors: bool = True) -> bool:
     from .models import ViewPrivateChannel
 
     if not await analytics_available():
-        if send_card:
+        if send_errors:
             await _send(chat_id, "<b>Анализ временно приостановлен</b>\nРабочих аккаунтов меньше трёх.",
                         icon="warning")
         return False
@@ -1169,7 +1170,7 @@ async def _analyze_private(chat_id: int, owner_id: int, channel_id: int, *, post
             ViewPrivateChannel.status == "active",
         ))
     if linked is None:
-        if send_card:
+        if send_errors:
             await _send(chat_id, "<b>Нужна ссылка-приглашение</b>\nПришлите t.me/+… для закрытого канала.",
                         icon="info")
         return False
@@ -1184,12 +1185,12 @@ async def _analyze_private(chat_id: int, owner_id: int, channel_id: int, *, post
                         keyboard=_report_keyboard(channel_id), icon="analytics")
         return True
     except PrivateChannelError:
-        if send_card:
+        if send_errors:
             await _send(chat_id, "<b>Доступ к каналу утрачен</b>\nОтправьте новое приглашение.",
                         icon="warning")
     except Exception as exc:
         logger.error("View saved private analysis failed channel_id=%s class=%s", channel_id, type(exc).__name__)
-        if send_card:
+        if send_errors:
             await _send(chat_id, "<b>Канал не обновлён</b>\nПовторите позже.", icon="warning")
     return False
 
@@ -1520,7 +1521,7 @@ async def process_view_update(payload: dict[str, Any]) -> None:
     query = "\n".join(targets) if targets else text
     forwarded = message.get("forward_origin") if message else None
     private_origin_id = 0
-    if isinstance(forwarded, dict):
+    if isinstance(forwarded, dict) and not targets:
         origin = forwarded.get("chat") or {}
         username = origin.get("username")
         if username:
