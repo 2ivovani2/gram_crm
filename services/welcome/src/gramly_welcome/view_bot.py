@@ -57,6 +57,7 @@ from .view_reports import (
     NetworkMetric,
     ReportPoint,
     ViewReport,
+    network_period,
     render_network_png,
     render_report_png,
 )
@@ -237,7 +238,7 @@ def _menu() -> InlineKeyboardMarkup:
 
 def _styled_markup(markup: InlineKeyboardMarkup) -> InlineKeyboardMarkup:
     icon_by_action = (
-        ("view:net:", "analytics"), ("view:image:", "picture"),
+        ("view:net:", "picture"), ("view:image:", "picture"),
         ("view:picture", "picture"), ("view:globaltop:", "top"),
         ("view:top:", "top"), ("view:monitors", "monitor"),
         ("view:monitor:", "monitor"), ("view:mention:", "mentions"),
@@ -412,6 +413,7 @@ async def _post_views(channel_id: int, post_id: int | None) -> int | None:
 
 def _report_keyboard(channel_id: int, *, public_username: str | None = None) -> InlineKeyboardMarkup:
     rows = [
+        [InlineKeyboardButton(text="Статистика картинкой", callback_data=f"view:image:{channel_id}")],
         [InlineKeyboardButton(text="Обновить", callback_data=f"view:refresh:{channel_id}"),
          InlineKeyboardButton(text="Топ публикаций", callback_data=f"view:top:{channel_id}")],
         [InlineKeyboardButton(text="CSV", callback_data=f"view:export:{channel_id}"),
@@ -630,23 +632,60 @@ async def _send_batch_summary(
                 set_={"report_channel_ids": ids, "report_key": key, "updated_at": datetime.now(UTC)},
             )
         )
-    notes: list[str] = []
+    subscribers = [report.subscribers for report in reports if report.subscribers is not None]
+    total = f"{sum(subscribers):,}".replace(",", " ") if subscribers else "нет данных"
+    lines = [
+        f"<b>Сеть · {len(reports)} каналов</b>",
+        f"Подписчики · <b>{total}</b> · {len(subscribers)}/{len(reports)} каналов",
+        "",
+        f'{_emoji("views")} <b>Просмотры сетки</b>',
+    ]
+    for hours in (24, 48, 72):
+        period = network_period(reports, hours)
+        shown = f"{period.views:,}".replace(",", " ") if period.views is not None else "нет данных"
+        lines.append(f"{'└' if hours == 72 else '├'} {hours} ч · <b>{shown}</b> · "
+                     f"{period.channels}/{len(reports)} каналов")
+    lines += ["", f'{_emoji("analytics")} <b>ER сетки</b>']
+    for hours in (24, 48, 72):
+        period = network_period(reports, hours)
+        shown = f"{period.er:.2f}%" if period.er is not None else "нет данных"
+        lines.append(f"{'└' if hours == 72 else '├'} {hours} ч · <b>{shown}</b> · "
+                     f"{period.er_channels}/{len(reports)} каналов")
     if failures:
-        notes.append(f"Не удалось проверить {len(failures)}")
+        lines.append(f"Не удалось проверить {len(failures)}: "
+                     + ", ".join(html.escape(item[:35]) for item in failures))
     reported_ids = {report.channel_id for report in reports if report.channel_id is not None}
     missing_ids = [channel_id for channel_id in ids if reported_ids and channel_id not in reported_ids]
     if missing_ids:
-        notes.append(f"Не вошли в расчёт: {len(missing_ids)}")
+        lines.append(f"Не вошли в расчёт: {len(missing_ids)}")
     if overflow:
-        notes.append(f"Ещё {overflow} {_plural(overflow, 'ссылка', 'ссылки', 'ссылок')} вне лимита {MAX_CHANNELS}")
-    await _send_network_photo(
-        chat_id, owner_id, ids, key, "summary", reports=reports,
-        note=" · ".join(notes),
+        lines.append(f"Ещё {overflow} {_plural(overflow, 'ссылка', 'ссылки', 'ссылок')} вне лимита {MAX_CHANNELS}")
+    lines.append(f"<i>Сводка сформирована · {datetime.now(UTC):%d.%m.%Y %H:%M} UTC</i>")
+    await _send(
+        chat_id, "\n".join(lines), icon="mascot",
+        keyboard=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="Статистика картинкой", callback_data=f"view:net:{key}:summary")],
+            [InlineKeyboardButton(text="Каналы по отдельности", callback_data=f"view:list:{key}:0")],
+            [InlineKeyboardButton(text="Методика", callback_data="view:method"),
+             InlineKeyboardButton(text="Меню", callback_data="view:menu")],
+        ]),
     )
 
 
 async def _send_channel_detail(chat_id: int, owner_id: int, channel_id: int) -> None:
-    await _send_report_image(chat_id, owner_id, channel_id)
+    report = await _report_for(owner_id, channel_id)
+    if report is None:
+        await _send(chat_id, "Отчёт недоступен или у вас нет доступа к этому каналу.")
+        return
+    windows = ViewWindows(
+        report.views_24h, report.views_48h, report.views_72h, report.er24,
+        report.views_observed_at, posts_24h=report.views_samples_24h or 0,
+        posts_48h=report.views_samples_48h, posts_72h=report.views_samples_72h,
+    )
+    await _send(
+        chat_id, _channel_card(report.title, report.username, report.subscribers, report.observed_at, windows),
+        keyboard=_report_keyboard(channel_id, public_username=report.username), icon="analytics",
+    )
 
 
 async def _handle_cpm_text(chat_id: int, owner_id: int, action: str, text: str) -> bool:
@@ -693,7 +732,7 @@ async def _send_network_list(chat_id: int, owner_id: int, ids: list[int], key: s
         navigation.append(InlineKeyboardButton(text="Далее", callback_data=f"view:list:{key}:{page + 1}"))
     await _send(chat_id, f"<b>Каналы сети · {len(ids)}</b>\nВыберите канал, чтобы открыть подробности.", keyboard=InlineKeyboardMarkup(inline_keyboard=[
         *rows, *([navigation] if navigation else []),
-        [InlineKeyboardButton(text="К сводке", callback_data=f"view:net:{key}:summary")],
+        [InlineKeyboardButton(text="Статистика картинкой", callback_data=f"view:net:{key}:summary")],
     ]), icon="collection")
 
 
@@ -1096,14 +1135,14 @@ async def _analyze(chat_id: int, owner_id: int, query: str) -> list[int]:
             summary += f" Ещё {overflow} {suffix} вне лимита: за один раз можно проверить {MAX_CHANNELS}. Пришлите оставшиеся отдельно."
         await _send(chat_id, f"<b>Анализ завершён</b>\n{summary}", icon="warning" if failed else "success")
     if len(successful_ids) == 1:
-        await _send_report_image(chat_id, owner_id, successful_ids[0])
+        await _send_channel_detail(chat_id, owner_id, successful_ids[0])
     if len(successful_ids) > 1:
         try:
             await _send_batch_summary(chat_id, owner_id, successful_ids,
                                       failures=failures, overflow=overflow)
         except Exception as exc:
             logger.error("GramlyView network summary failed owner_id=%s class=%s", owner_id, type(exc).__name__)
-            await _send(chat_id, "<b>Картинка не готова</b>\nПовторите запрос позже.", icon="warning")
+            await _send(chat_id, "<b>Сводка не готова</b>\nПовторите запрос позже.", icon="warning")
     if isinstance(progress, Message):
         try:
             await view_bot().delete_message(chat_id, progress.message_id)
@@ -1571,7 +1610,7 @@ async def process_view_update(payload: dict[str, Any]) -> None:
             if pending.startswith("private:") and pending[8:].lstrip("-").isdigit():
                 analyzed = await _analyze_private(chat_id, owner_id, int(pending[8:]), send_card=False)
                 if analyzed:
-                    await _send_report_image(chat_id, owner_id, int(pending[8:]))
+                    await _send_channel_detail(chat_id, owner_id, int(pending[8:]))
             elif parse_targets(pending):
                 await _clear_pending_action(owner_id)
                 analyzed = bool(await _analyze(chat_id, owner_id, pending))
@@ -1671,7 +1710,7 @@ async def process_view_update(payload: dict[str, Any]) -> None:
         await _send(
             chat_id,
             "<b>Анализ канала или сети</b>\nОтправьте ссылку, публикацию или пересланный список. "
-            "За раз обработаем до 20 каналов и соберём единый отчёт-картинку.",
+            "За раз обработаем до 20 каналов. Покажем текстовый отчёт, а картинку — по кнопке.",
             keyboard=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="Назад", callback_data="view:menu")],
             ]), icon="analytics",
@@ -1680,7 +1719,7 @@ async def process_view_update(payload: dict[str, Any]) -> None:
         await _send(
             chat_id,
             "<b>Анализ канала или сети</b>\nОтправьте одну или несколько ссылок. "
-            "GramlyView сразу соберёт единый отчёт-картинку.",
+            "Покажем текстовый отчёт. Нажмите «Статистика картинкой», чтобы открыть изображение.",
             keyboard=InlineKeyboardMarkup(inline_keyboard=[
                 [InlineKeyboardButton(text="Назад", callback_data="view:menu")],
             ]), icon="picture",
@@ -1737,7 +1776,7 @@ async def process_view_update(payload: dict[str, Any]) -> None:
             await _analyze(chat_id, owner_id, f"@{latest.username}")
         elif await _reserve_analysis(owner_id):
             if await _analyze_private(chat_id, owner_id, channel_id, send_card=False):
-                await _send_report_image(chat_id, owner_id, channel_id)
+                await _send_channel_detail(chat_id, owner_id, channel_id)
         else:
             await _send(chat_id, "Слишком частые запросы. Повторите анализ через 10 секунд.")
     elif data.startswith("view:image:"):
@@ -1921,13 +1960,14 @@ async def process_view_update(payload: dict[str, Any]) -> None:
             chat_id,
             "<b>GramlyView</b>\nАналитика Telegram-каналов.\n\n"
             "<blockquote>Отправьте @username, ссылку на пост, приглашение в закрытый канал "
-            "или список ссылок — из любого раздела бота. Результат придёт одной картинкой.</blockquote>",
+            "или список ссылок — из любого раздела бота. Покажем текстовый отчёт, "
+            "а картинку можно открыть по кнопке.</blockquote>",
             keyboard=_menu(), icon="wave",
         )
     elif private_origin_id:
         await _clear_pending_action(owner_id)
         if await _analyze_private(chat_id, owner_id, private_origin_id, send_card=False):
-            await _send_report_image(chat_id, owner_id, private_origin_id)
+            await _send_channel_detail(chat_id, owner_id, private_origin_id)
             await _send_hello_promo(chat_id)
     elif query:
         async with session_factory() as session:
