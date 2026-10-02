@@ -10,6 +10,8 @@ from sqlalchemy import Select, and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
+from sqlalchemy.sql.elements import ColumnElement
 
 from .models import (
     Channel,
@@ -128,7 +130,7 @@ def _inbox_source_claim_query(now: datetime) -> Select[tuple[InboxSource]]:
 
 
 def _inbox_claim_query(now: datetime, source_key: str) -> Select[tuple[InboxEvent]]:
-    return (
+    query = (
         select(InboxEvent)
         .where(
             InboxEvent.source_key == source_key,
@@ -138,6 +140,21 @@ def _inbox_claim_query(now: datetime, source_key: str) -> Select[tuple[InboxEven
         .order_by(InboxEvent.available_at, InboxEvent.id)
         .with_for_update(of=InboxEvent, skip_locked=True)
     )
+    if source_key == "view":
+        query = query.where(_view_actor_is_next())
+    return query
+
+
+def _view_actor_is_next() -> ColumnElement[bool]:
+    earlier = aliased(InboxEvent)
+    return ~select(earlier.id).where(
+        InboxEvent.actor_id.is_not(None),
+        earlier.source_key == "view",
+        earlier.bot_id.is_(None),
+        earlier.actor_id == InboxEvent.actor_id,
+        earlier.update_id < InboxEvent.update_id,
+        earlier.status.in_(("pending", "retry", "processing")),
+    ).exists()
 
 
 def _inbox_next_available_query(source_key: str) -> Select[tuple[datetime]]:
@@ -170,7 +187,7 @@ async def claim_inbox_batch(
         expired_query = _expired_inbox_claim_query(now)
         source_query = _inbox_source_claim_query(now)
         if only_view:
-            expired_query = expired_query.where(InboxEvent.source_key == "view")
+            expired_query = expired_query.where(InboxEvent.source_key == "view", _view_actor_is_next())
             source_query = source_query.where(InboxSource.source_key == "view")
         elif not include_owner:
             if include_view:

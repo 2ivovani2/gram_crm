@@ -1,6 +1,6 @@
 """Isolated consumer for GramlyView's potentially long MTProto scans.
 
-One pod claims bounded batches. Updates from one person remain ordered, while
+The worker continuously fills its bounded slots. Updates from one person remain ordered, while
 different people can be served concurrently without occupying Hello workers.
 """
 
@@ -28,7 +28,7 @@ from ..metrics import (
     WORKER_ACTIVE,
 )
 from ..models import InboxEvent, InboxSource, ViewCollectionRun
-from ..repository import claim_inbox_batch
+from ..repository import claim_inbox_batch, retry_inbox_event
 from .events import process_claimed_event
 from .health import WorkerHealth
 from .leased import run_leased
@@ -86,15 +86,56 @@ async def process_view_batch(events: list[InboxEvent], worker_id: str, max_attem
 
     async def process_actor(actor_events: list[InboxEvent]) -> None:
         for event in sorted(actor_events, key=lambda item: item.update_id):
-            await run_leased(
-                process_claimed_event(event, worker_id, max_attempts),
-                InboxEvent,
-                event.id,
-                worker_id,
-                timeout_seconds=VIEW_TIMEOUT_SECONDS,
-            )
+            try:
+                await run_leased(
+                    process_claimed_event(event, worker_id, max_attempts),
+                    InboxEvent,
+                    event.id,
+                    worker_id,
+                    timeout_seconds=VIEW_TIMEOUT_SECONDS,
+                )
+            except Exception as exc:
+                logger.warning("View lease failed event_id=%s class=%s", event.id, type(exc).__name__)
+                async with session_factory() as session:
+                    await retry_inbox_event(session, event, worker_id, type(exc).__name__, max_attempts)
+                break
 
     await asyncio.gather(*(process_actor(actor_events) for actor_events in by_actor.values()))
+
+
+async def consume_view_queue(
+    worker_id: str, max_attempts: int, stopping: asyncio.Event, poll_seconds: float,
+    health: WorkerHealth,
+) -> None:
+    active: set[asyncio.Task[None]] = set()
+    try:
+        while not stopping.is_set():
+            try:
+                if len(active) < VIEW_CONCURRENCY:
+                    async with session_factory() as session:
+                        events = await claim_inbox_batch(
+                            session, worker_id=worker_id, limit=VIEW_CONCURRENCY - len(active),
+                            lease_seconds=180, only_view=True,
+                        )
+                    for event in events:
+                        active.add(asyncio.create_task(process_view_batch([event], worker_id, max_attempts)))
+                health.mark("view", healthy=True)
+                if active:
+                    done, active = await asyncio.wait(
+                        active, timeout=poll_seconds, return_when=asyncio.FIRST_COMPLETED,
+                    )
+                    await asyncio.gather(*done)
+                else:
+                    try:
+                        await asyncio.wait_for(stopping.wait(), timeout=poll_seconds)
+                    except TimeoutError:
+                        pass
+            except Exception as exc:
+                health.mark("view", healthy=False)
+                logger.warning("View queue dependency/retry class=%s", type(exc).__name__)
+                await asyncio.sleep(2)
+    finally:
+        await asyncio.gather(*active, return_exceptions=True)
 
 
 async def serve() -> None:
@@ -130,28 +171,7 @@ async def serve() -> None:
 
     metrics_task = asyncio.create_task(metrics_loop())
     try:
-        while not stopping.is_set():
-            try:
-                async with session_factory() as session:
-                    events = await claim_inbox_batch(
-                        session,
-                        worker_id=worker_id,
-                        limit=VIEW_CONCURRENCY,
-                        lease_seconds=180,
-                        only_view=True,
-                    )
-                health.mark("view", healthy=True)
-                if events:
-                    await process_view_batch(events, worker_id, settings.max_attempts)
-                else:
-                    try:
-                        await asyncio.wait_for(stopping.wait(), timeout=settings.worker_poll_seconds)
-                    except TimeoutError:
-                        pass
-            except Exception as exc:
-                health.mark("view", healthy=False)
-                logger.warning("View queue dependency/retry class=%s", type(exc).__name__)
-                await asyncio.sleep(2)
+        await consume_view_queue(worker_id, settings.max_attempts, stopping, settings.worker_poll_seconds, health)
     finally:
         heartbeat_task.cancel()
         metrics_task.cancel()

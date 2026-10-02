@@ -16,6 +16,7 @@ from gramly_welcome.metrics import (
 )
 from gramly_welcome.models import InboxEvent
 from gramly_welcome.workers import view
+from gramly_welcome.workers.health import WorkerHealth
 
 
 @pytest.mark.asyncio
@@ -81,3 +82,80 @@ async def test_view_metrics_separate_pending_work_from_collection_failures(
     assert 40 <= VIEW_QUEUE_AGE._value.get() < 42
     assert VIEW_COLLECTION_FAILURES._value.get() == 3
     assert 240 <= VIEW_LAST_SUCCESS_AGE._value.get() < 242
+
+
+@pytest.mark.asyncio
+async def test_view_refills_slots_while_slow_analysis_is_running(monkeypatch: pytest.MonkeyPatch) -> None:
+    slow = asyncio.Event()
+    fifth = asyncio.Event()
+    stopping = asyncio.Event()
+    pending = [cast(InboxEvent, SimpleNamespace(id=i, actor_id=i, update_id=i)) for i in range(5)]
+    running = peak = 0
+
+    class Session:
+        async def __aenter__(self) -> Session:
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            pass
+
+    async def claim(_session: object, *, limit: int, **_kwargs: object) -> list[InboxEvent]:
+        selected = pending[:limit]
+        del pending[:limit]
+        return selected
+
+    async def process(events: list[InboxEvent], _worker: str, _attempts: int) -> None:
+        nonlocal running, peak
+        running += 1
+        peak = max(peak, running)
+        if events[0].id == 0:
+            await slow.wait()
+        elif events[0].id == 4:
+            fifth.set()
+        running -= 1
+
+    monkeypatch.setattr(view, "session_factory", Session)
+    monkeypatch.setattr(view, "claim_inbox_batch", claim)
+    monkeypatch.setattr(view, "process_view_batch", process)
+    health = cast(WorkerHealth, SimpleNamespace(mark=lambda *_args, **_kwargs: None))
+    worker = asyncio.create_task(view.consume_view_queue("test", 3, stopping, 0.01, health))
+    try:
+        await asyncio.wait_for(fifth.wait(), timeout=1)
+        assert not slow.is_set() and peak <= view.VIEW_CONCURRENCY
+        stopping.set()
+        await asyncio.sleep(0.02)
+        assert not worker.done(), "Shutdown must drain the running analysis"
+    finally:
+        stopping.set()
+        slow.set()
+        await asyncio.wait_for(worker, timeout=1)
+
+
+@pytest.mark.asyncio
+async def test_view_timeout_requeues_without_waiting_for_lease_expiry(monkeypatch: pytest.MonkeyPatch) -> None:
+    retries: list[str] = []
+    event = cast(InboxEvent, SimpleNamespace(id=1, actor_id=1, update_id=1))
+
+    class Session:
+        async def __aenter__(self) -> Session:
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            pass
+
+    async def process(*_args: object) -> None:
+        await asyncio.sleep(10)
+
+    async def leased(work: Awaitable[None], *_args: object, **_kwargs: object) -> None:
+        async with asyncio.timeout(0.01):
+            await work
+
+    async def retry(_session: object, _event: object, _worker: str, error: str, _attempts: int) -> None:
+        retries.append(error)
+
+    monkeypatch.setattr(view, "session_factory", Session)
+    monkeypatch.setattr(view, "process_claimed_event", process)
+    monkeypatch.setattr(view, "run_leased", leased)
+    monkeypatch.setattr(view, "retry_inbox_event", retry)
+    await view.process_view_batch([event], "test", 3)
+    assert retries == ["TimeoutError"]
