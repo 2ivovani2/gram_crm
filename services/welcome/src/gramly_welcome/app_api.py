@@ -11,6 +11,7 @@ from decimal import Decimal
 from typing import Annotated
 
 from aiogram import Bot
+from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError
 from aiogram.types import LabeledPrice
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
@@ -22,6 +23,14 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .billing import create_crypto_checkout, create_stars_checkout
 from .broadcasts import cancel_broadcast, launch_broadcast, save_broadcast
 from .campaigns import record_campaign_touch
+from .channel_approval import (
+    ApprovalConflict,
+    approval_settings,
+    channel_approval_enabled,
+    channel_request_counts,
+    owned_channel,
+    set_channel_approval,
+)
 from .commercial import access_for_owner, list_sellable_plans
 from .config import Settings, get_settings
 from .content_service import (
@@ -136,6 +145,13 @@ class CatalogInstallRequest(BaseModel):
 
 class RotationPriorityRequest(BaseModel):
     priority: bool
+
+
+class ChannelApprovalRequest(BaseModel):
+    auto_approve: bool
+    approval_delay_seconds: int = Field(ge=0, le=MAX_DELAY_SECONDS)
+    revision: int = Field(ge=0)
+    include_pending: bool = False
 
 
 class DraftStepRequest(BaseModel):
@@ -481,11 +497,15 @@ async def dashboard(user: CurrentUserDep, session: SessionDep) -> dict[str, obje
 
 @router.get("/bots")
 async def bots(user: CurrentUserDep, session: SessionDep) -> dict[str, object]:
+    per_channel = await channel_approval_enabled(session)
     rows = (
         await session.execute(
             select(
                 ManagedBot,
                 func.count(Channel.id.distinct()).filter(Channel.is_active.is_(True)).label("channels"),
+                func.count(Channel.id.distinct())
+                .filter(Channel.is_active.is_(True), Channel.auto_approve.is_(True))
+                .label("approval_channels"),
                 func.count(Contact.id.distinct()).label("contacts"),
             )
             .outerjoin(Channel, Channel.bot_id == ManagedBot.id)
@@ -508,8 +528,12 @@ async def bots(user: CurrentUserDep, session: SessionDep) -> dict[str, object]:
                 "approval_delay_seconds": bot.approval_delay_seconds,
                 "channels": int(channel_count),
                 "contacts": int(contact_count),
+                "approval_channels": int(approval_count)
+                if per_channel
+                else (int(channel_count) if bot.auto_approve else 0),
+                "channel_approval_enabled": per_channel,
             }
-            for bot, channel_count, contact_count in rows
+            for bot, channel_count, approval_count, contact_count in rows
         ]
     }
 
@@ -530,6 +554,8 @@ async def _owned_bot_or_404(session: AsyncSession, owner_id: int, bot_id: int) -
 @router.get("/bots/{bot_id}")
 async def bot_detail(bot_id: int, user: CurrentUserDep, session: SessionDep) -> dict[str, object]:
     bot = await _owned_bot_or_404(session, user.auth.owner.id, bot_id)
+    per_channel = await channel_approval_enabled(session)
+    counts = await channel_request_counts(session, bot_id)
     channels = list(
         (
             await session.scalars(
@@ -562,12 +588,91 @@ async def bot_detail(bot_id: int, user: CurrentUserDep, session: SessionDep) -> 
                 "title": channel.title,
                 "username": channel.username,
                 "can_invite_users": channel.can_invite_users,
+                "auto_approve": approval_settings(bot, channel, enabled=per_channel)[0],
+                "approval_delay_seconds": approval_settings(bot, channel, enabled=per_channel)[1],
+                "revision": channel.approval_revision,
+                "pending_requests": counts.get(channel.id, (0, 0))[0],
+                "scheduled_requests": counts.get(channel.id, (0, 0))[1],
                 "rotation_enabled": bool(rotation.get(channel.id) and rotation[channel.id].is_enabled),
                 "rotation_priority": bool(rotation.get(channel.id) and rotation[channel.id].is_priority),
             }
             for channel in channels
         ],
+        "channel_approval_enabled": per_channel,
     }
+
+
+@router.patch("/channels/{channel_id}/approval")
+async def channel_approval(
+    channel_id: int,
+    payload: ChannelApprovalRequest,
+    user: CsrfUserDep,
+    session: SessionDep,
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
+) -> dict[str, object]:
+    try:
+        # Ownership is checked even on an idempotent replay after a transfer.
+        await owned_channel(session, user.auth.owner.id, channel_id)
+        stored = await claim_request(
+            session,
+            owner_id=user.auth.owner.id,
+            key=idempotency_key,
+            payload={"action": "channel_approval", "channel_id": channel_id, **payload.model_dump()},
+        )
+        if stored is not None:
+            return stored.body
+        channel, changed = await set_channel_approval(
+            session, owner_id=user.auth.owner.id, channel_id=channel_id, **payload.model_dump()
+        )
+        body: dict[str, object] = {
+            "channel_id": channel.id,
+            "auto_approve": channel.auto_approve,
+            "approval_delay_seconds": channel.approval_delay_seconds,
+            "revision": channel.approval_revision,
+            "changed_requests": changed,
+        }
+        await store_response(session, owner_id=user.auth.owner.id, key=idempotency_key, status=200, body=body)
+        return body
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except (ApprovalConflict, IdempotencyConflictError) as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
+@router.post("/channels/{channel_id}/approval/check-rights")
+async def check_channel_approval_rights(
+    channel_id: int,
+    user: CsrfUserDep,
+    session: SessionDep,
+    settings: SettingsDep,
+) -> dict[str, object]:
+    owner_id = user.auth.owner.id
+    try:
+        channel = await owned_channel(session, owner_id, channel_id)
+        bot = await session.get(ManagedBot, channel.bot_id)
+        assert bot is not None
+        bot_id, telegram_id, client_id = bot.id, channel.telegram_id, bot.telegram_id
+        token = TokenKeyring.parse(settings.token_encryption_keys).decrypt(bot.token_ciphertext)
+        await session.rollback()  # Release the connection before the Telegram probe.
+        async with Bot(token, session=AiohttpSession(timeout=5)) as client:
+            member = await client.get_chat_member(chat_id=telegram_id, user_id=client_id)
+        can_invite = str(member.status) == "creator" or (
+            str(member.status) == "administrator" and bool(getattr(member, "can_invite_users", False))
+        )
+        channel = await owned_channel(session, owner_id, channel_id)
+        if channel.bot_id != bot_id:
+            raise LookupError("Канал не найден")
+        channel.can_invite_users = can_invite
+        await session.commit()
+        return {"can_invite_users": can_invite}
+    except LookupError as exc:
+        raise HTTPException(404, str(exc)) from exc
+    except (TelegramAPIError, TokenDecryptionError) as exc:
+        raise HTTPException(
+            422, "Не удалось проверить права. Проверьте подключение бота и повторите."
+        ) from exc
 
 
 @router.get("/bots/{bot_id}/flows")
@@ -1046,6 +1151,16 @@ async def flow_draft(flow_id: int, user: CurrentUserDep, session: SessionDep) ->
             )
         )
     assigned_channels = list((await session.scalars(channel_query)).all())
+    per_channel = await channel_approval_enabled(session)
+    approval_channels = [
+        {
+            "id": channel.id,
+            "title": channel.title,
+            "auto_approve": approval_settings(bot, channel, enabled=per_channel)[0] if bot else False,
+            "approval_delay_seconds": approval_settings(bot, channel, enabled=per_channel)[1] if bot else 0,
+        }
+        for channel in assigned_channels
+    ]
     channels_missing_invite_rights = [
         channel.title for channel in assigned_channels if not channel.can_invite_users
     ]
@@ -1059,16 +1174,15 @@ async def flow_draft(flow_id: int, user: CurrentUserDep, session: SessionDep) ->
             "timeline_seconds": timeline_seconds,
             "join_request_compatible": timeline_seconds <= JOIN_REQUEST_MAX_TIMELINE_SECONDS,
             "join_request_strategy": (
-                "direct"
-                if timeline_seconds <= JOIN_REQUEST_MAX_TIMELINE_SECONDS
-                else "activation_required"
+                "direct" if timeline_seconds <= JOIN_REQUEST_MAX_TIMELINE_SECONDS else "activation_required"
             ),
             "join_request_explanation": (
                 "Отправим цепочку до принятия заявки."
                 if timeline_seconds <= JOIN_REQUEST_MAX_TIMELINE_SECONDS
                 else "Сначала попросим пользователя разрешить сообщения, затем запустим полную цепочку."
             ),
-            "auto_approve": bool(bot and bot.auto_approve),
+            "auto_approve": any(bool(channel["auto_approve"]) for channel in approval_channels),
+            "approval_channels": approval_channels,
             "channels_missing_invite_rights": channels_missing_invite_rights,
         },
         "steps": [

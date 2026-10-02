@@ -1239,7 +1239,10 @@ class ManagedBot(Base):
 
 class Channel(Base):
     __tablename__ = "channel"
-    __table_args__ = (UniqueConstraint("bot_id", "telegram_id", name="uq_channel_bot_telegram"),)
+    __table_args__ = (
+        UniqueConstraint("bot_id", "telegram_id", name="uq_channel_bot_telegram"),
+        CheckConstraint("approval_delay_seconds BETWEEN 0 AND 15552000", name="ck_channel_approval_delay"),
+    )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     bot_id: Mapped[int] = mapped_column(ForeignKey("managed_bot.id", ondelete="CASCADE"), index=True)
     telegram_id: Mapped[int] = mapped_column(BigInteger)
@@ -1247,6 +1250,9 @@ class Channel(Base):
     username: Mapped[str] = mapped_column(String(64), default="")
     is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
     can_invite_users: Mapped[bool] = mapped_column(Boolean, default=False)
+    auto_approve: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    approval_delay_seconds: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
+    approval_revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     connected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     disconnected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
@@ -1692,6 +1698,7 @@ class JoinRequest(Base):
     )
     status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
     delay_snapshot_seconds: Mapped[int] = mapped_column(Integer, default=0)
+    approval_not_before_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     attempts: Mapped[int] = mapped_column(Integer, default=0)
     lease_owner: Mapped[str | None] = mapped_column(String(64))

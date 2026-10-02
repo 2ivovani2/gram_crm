@@ -19,3 +19,11 @@
 - Existing Telegram entities, media, keyboards and unknown payload fields survive read-edit-save cycles.
 - Legacy help, tips and Telegraph onboarding are hidden and no longer scheduled. Their stored rows remain untouched during the compatibility release.
 - Video learning and support remain available in owner bot, Mini App, admin and the public landing.
+
+## Channel approval
+
+- Approval is configured per channel under **Ещё → Боты и каналы → Приём заявок**; no global switch is shown.
+- New channels start with manual approval. Enabling defaults to new requests; including manual backlog is explicit.
+- Delay starts at the original Telegram request timestamp. Changing it affects future requests; scheduled requests retain their snapshot.
+- Disabling cancels only unstarted approval operations in that channel, preserving greetings and the saved delay.
+- Missing invite rights prevents enabling; rights can be checked again. Revision conflicts preserve input and offer a reload.

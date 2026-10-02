@@ -45,6 +45,14 @@ from .bot_ui import (
     load_bot_ui_theme,
 )
 from .campaigns import record_campaign_touch
+from .channel_approval import (
+    ApprovalConflict,
+    approval_settings,
+    channel_approval_enabled,
+    channel_request_counts,
+    owned_channel,
+    set_channel_approval,
+)
 from .commercial import (
     access_for_owner,
     ensure_free_access,
@@ -113,9 +121,7 @@ from .owner_repository import (
     list_owned_bots,
     owned_bot,
     owner_from_telegram,
-    pending_requests,
     set_webhook_configured,
-    toggle_auto_approve,
     update_delay,
 )
 from .owner_ui import OwnerUiMiddleware, show_owner_ui_page, track_preview
@@ -240,6 +246,10 @@ class WelcomeButtonState(StatesGroup):
 
 
 class ChainDelayState(StatesGroup):
+    waiting_for_delay = State()
+
+
+class ChannelApprovalDelayState(StatesGroup):
     waiting_for_delay = State()
 
 
@@ -1311,6 +1321,15 @@ async def send_chain_editor(
                 )
             )
         assigned_channels = list((await session.scalars(channel_query)).all())
+        per_channel = await channel_approval_enabled(session)
+        approval_channels = (
+            [
+                (channel, approval_settings(bot, channel, enabled=per_channel)[0])
+                for channel in assigned_channels
+            ]
+            if bot
+            else []
+        )
     is_farewell = snapshot.flow.kind == "farewell"
     lines = [
         "👋 <b>Редактор прощальной цепочки</b>"
@@ -1321,17 +1340,20 @@ async def send_chain_editor(
     ]
     lines.append(f"Лимит цепочки: до {max_steps} сообщений и до {max_files} файлов.")
     if len(snapshot.steps) > max_steps:
-        lines.append("⚠️ Business закончился: новые приветствия отправляют первые 5 сообщений. "
-                     "Для сохранения полной цепочки и отправки всех шагов продлите Business.")
+        lines.append(
+            "⚠️ Business закончился: новые приветствия отправляют первые 5 сообщений. "
+            "Для сохранения полной цепочки и отправки всех шагов продлите Business."
+        )
     if used_files > max_files:
-        lines.append("⚠️ Business закончился: новые доставки используют первые 5 файлов. "
-                     "Для отправки всех вложений продлите Business.")
+        lines.append(
+            "⚠️ Business закончился: новые доставки используют первые 5 файлов. "
+            "Для отправки всех вложений продлите Business."
+        )
     if not is_farewell:
         timeline = flow_timeline_seconds(snapshot.version, snapshot.steps)
         if timeline <= JOIN_REQUEST_MAX_TIMELINE_SECONDS:
             lines.append(
-                f"✅ <b>До 4 минут — отправим до принятия заявки.</b> "
-                f"Хронометраж: {_format_delay(timeline)}."
+                f"✅ <b>До 4 минут — отправим до принятия заявки.</b> Хронометраж: {_format_delay(timeline)}."
             )
         else:
             lines.append(
@@ -1341,16 +1363,15 @@ async def send_chain_editor(
             lines.append(
                 "\nTelegram разрешает писать по заявке только несколько минут. Gramly сразу "
                 "попросит человека разрешить сообщения от вашего бота. После подтверждения бот "
-                "примет заявку и продолжит цепочку с настроенными интервалами. Это служебное "
+                "продолжит цепочку с настроенными интервалами. Приём заявки зависит от настроек канала. Это служебное "
                 "сообщение не является шагом цепочки."
             )
-            auto_approve = bool(bot and bot.auto_approve)
+            auto_approve = any(enabled for _, enabled in approval_channels)
             lines.append(
                 "\n⚙️ Автопринятие: "
                 f"<b>{'включено' if auto_approve else 'выключено'}</b>. "
                 + (
-                    "Без подтверждения заявка будет принята у безопасной границы Telegram, "
-                    "но цепочка не запустится."
+                    "Без подтверждения заявка будет принята по настройкам канала, но цепочка не запустится."
                     if auto_approve
                     else "Без подтверждения заявка останется ожидающей, а ссылка будет действовать 24 часа."
                 )
@@ -1365,10 +1386,13 @@ async def send_chain_editor(
                 preview = ", ".join(missing_invite[:3])
                 suffix = "…" if len(missing_invite) > 3 else ""
                 lines.append(
-                    "\n⚠️ Боту нужно право приглашать пользователей: "
-                    f"<b>{html.escape(preview)}{suffix}</b>."
+                    f"\n⚠️ Боту нужно право приглашать пользователей: <b>{html.escape(preview)}{suffix}</b>."
                 )
     rows: list[list[TelegramInlineKeyboardButton]] = []
+    if not is_farewell and assigned_channels:
+        lines.append("\n<b>Приём заявок по каналам</b>")
+        for channel, enabled in approval_channels:
+            lines.append(f"{html.escape(channel.title)}: {'автоматически' if enabled else 'вручную'}")
     if snapshot.steps:
         lines.append("")
         elapsed = snapshot.version.first_delay_seconds
@@ -1390,12 +1414,20 @@ async def send_chain_editor(
         lines.append("\nПока нет шагов. Добавьте первое сообщение.")
     rows.extend(
         [
-            *([[
-                owner_button(text="➕ Добавить шаг", callback_data=f"chain:add:{version_id}"),
-                owner_button(text="👁 Предпросмотр", callback_data=f"chain:preview:{version_id}"),
-            ]] if len(snapshot.steps) < max_steps else [[
-                owner_button(text="👁 Предпросмотр", callback_data=f"chain:preview:{version_id}"),
-            ]]),
+            *(
+                [
+                    [
+                        owner_button(text="➕ Добавить шаг", callback_data=f"chain:add:{version_id}"),
+                        owner_button(text="👁 Предпросмотр", callback_data=f"chain:preview:{version_id}"),
+                    ]
+                ]
+                if len(snapshot.steps) < max_steps
+                else [
+                    [
+                        owner_button(text="👁 Предпросмотр", callback_data=f"chain:preview:{version_id}"),
+                    ]
+                ]
+            ),
             [
                 owner_button(
                     text="⏱ Задержка первого сообщения",
@@ -2750,7 +2782,13 @@ async def receive_chain_buttons(message: Message, owner: Owner, state: FSMContex
 
 
 async def send_delay_screen(message: Message, bot: ManagedBot, kind: str) -> None:
-    value = bot.welcome_delay_seconds if kind == "welcome" else bot.approval_delay_seconds
+    if kind == "approval":
+        async with session_factory() as session:
+            owner = await session.get(Owner, bot.owner_id)
+        if owner is not None:
+            await send_requests_screen(message, owner, bot)
+        return
+    value = bot.welcome_delay_seconds
     title = "Задержка приветственного сообщения" if kind == "welcome" else "Задержка принятия"
     keyboard = InlineKeyboardMarkup(
         inline_keyboard=[
@@ -2791,15 +2829,17 @@ async def request_bot_delay(callback: CallbackQuery, owner: Owner, state: FSMCon
     if kind not in {"welcome", "approval"}:
         await callback.answer("Неизвестная настройка.", show_alert=True)
         return
-    current = bot.welcome_delay_seconds if kind == "welcome" else bot.approval_delay_seconds
+    if kind == "approval":
+        await send_requests_screen(_callback_message(callback), owner, bot)
+        await callback.answer("Выберите канал")
+        return
+    current = bot.welcome_delay_seconds
     await state.set_state(BotDelayState.waiting_for_delay)
     await state.set_data({"bot_id": bot.id, "delay_kind": kind})
     await owner_answer(
         _callback_message(callback),
         _delay_prompt(
-            "Задержка приветственного сообщения"
-            if kind == "welcome"
-            else "Задержка принятия заявки",
+            "Задержка приветственного сообщения" if kind == "welcome" else "Задержка принятия заявки",
             current,
         ),
         reply_markup=_one_button("❌ Отмена", f"bot:{bot.id}"),
@@ -2841,7 +2881,11 @@ async def receive_bot_delay(message: Message, owner: Owner, state: FSMContext) -
         await state.clear()
         await owner_answer(message, "⚠️ Сессия настройки устарела. Откройте бота заново.")
         return
-    field = "welcome_delay_seconds" if kind == "welcome" else "approval_delay_seconds"
+    if kind == "approval":
+        await state.clear()
+        await send_requests_screen(message, owner, bot)
+        return
+    field = "welcome_delay_seconds"
     async with session_factory() as session:
         await update_delay(session, bot.id, field, value)
     setattr(bot, field, value)
@@ -2850,68 +2894,269 @@ async def receive_bot_delay(message: Message, owner: Owner, state: FSMContext) -
     await send_delay_screen(message, bot, kind)
 
 
+async def send_requests_screen(message: Message, owner: Owner, bot: ManagedBot, page: int = 0) -> None:
+    async with session_factory() as session:
+        channels = await bot_channels(session, bot.id)
+        enabled = await channel_approval_enabled(session)
+        counts = await channel_request_counts(session, bot.id)
+    page = max(0, min(page, max(0, (len(channels) - 1) // 8)))
+    rows = (
+        [
+            [
+                owner_button(
+                    text=f"{channel.title[:38]} · {'вкл' if channel.auto_approve else 'выкл'}",
+                    callback_data=f"approval-channel:{channel.id}",
+                    emoji_key="channel",
+                )
+            ]
+            for channel in channels[page * 8 : (page + 1) * 8]
+        ]
+        if enabled
+        else []
+    )
+    paging = []
+    if page:
+        paging.append(
+            owner_button(text="Назад", callback_data=f"requests:{bot.id}:{page - 1}", emoji_key="back")
+        )
+    if (page + 1) * 8 < len(channels):
+        paging.append(
+            owner_button(text="Далее", callback_data=f"requests:{bot.id}:{page + 1}", emoji_key="next")
+        )
+    if paging:
+        rows.append(paging)
+    rows.append([owner_button(text="К боту", callback_data=f"bot:{bot.id}", emoji_key="back")])
+    active = sum(approval_settings(bot, channel, enabled=enabled)[0] for channel in channels)
+    text = (
+        f"<b>Приём заявок · @{html.escape(bot.username)}</b>\n\n"
+        f"Автоприём: <b>{active} из {len(channels)} каналов</b>\n"
+        f"Ожидают вручную: <b>{sum(value[0] for value in counts.values())}</b>\n"
+        "Выберите канал: режим и задержка настраиваются отдельно."
+    )
+    if not channels:
+        text += "\n\nПодключите канал к боту, чтобы настроить приём заявок."
+    elif not enabled:
+        text += "\n\nНастройки по каналам появятся после завершения обновления."
+    await owner_answer(message, text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+
+
 @router.callback_query(F.data.startswith("requests:"))
 async def requests_screen(callback: CallbackQuery, owner: Owner) -> None:
-    message = _callback_message(callback)
-    bot = await _get_owned(owner, (callback.data or "").split(":")[1])
+    parts = (callback.data or "").split(":")
+    bot = await _get_owned(owner, parts[1])
     if bot is None:
         await callback.answer("Нет доступа.", show_alert=True)
         return
-    async with session_factory() as session:
-        pending = await pending_requests(session, bot.id)
-    keyboard = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [owner_button(text="⏱ Задержка принятия", callback_data=f"approval-delay:{bot.id}")],
-            [
-                owner_button(
-                    text="⏸ Отключить" if bot.auto_approve else "✅ Принимать заявки",
-                    callback_data=f"toggle-approval:{bot.id}",
-                )
-            ],
-            [owner_button(text="⬅️ К боту", callback_data=f"bot:{bot.id}")],
-        ]
-    )
-    await owner_answer(
-        message,
-        f"📥 <b>Заявки · @{bot.username}</b>\n\n"
-        f"Автопринятие: <b>{'включено' if bot.auto_approve else 'выключено'}</b>\n"
-        f"Задержка: <b>{_format_delay(bot.approval_delay_seconds)}</b>\n"
-        f"Ожидают в системе: <b>{pending}</b>\n\n"
-        "🔐 Для цепочек дольше 4 минут Gramly сначала попросит пользователя разрешить "
-        "сообщения. При включённом автопринятии заявка ждёт подтверждения до безопасной "
-        "границы Telegram, затем принимается даже без него.",
-        reply_markup=keyboard,
+    await send_requests_screen(
+        _callback_message(callback), owner, bot, int(parts[2]) if len(parts) > 2 else 0
     )
     await callback.answer()
+
+
+async def send_channel_approval_screen(message: Message, owner: Owner, channel_id: int) -> None:
+    async with session_factory() as session:
+        channel = await owned_channel(session, owner.id, channel_id)
+        counts = (await channel_request_counts(session, channel.bot_id)).get(channel.id, (0, 0))
+        enabled = await channel_approval_enabled(session)
+    if not enabled:
+        await owner_answer(message, "Настройки по каналам появятся после завершения обновления.")
+        return
+    rows = []
+    if channel.can_invite_users or channel.auto_approve:
+        target = int(not channel.auto_approve)
+        rows.append(
+            [
+                owner_button(
+                    text="Выключить автоприём" if channel.auto_approve else "Включить автоприём",
+                    callback_data=f"channel-approval-set:{channel.id}:{channel.approval_revision}:{target}:0",
+                    emoji_key="requests",
+                )
+            ]
+        )
+    rows += [
+        [
+            owner_button(
+                text="Изменить задержку",
+                callback_data=f"channel-approval-delay:{channel.id}",
+                emoji_key="timer",
+            )
+        ],
+        [
+            owner_button(
+                text="Проверить права",
+                callback_data=f"channel-approval-rights:{channel.id}",
+                emoji_key="channel",
+            )
+        ],
+        [owner_button(text="К каналам", callback_data=f"requests:{channel.bot_id}", emoji_key="back")],
+    ]
+    text = (
+        f"<b>{html.escape(channel.title)} · Приём заявок</b>\n\n"
+        f"Автоприём: <b>{'включён' if channel.auto_approve else 'выключен'}</b>\n"
+        f"Задержка: <b>{_format_delay(channel.approval_delay_seconds)}</b>\n"
+        f"Ожидают вручную: <b>{counts[0]}</b> · В очереди: <b>{counts[1]}</b>\n\n"
+        "<blockquote>Задержка отсчитывается от подачи заявки. Короткое приветствие завершим перед принятием.</blockquote>"
+    )
+    if not channel.can_invite_users:
+        text += "\nНужно право приглашать пользователей. Выдайте его боту и нажмите «Проверить права»."
+    await owner_answer(message, text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+
+
+@router.callback_query(F.data.startswith("approval-channel:"))
+async def channel_approval_screen(callback: CallbackQuery, owner: Owner) -> None:
+    try:
+        await send_channel_approval_screen(
+            _callback_message(callback), owner, int((callback.data or "").split(":")[1])
+        )
+    except LookupError:
+        await callback.answer("Нет доступа.", show_alert=True)
+        return
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("channel-approval-set:"))
+async def channel_approval_set(callback: CallbackQuery, owner: Owner) -> None:
+    _, raw_id, raw_revision, raw_target, raw_include = (callback.data or "").split(":")
+    channel_id, revision, target = int(raw_id), int(raw_revision), bool(int(raw_target))
+    try:
+        async with session_factory() as session:
+            channel = await owned_channel(session, owner.id, channel_id)
+            count = (await channel_request_counts(session, channel.bot_id)).get(channel.id, (0, 0))[0]
+            if target and count and raw_include == "0" and not channel.auto_approve:
+                rows = [
+                    [
+                        owner_button(
+                            text="Только новые",
+                            callback_data=f"channel-approval-set:{channel_id}:{revision}:1:new",
+                            emoji_key="requests",
+                        )
+                    ],
+                    [
+                        owner_button(
+                            text=f"Новые и накопленные · {count}",
+                            callback_data=f"channel-approval-set:{channel_id}:{revision}:1:all",
+                            emoji_key="requests",
+                        )
+                    ],
+                    [
+                        owner_button(
+                            text="Отмена", callback_data=f"approval-channel:{channel_id}", emoji_key="back"
+                        )
+                    ],
+                ]
+                await owner_answer(
+                    _callback_message(callback),
+                    f"<b>{html.escape(channel.title)}</b>\n\nОжидающих заявок: <b>{count}</b>. Какие принимать автоматически?",
+                    reply_markup=InlineKeyboardMarkup(inline_keyboard=rows),
+                )
+                await callback.answer()
+                return
+            await set_channel_approval(
+                session,
+                owner_id=owner.id,
+                channel_id=channel_id,
+                auto_approve=target,
+                approval_delay_seconds=channel.approval_delay_seconds,
+                revision=revision,
+                include_pending=raw_include == "all",
+            )
+            await session.commit()
+    except (LookupError, ValueError) as exc:
+        await callback.answer(str(exc), show_alert=True)
+        return
+    await callback.answer("Сохранено")
+    await send_channel_approval_screen(_callback_message(callback), owner, channel_id)
+
+
+@router.callback_query(F.data.startswith("channel-approval-delay:"))
+async def channel_approval_delay(callback: CallbackQuery, owner: Owner, state: FSMContext) -> None:
+    channel_id = int((callback.data or "").split(":")[1])
+    try:
+        async with session_factory() as session:
+            channel = await owned_channel(session, owner.id, channel_id)
+    except LookupError:
+        await callback.answer("Нет доступа.", show_alert=True)
+        return
+    await state.set_state(ChannelApprovalDelayState.waiting_for_delay)
+    await state.set_data({"channel_id": channel_id, "revision": channel.approval_revision})
+    await owner_answer(
+        _callback_message(callback),
+        _delay_prompt(f"Принятие заявки · {html.escape(channel.title)}", channel.approval_delay_seconds),
+        reply_markup=_one_button("Отмена", f"approval-channel:{channel_id}"),
+    )
+    await callback.answer()
+
+
+@router.message(ChannelApprovalDelayState.waiting_for_delay, ~F.successful_payment)
+async def receive_channel_approval_delay(message: Message, owner: Owner, state: FSMContext) -> None:
+    data = await state.get_data()
+    channel_id = int(data["channel_id"])
+    try:
+        delay = parse_delay(message.text or "")
+        async with session_factory() as session:
+            channel = await owned_channel(session, owner.id, channel_id)
+            await set_channel_approval(
+                session,
+                owner_id=owner.id,
+                channel_id=channel_id,
+                auto_approve=channel.auto_approve,
+                approval_delay_seconds=delay,
+                revision=int(data["revision"]),
+            )
+            await session.commit()
+    except ApprovalConflict as exc:
+        await state.clear()
+        await owner_answer(
+            message,
+            html.escape(str(exc)),
+            reply_markup=_one_button("Открыть настройки", f"approval-channel:{channel_id}"),
+        )
+        return
+    except (LookupError, ValueError) as exc:
+        await owner_answer(
+            message,
+            html.escape(str(exc)),
+            reply_markup=_one_button("Отмена", f"approval-channel:{channel_id}"),
+        )
+        return
+    await state.clear()
+    await send_channel_approval_screen(message, owner, channel_id)
+
+
+@router.callback_query(F.data.startswith("channel-approval-rights:"))
+async def channel_approval_rights(callback: CallbackQuery, owner: Owner) -> None:
+    channel_id = int((callback.data or "").split(":")[1])
+    try:
+        async with session_factory() as session:
+            channel = await owned_channel(session, owner.id, channel_id)
+            bot = await session.get(ManagedBot, channel.bot_id)
+            assert bot is not None
+        token = TokenKeyring.parse(get_settings().token_encryption_keys).decrypt(bot.token_ciphertext)
+        async with Bot(token=token, session=AiohttpSession(timeout=5)) as client:
+            member = await client.get_chat_member(chat_id=channel.telegram_id, user_id=bot.telegram_id)
+        can_invite = str(member.status) == "creator" or (
+            str(member.status) == "administrator" and bool(getattr(member, "can_invite_users", False))
+        )
+        async with session_factory() as session:
+            channel = await owned_channel(session, owner.id, channel_id)
+            channel.can_invite_users = can_invite
+            await session.commit()
+    except (LookupError, TelegramAPIError, TokenDecryptionError):
+        await callback.answer("Не удалось проверить права. Повторите позже.", show_alert=True)
+        return
+    await callback.answer("Проверено")
+    await send_channel_approval_screen(_callback_message(callback), owner, channel_id)
 
 
 @router.callback_query(F.data.startswith("approval-delay:"))
-async def approval_delay(callback: CallbackQuery, owner: Owner) -> None:
-    message = _callback_message(callback)
-    bot = await _get_owned(owner, (callback.data or "").split(":")[1])
-    if bot is None:
-        await callback.answer("Нет доступа.", show_alert=True)
-        return
-    await send_delay_screen(message, bot, "approval")
-    await callback.answer()
-
-
 @router.callback_query(F.data.startswith("toggle-approval:"))
-async def toggle_approval(callback: CallbackQuery, owner: Owner) -> None:
-    message = _callback_message(callback)
+async def legacy_approval_screen(callback: CallbackQuery, owner: Owner) -> None:
     bot = await _get_owned(owner, (callback.data or "").split(":")[1])
     if bot is None:
         await callback.answer("Нет доступа.", show_alert=True)
         return
-    async with session_factory() as session:
-        enabled, changed = await toggle_auto_approve(session, bot)
-    text = (
-        f"Автопринятие включено. Накопленные заявки поставлены в очередь: {changed}."
-        if enabled
-        else f"Автопринятие отключено. {changed} отложенных заявок сохранено."
-    )
-    await callback.answer(text, show_alert=True)
-    await owner_answer(message, text, reply_markup=_one_button("📥 Открыть заявки", f"requests:{bot.id}"))
+    await send_requests_screen(_callback_message(callback), owner, bot)
+    await callback.answer("Выберите канал")
 
 
 LANGUAGE_NAMES = {

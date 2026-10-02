@@ -23,7 +23,8 @@ test("Business editor keeps ten files and rejects the eleventh", async ({ page }
     name: `photo-${index + 1}.png`, mimeType: "image/png", buffer: png,
   }));
   await page.getByLabel("Добавить файлы", { exact: true }).setInputFiles(files);
-  await expect(page.locator(".media-item")).toHaveCount(10);
+  // The ten uploads complete sequentially; allow the CI runner to finish the batch.
+  await expect(page.locator(".media-item")).toHaveCount(10, { timeout: 15_000 });
   await page.getByLabel("Добавить файлы", { exact: true }).setInputFiles({
     name: "extra.png", mimeType: "image/png", buffer: png,
   });
