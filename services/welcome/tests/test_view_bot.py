@@ -96,7 +96,29 @@ async def test_batch_limit_reports_skipped_links_and_preserves_valid_results(mon
 
 
 @pytest.mark.asyncio
-async def test_picture_input_opens_image_after_single_channel(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_single_analysis_returns_one_report_image(monkeypatch: pytest.MonkeyPatch) -> None:
+    from gramly_welcome import view_bot
+
+    image = AsyncMock()
+    send = AsyncMock()
+    monkeypatch.setattr(view_bot, "analytics_available", AsyncMock(return_value=True))
+    monkeypatch.setattr(view_bot, "_reserve_analysis", AsyncMock(return_value=True))
+    monkeypatch.setattr(view_bot, "_public_channel_data", AsyncMock(return_value=(
+        -10042, "channel1", "Канал", 1000, datetime(2026, 9, 28, tzinfo=UTC),
+    )))
+    monkeypatch.setattr(view_bot, "_collect_public_if_needed", AsyncMock())
+    monkeypatch.setattr(view_bot, "_send_report_image", image)
+    monkeypatch.setattr(view_bot, "_send", send)
+    assert await view_bot._analyze(42, 7, "https://t.me/channel1") == [-10042]
+    image.assert_awaited_once_with(42, 7, -10042)
+    send.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pending_action", ["network_picture", "collection_name", "cpm:-10042"])
+async def test_channel_link_starts_analysis_from_any_text_state(
+    monkeypatch: pytest.MonkeyPatch, pending_action: str,
+) -> None:
     from gramly_welcome import view_bot
 
     class Session:
@@ -107,19 +129,21 @@ async def test_picture_input_opens_image_after_single_channel(monkeypatch: pytes
             return None
 
         async def get(self, _model: object, _key: int) -> SimpleNamespace:
-            return SimpleNamespace(pending_action="network_picture")
+            return SimpleNamespace(pending_action=pending_action)
 
     analyze = AsyncMock(return_value=[-10042])
-    image = AsyncMock()
     clear = AsyncMock()
     promo = AsyncMock()
+    cpm = AsyncMock(return_value=False)
+    collection = AsyncMock(return_value=False)
     monkeypatch.setattr(view_bot, "session_factory", lambda: Session())
     monkeypatch.setattr(view_bot, "owner_from_telegram", AsyncMock(return_value=SimpleNamespace(id=7)))
     monkeypatch.setattr(view_bot, "_gate", AsyncMock(return_value=True))
     monkeypatch.setattr(view_bot, "_analyze", analyze)
-    monkeypatch.setattr(view_bot, "_send_report_image", image)
     monkeypatch.setattr(view_bot, "_clear_pending_action", clear)
     monkeypatch.setattr(view_bot, "_send_hello_promo", promo)
+    monkeypatch.setattr(view_bot, "_handle_cpm_text", cpm)
+    monkeypatch.setattr(view_bot, "_handle_collection_text", collection)
     await view_bot.process_view_update({"message": {
         "from": {"id": 42, "is_bot": False, "first_name": "Test"},
         "chat": {"id": 42},
@@ -127,8 +151,9 @@ async def test_picture_input_opens_image_after_single_channel(monkeypatch: pytes
     }})
     clear.assert_awaited_once_with(7)
     analyze.assert_awaited_once_with(42, 7, "https://t.me/channel1")
-    image.assert_awaited_once_with(42, 7, -10042)
     promo.assert_awaited_once_with(42)
+    cpm.assert_not_awaited()
+    collection.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -152,6 +177,7 @@ async def test_hello_promo_follows_only_successful_user_analysis(monkeypatch: py
     monkeypatch.setattr(view_bot, "_gate", AsyncMock(return_value=True))
     monkeypatch.setattr(view_bot, "_analyze", analyze)
     monkeypatch.setattr(view_bot, "_send_hello_promo", promo)
+    monkeypatch.setattr(view_bot, "_clear_pending_action", AsyncMock())
     monkeypatch.setattr(view_bot, "_handle_collection_text", AsyncMock(return_value=False))
     monkeypatch.setattr(view_bot, "_handle_cpm_text", AsyncMock(return_value=False))
     for text in ("https://t.me/channel1 https://t.me/channel2", "bad link", "https://t.me/channel1"):
@@ -258,15 +284,14 @@ async def test_network_summary_is_one_message_followed_by_one_image(monkeypatch:
     monkeypatch.setattr(view_bot, "_send", send)
     monkeypatch.setattr(view_bot, "_send_network_photo", photo)
     await view_bot._send_batch_summary(42, 7, [-1001, -1002, -1003, -1001], failures=["bad"], overflow=1)
-    assert send.await_count == 1
+    assert send.await_count == 0
     assert photo.await_count == 1
-    text = send.call_args.args[1]
-    assert "Просмотры сетки" in text
-    assert "200</b> · 1/2 каналов" in text
-    assert "Найдено при сборе" not in text
-    assert "Не удалось проверить 1" in text
-    assert "Не вошли в расчёт: ID -1003" in text
-    assert "Ещё 1 ссылка вне лимита" in text
+    assert photo.await_args is not None
+    assert photo.await_args.args[4] == "summary"
+    note = photo.await_args.kwargs["note"]
+    assert "Не удалось проверить 1" in note
+    assert "Не вошли в расчёт: 1" in note
+    assert "Ещё 1 ссылка вне лимита" in note
 
 
 @pytest.mark.asyncio
@@ -343,7 +368,7 @@ def test_report_actions_have_premium_icons_and_navigation() -> None:
     keyboard = _styled_markup(_report_keyboard(-10077, public_username="public_channel"))
     buttons = [button for row in keyboard.inline_keyboard for button in row]
     assert {button.callback_data for button in buttons} >= {
-        "view:refresh:-10077", "view:image:-10077", "view:top:-10077",
+        "view:refresh:-10077", "view:top:-10077",
         "view:export:-10077", "view:menu",
     }
     assert all(button.icon_custom_emoji_id for button in buttons)
@@ -359,7 +384,7 @@ def test_view_uses_distinct_icons_for_actions_and_navigation() -> None:
     menu_buttons = [button for row in menu.inline_keyboard for button in row]
     assert all(button.icon_custom_emoji_id for button in menu_buttons)
     assert menu_buttons[0].icon_custom_emoji_id == VIEW_EMOJI["analytics"][0]
-    assert menu_buttons[1].icon_custom_emoji_id == VIEW_EMOJI["picture"][0]
+    assert menu_buttons[1].icon_custom_emoji_id == VIEW_EMOJI["favorite"][0]
     assert menu_buttons[0].icon_custom_emoji_id != DEFAULT_PREMIUM_EMOJI["analytics"]
 
     navigation = _styled_markup(InlineKeyboardMarkup(inline_keyboard=[[
