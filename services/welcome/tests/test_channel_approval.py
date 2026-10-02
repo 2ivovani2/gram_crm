@@ -4,6 +4,7 @@ import os
 import uuid
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -16,18 +17,22 @@ from gramly_welcome.channel_approval import (
     approval_settings,
     set_channel_approval,
 )
+from gramly_welcome.config import Settings
+from gramly_welcome.crypto import TokenKeyring
 from gramly_welcome.join_activation import grant_activation, load_activation_context
 from gramly_welcome.models import (
     Channel,
     Contact,
     DeliveryJob,
     FeatureFlag,
+    InboxEvent,
     JoinRequest,
     JoinRequestActivation,
     ManagedBot,
     Owner,
 )
 from gramly_welcome.processor import process_event
+from gramly_welcome.rate_limit import TelegramRateLimiter
 from gramly_welcome.workers import delivery
 
 
@@ -109,7 +114,7 @@ async def test_independent_channels_backlog_snapshot_permission_and_worker(
             for i, c in enumerate(channels):
                 await process_event(
                     session,
-                    SimpleNamespace(
+                    InboxEvent(
                         bot_id=bot.id,
                         update_id=40000 + unique + i,
                         payload={
@@ -234,9 +239,9 @@ async def test_independent_channels_backlog_snapshot_permission_and_worker(
             await delivery._process_join_request(
                 request_ids[1],
                 "test-worker",
-                SimpleNamespace(),
-                SimpleNamespace(acquire=AsyncMock(return_value=True)),
-                SimpleNamespace(),
+                Settings(),
+                cast(TelegramRateLimiter, SimpleNamespace(acquire=AsyncMock(return_value=True))),
+                cast(TokenKeyring, SimpleNamespace()),
             )
             approve.assert_not_awaited()
             await session.refresh(requests[1])

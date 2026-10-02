@@ -263,6 +263,7 @@ async def test_private_image_request_reports_failure_unless_part_of_a_batch(
     assert not await view_bot._analyze_private(42, 7, -10099, send_card=False, send_errors=send_errors)
     if send_errors:
         send.assert_awaited_once()
+        assert send.await_args is not None
         assert ("ссылка-приглашение" if available else "временно приостановлен") in send.await_args.args[1]
     else:
         send.assert_not_awaited()
