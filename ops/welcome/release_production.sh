@@ -72,8 +72,20 @@ kubectl apply -f "${infra_dir}/apps/observability/gramly-welcome-alerts.yaml"
 
 kubectl -n gramly-welcome rollout status deployment/gramly-welcome-api --timeout=30m
 kubectl -n gramly-welcome rollout status deployment/gramly-welcome-worker-view --timeout=30m
-kubectl -n gramly-welcome exec deployment/gramly-welcome-api -- welcome-reconcile-interface-webhook
-kubectl -n gramly-welcome exec deployment/gramly-welcome-api -- welcome-reconcile-client-webhooks
+# Keep maintenance processes outside the API pod's memory budget.
+webhook_job="gramly-welcome-webhooks-$(date -u +%Y%m%d%H%M%S)"
+kubectl -n gramly-welcome create job "${webhook_job}" \
+  --from=cronjob/gramly-welcome-maintenance --dry-run=client -o json | \
+  python -c 'import json, os, sys
+job = json.load(sys.stdin)
+job["spec"].update(backoffLimit=0, activeDeadlineSeconds=900, ttlSecondsAfterFinished=3600)
+container = job["spec"]["template"]["spec"]["containers"][0]
+container["image"] = os.environ["WELCOME_IMAGE"]
+container["command"] = ["/bin/sh", "-ec", "welcome-reconcile-interface-webhook; welcome-reconcile-client-webhooks"]
+container["resources"] = {"requests": {"cpu": "100m", "memory": "128Mi"}, "limits": {"cpu": "1", "memory": "512Mi"}}
+json.dump(job, sys.stdout)' | kubectl apply -f -
+kubectl -n gramly-welcome wait "job/${webhook_job}" --for=condition=Complete --timeout=15m
+kubectl -n gramly-welcome logs "job/${webhook_job}" --tail=1
 "${repo_root}/ops/welcome/production_smoke.sh"
 
 echo "GramlyHello production release completed with immutable images."
