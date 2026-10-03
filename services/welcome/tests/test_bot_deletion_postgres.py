@@ -42,12 +42,30 @@ async def test_delete_is_durable_bounded_and_cleans_media_after_db(
     async with engine.begin() as connection:
         definition = await connection.scalar(text(
             "SELECT pg_get_functiondef('gramly_sync_delivery_job()'::regprocedure)"))
-        assert "source_kind=TG_TABLE_NAME::text AND source_id=OLD.id" in str(definition)
+        predicate = 'source_kind=TG_TABLE_NAME::text COLLATE "default" AND source_id=OLD.id'
+        assert predicate in str(definition)
         await connection.execute(text("SET LOCAL enable_seqscan = off"))
-        plan = (await connection.execute(text(
-            "EXPLAIN UPDATE delivery_job SET status='cancelled' "
-            "WHERE source_kind='delivery_operation'::text AND source_id=1"))).scalars().all()
-        assert any("uq_delivery_job_source" in line for line in plan)
+        # NAME retains C collation inside a trigger; a literal-text EXPLAIN
+        # misses this regression. Explain the installed predicate in TG context.
+        await connection.execute(text("CREATE TEMP TABLE gramly_cleanup_probe(id bigint) ON COMMIT DROP"))
+        await connection.execute(text("CREATE TEMP TABLE gramly_cleanup_plans(line text) ON COMMIT DROP"))
+        await connection.execute(text(f'''CREATE OR REPLACE FUNCTION pg_temp.gramly_cleanup_plan()
+            RETURNS trigger LANGUAGE plpgsql AS $probe$
+            DECLARE plan_line text;
+            BEGIN
+              FOR plan_line IN EXPLAIN UPDATE delivery_job SET status='cancelled'
+                WHERE {predicate} LOOP
+                INSERT INTO gramly_cleanup_plans VALUES (plan_line);
+              END LOOP;
+              RETURN OLD;
+            END $probe$'''))
+        await connection.execute(text('''CREATE TRIGGER probe AFTER DELETE ON gramly_cleanup_probe
+            FOR EACH ROW EXECUTE FUNCTION pg_temp.gramly_cleanup_plan()'''))
+        await connection.execute(text("INSERT INTO gramly_cleanup_probe VALUES (1)"))
+        await connection.execute(text("DELETE FROM gramly_cleanup_probe"))
+        plan = (await connection.execute(text("SELECT line FROM gramly_cleanup_plans"))).scalars().all()
+        assert any("uq_delivery_job_source" in line for line in plan), plan
+        assert not any("Seq Scan" in line for line in plan), plan
     monkeypatch.setattr(bot_deletion, "independent_session", sessions)
     monkeypatch.setattr(bot_deletion, "bot_media_keys", AsyncMock(return_value=["bots/test/photo"]))
     external = AsyncMock()
