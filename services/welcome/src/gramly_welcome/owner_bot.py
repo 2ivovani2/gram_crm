@@ -114,7 +114,6 @@ from .models import (
 )
 from .owner_repository import (
     bot_channels,
-    bot_media_keys,
     bot_statistics,
     create_managed_bot,
     delete_bot,
@@ -3235,25 +3234,16 @@ async def delete_confirm(callback: CallbackQuery, owner: Owner, state: FSMContex
     if bot is None:
         await callback.answer("Нет доступа.", show_alert=True)
         return
-    settings = get_settings()
-    try:
-        await remove_customer_webhook(bot, settings)
-    except Exception:
-        logger.exception("Could not remove customer webhook bot_id=%s", bot.id)
-        await callback.answer(
-            "Telegram не подтвердил отключение. Повторите позже — данные сохранены.",
-            show_alert=True,
-        )
-        return
+    from .bot_deletion import request_bot_deletion
+
     async with session_factory() as session:
-        keys = await bot_media_keys(session, bot.id)
-    await ObjectStorage(settings).delete_many(keys)
-    async with session_factory() as session:
-        await delete_bot(session, bot.id)
+        await request_bot_deletion(session, bot.id, owner.id)
+        await session.commit()
     await state.clear()
     await owner_answer(
         message,
-        "✅ Бот удалён из Gramly Welcome. Сам Telegram-бот и права каналов не изменены.",
+        "Удаление выполняется. Можно продолжать работу с другими ботами.\n"
+        "Сообщим, когда настройки и статистика будут удалены.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[_home_row()]),
     )
     await callback.answer()

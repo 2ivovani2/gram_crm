@@ -64,6 +64,8 @@ async def transfer_bot(
     )
     if bot is None:
         raise BotTransferError("Bot not found")
+    if bot.deletion_requested_at is not None:
+        raise BotTransferError("Bot deletion is in progress")
     if bot.owner_id == target_owner_id:
         raise BotTransferError("Bot already belongs to this owner")
 

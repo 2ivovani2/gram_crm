@@ -52,8 +52,8 @@ spec:
     storageClass: vultr-block-storage-retain
     size: 10Gi
   resources:
-    requests: {cpu: 150m, memory: 256Mi}
-    limits: {cpu: "1", memory: 1Gi}
+    requests: {cpu: 500m, memory: 256Mi}
+    limits: {cpu: "2", memory: 1Gi}
   affinity:
     enablePodAntiAffinity: true
     topologyKey: kubernetes.io/hostname

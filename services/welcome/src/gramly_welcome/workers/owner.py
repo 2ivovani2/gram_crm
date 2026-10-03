@@ -8,14 +8,15 @@ import os
 import signal
 import socket
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 
 from prometheus_client import start_http_server
-from sqlalchemy import BigInteger, and_, cast, exists, func, or_, select, update
+from sqlalchemy import BigInteger, and_, cast, exists, func, or_, select, text, update
 from sqlalchemy.orm import aliased
 
 from ..config import get_settings
 from ..db import independent_session
-from ..metrics import OLDEST_PENDING_AGE, OWNER_ACTIONS, OWNER_HEARTBEAT, QUEUE_DEPTH
+from ..metrics import OLDEST_PENDING_AGE, OWNER_ACTION_DURATION, OWNER_ACTIONS, OWNER_HEARTBEAT, QUEUE_DEPTH
 from ..models import InboxEvent, InboxSource, OwnerReply
 from ..owner_actions import run_owner_action
 from ..owner_bot import interface_bot
@@ -28,7 +29,8 @@ logger = logging.getLogger(__name__)
 
 async def refresh_metrics() -> None:
     now = datetime.now(UTC)
-    async with independent_session() as session:
+    async with independent_session() as session, session.begin():
+        await session.execute(text("SET LOCAL statement_timeout = '2s'"))
         for name, model, date, conditions in (
             (
                 "owner",
@@ -42,7 +44,7 @@ async def refresh_metrics() -> None:
             rows = (
                 await session.execute(
                     select(model.status, func.count(), func.min(date))
-                    .where(*conditions)
+                    .where(*conditions, model.status.in_(["pending", "retry", "processing", "sending"]))
                     .group_by(model.status)
                 )
             ).all()
@@ -144,6 +146,7 @@ async def renew_lease(event_id: int, worker_id: str) -> None:
 
 
 async def process(event: InboxEvent, worker_id: str) -> None:
+    started = monotonic()
     renewal = asyncio.create_task(renew_lease(event.id, worker_id))
     action = asyncio.create_task(run_owner_action(event.payload))
     try:
@@ -167,6 +170,7 @@ async def process(event: InboxEvent, worker_id: str) -> None:
             )
         OWNER_ACTIONS.labels("retry").inc()
     finally:
+        OWNER_ACTION_DURATION.observe(monotonic() - started)
         action.cancel()
         renewal.cancel()
         await asyncio.gather(action, renewal, return_exceptions=True)
@@ -193,7 +197,8 @@ async def serve() -> None:
     async def metrics_loop() -> None:
         while not stopping.is_set():
             try:
-                await refresh_metrics()
+                async with asyncio.timeout(2.5):
+                    await refresh_metrics()
             except Exception as exc:
                 logger.warning("Owner queue metrics unavailable class=%s", type(exc).__name__)
             try:

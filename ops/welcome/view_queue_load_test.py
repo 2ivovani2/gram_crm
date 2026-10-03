@@ -61,6 +61,9 @@ async def run() -> None:
         finally:
             active_actors.remove(event.actor_id)
 
+    async def capacity() -> bool:
+        return True  # Slot benchmark; admission/failure recovery is covered separately.
+
     async def hello() -> None:
         while True:
             async with sessions() as session:
@@ -95,6 +98,7 @@ async def run() -> None:
                                        lease_expires_at=now - timedelta(seconds=1) if i == 8 else None))
             session.add_all([InboxEvent(source_key="bot:test", bot_id=bot.id, update_id=i,
                                        payload={"poll": {}}, available_at=now) for i in range(1000)])
+        view.view_capacity_available = capacity
         view.session_factory = sessions  # type: ignore[assignment]
         events.session_factory = sessions  # type: ignore[assignment]
         leased.session_factory = sessions  # type: ignore[assignment]

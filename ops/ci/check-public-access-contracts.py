@@ -139,3 +139,7 @@ for overlay in ("overlays/staging", "overlays/staging/welcome-migrations"):
             has_forgejo_secret = "gramly-forgejo-registry" in pull_secrets(resource)
             assert has_forgejo_secret == (name in staging_registry_consumers), name
 print("Public SSO, Telegram ingress and production pull-secret contracts passed.")
+
+# Rules without the Helm release selector silently disappear from Prometheus.
+welcome_rules = documents("apps/observability/gramly-welcome-alerts.yaml")[0]
+assert welcome_rules["metadata"]["labels"].get("release") == "kube-prometheus-stack"

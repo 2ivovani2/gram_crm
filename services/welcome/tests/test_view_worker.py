@@ -5,6 +5,7 @@ from collections.abc import Awaitable
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import cast
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -86,6 +87,7 @@ async def test_view_metrics_separate_pending_work_from_collection_failures(
 
 @pytest.mark.asyncio
 async def test_view_refills_slots_while_slow_analysis_is_running(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(view, "view_capacity_available", AsyncMock(return_value=True))
     slow = asyncio.Event()
     fifth = asyncio.Event()
     stopping = asyncio.Event()

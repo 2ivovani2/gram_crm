@@ -4,12 +4,38 @@ metadata:
   name: gramly-welcome
   namespace: observability
   labels:
+    release: kube-prometheus-stack
     app.kubernetes.io/name: gramly-welcome-alerts
     app.kubernetes.io/part-of: gramly-platform
 spec:
   groups:
     - name: gramly.welcome.slo
       rules:
+        - alert: GramlyWelcomeOwnerQueueDelayed
+          expr: max(welcome_oldest_pending_age_seconds{namespace="gramly-welcome",queue=~"owner|owner_reply"}) > 5
+          for: 1m
+          labels: {severity: critical}
+          annotations: {summary: "Gramly Hello owner responses are delayed"}
+        - alert: GramlyWelcomeOwnerResponseSLO
+          expr: histogram_quantile(0.95, sum by(le)(rate(welcome_owner_response_latency_seconds_bucket{namespace="gramly-welcome"}[5m]))) > 5
+          for: 5m
+          labels: {severity: critical}
+          annotations: {summary: "Hello webhook-to-reply p95 exceeds five seconds"}
+        - alert: GramlyWelcomeOwnerActionTimeouts
+          expr: sum(increase(welcome_owner_actions_total{namespace="gramly-welcome",result="retry"}[5m])) > 3
+          for: 1m
+          labels: {severity: critical}
+          annotations: {summary: "Gramly Hello owner actions repeatedly fail"}
+        - alert: GramlyWelcomeQueueMetricsStale
+          expr: time() - max by(kind)(welcome_queue_metrics_updated_seconds{namespace="gramly-welcome"}) > 600
+          for: 1m
+          labels: {severity: warning}
+          annotations: {summary: "Hello queue diagnostics are stale"}
+        - alert: GramlyViewYieldingToHello
+          expr: max(welcome_view_hello_paused{namespace="gramly-welcome"}) > 0
+          for: 10m
+          labels: {severity: warning}
+          annotations: {summary: "View collection is waiting for Hello capacity"}
         - alert: GramlyWelcomeOwnerWorkersStalled
           expr: time() - min(welcome_owner_loop_heartbeat_seconds > 0) > 150
           for: 1m
@@ -91,7 +117,7 @@ spec:
             summary: "Welcome delivery p95 is over 15 seconds late"
             description: "Delivery capacity is below incoming traffic or a Telegram dependency is slow. Inspect delivery_operation queue age and KEDA replicas."
         - alert: GramlyWelcomeDeliveryBacklogAtCapacity
-          expr: max(welcome_queue_depth{namespace="gramly-welcome",queue="delivery_operation",status="actionable"}) > 100
+          expr: max(welcome_queue_depth{namespace="gramly-welcome",queue=~"delivery_operation|content_operations",status="actionable"}) > 100
           for: 5m
           labels: {severity: critical}
           annotations:
