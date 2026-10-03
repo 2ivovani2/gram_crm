@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from gramly_welcome import bot_deletion, owner_bot
@@ -39,6 +39,15 @@ async def test_delete_is_durable_bounded_and_cleans_media_after_db(
     assert DATABASE_URL
     engine = create_async_engine(DATABASE_URL)
     sessions = async_sessionmaker(engine, class_=ApplicationSession, expire_on_commit=False)
+    async with engine.begin() as connection:
+        definition = await connection.scalar(text(
+            "SELECT pg_get_functiondef('gramly_sync_delivery_job()'::regprocedure)"))
+        assert "source_kind=TG_TABLE_NAME::text AND source_id=OLD.id" in str(definition)
+        await connection.execute(text("SET LOCAL enable_seqscan = off"))
+        plan = (await connection.execute(text(
+            "EXPLAIN UPDATE delivery_job SET status='cancelled' "
+            "WHERE source_kind='delivery_operation'::text AND source_id=1"))).scalars().all()
+        assert any("uq_delivery_job_source" in line for line in plan)
     monkeypatch.setattr(bot_deletion, "independent_session", sessions)
     monkeypatch.setattr(bot_deletion, "bot_media_keys", AsyncMock(return_value=["bots/test/photo"]))
     external = AsyncMock()
@@ -135,11 +144,15 @@ async def test_delete_is_durable_bounded_and_cleans_media_after_db(
                 status="processing", lease_owner="dead-worker", lease_expires_at=now - timedelta(seconds=1),
             ))
         contact_counts = []
+        shadow_cancelled = False
         for _ in range(50):
             assert await bot_deletion.process_deletion()
             async with sessions() as session, session.begin():
                 current_job = await session.get(BotDeletionJob, job_id)
                 assert current_job
+                shadow_cancelled |= bool(await session.scalar(select(DeliveryJob.id).where(
+                    DeliveryJob.bot_id == bot_id, DeliveryJob.source_kind == "delivery_operation",
+                    DeliveryJob.status == "cancelled").limit(1)))
                 assert current_job.status != "failed", current_job.error
                 if current_job.error:
                     assert current_job.stage == "media" and current_job.status == "retry"
@@ -151,6 +164,7 @@ async def test_delete_is_durable_bounded_and_cleans_media_after_db(
         else:
             raise AssertionError("Cleanup did not complete")
         assert all(a - b <= bot_deletion.BATCH_SIZE for a, b in zip(contact_counts, contact_counts[1:], strict=False))
+        assert shadow_cancelled
         assert removed_media == ["bots/test/photo"]
         assert media_attempts == 2
         external.assert_awaited_once()
