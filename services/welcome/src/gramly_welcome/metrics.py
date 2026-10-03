@@ -30,6 +30,10 @@ DELIVERY_SCHEDULE_LAG = Histogram(
     "Delay between the planned and successful Telegram send of a delivery operation",
     buckets=(0.5, 1, 2, 5, 10, 15, 30, 60, 120, 240, 300, 600),
 )
+URGENT_SCHEDULE_LAG = Histogram(
+    "welcome_urgent_schedule_lag_seconds", "Schedule lag for greetings with a temporary Telegram deadline",
+    buckets=(0.5, 1, 2, 5, 10, 15, 30, 60, 120, 240, 300),
+)
 DELIVERY_FAILURE_REASONS = Counter(
     "welcome_delivery_failure_reasons_total", "Bounded delivery failure reasons", ("reason", "scope")
 )

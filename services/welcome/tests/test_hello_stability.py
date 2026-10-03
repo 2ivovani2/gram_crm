@@ -8,6 +8,7 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
+from prometheus_client import Gauge
 from sqlalchemy.dialects import postgresql
 
 from gramly_welcome import hello_capacity, queue_metrics
@@ -52,6 +53,26 @@ async def test_failed_sample_does_not_replace_last_good_value(monkeypatch: pytes
         await queue_metrics.sample_active()
     assert QUEUE_DEPTH.labels("content_operations", "actionable")._value.get() == 37
     assert QUEUE_METRICS_UPDATED.labels("active")._value.get() == 123
+
+
+@pytest.mark.asyncio
+async def test_cold_failed_diagnostics_expose_staleness(monkeypatch: pytest.MonkeyPatch) -> None:
+    updated = Gauge("test_updated", "Test", ("kind",), registry=None)
+    stopping = asyncio.Event()
+    redis = SimpleNamespace(aclose=AsyncMock())
+
+    async def fail_terminal(*_: Any) -> None:
+        stopping.set()
+        raise TimeoutError()
+
+    monkeypatch.setattr(queue_metrics, "QUEUE_METRICS_UPDATED", updated)
+    monkeypatch.setattr(queue_metrics, "diagnostic_redis", lambda: redis)
+    monkeypatch.setattr(queue_metrics, "sample_active", AsyncMock(side_effect=TimeoutError()))
+    monkeypatch.setattr(queue_metrics, "sample_terminal", fail_terminal)
+    await queue_metrics.metrics_loop(stopping)
+    assert updated.labels("active")._value.get() == 0
+    assert updated.labels("terminal")._value.get() == 0
+    redis.aclose.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -119,6 +140,9 @@ def test_every_cleanup_batch_is_bounded_and_operations_delete_leaves_first() -> 
         sql = str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))  # type: ignore[no-untyped-call]
         assert f"LIMIT {BATCH_SIZE}" in sql
         assert "RETURNING" in sql
-    sql = str(statements[0][1].compile(dialect=postgresql.dialect()))  # type: ignore[no-untyped-call]
+    operation = dict(statements)["operations"]
+    sql = str(operation.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))  # type: ignore[no-untyped-call]
     assert "NOT (EXISTS" in sql
     assert "depends_on_operation_id" in sql
+    assert "AS MATERIALIZED" in sql and "LIMIT 50" in sql
+    assert "JOIN cleanup_flows" in sql

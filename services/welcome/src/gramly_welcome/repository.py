@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import Select, and_, func, or_, select, update
+from sqlalchemy import Select, and_, func, or_, select, true, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -600,14 +600,15 @@ async def finish_join_request_terminal(
     return bool(cast(CursorResult[tuple[int]], result).rowcount)
 
 
-async def queue_snapshot(session: AsyncSession) -> dict[str, tuple[int, int, float]]:
+async def queue_snapshot(session: AsyncSession, *, include_owner: bool = True) -> dict[str, tuple[int, int, float]]:
     now = datetime.now(UTC)
     pending_count, pending_oldest = (
         await session.execute(
             select(
                 func.coalesce(func.sum(InboxSource.pending_count), 0),
                 func.min(InboxSource.next_available_at),
-            ).where(InboxSource.source_key != "view", InboxSource.pending_count > 0)
+            ).where(InboxSource.source_key != "view", InboxSource.pending_count > 0,
+                    true() if include_owner else InboxSource.bot_id.is_not(None))
         )
     ).one()
     processing_count, processing_oldest = (
@@ -615,6 +616,7 @@ async def queue_snapshot(session: AsyncSession) -> dict[str, tuple[int, int, flo
             select(func.count(InboxEvent.id), func.min(InboxEvent.available_at)).where(
                 InboxEvent.source_key != "view",
                 InboxEvent.status == QueueStatus.PROCESSING.value,
+                true() if include_owner else InboxEvent.bot_id.is_not(None),
             )
         )
     ).one()

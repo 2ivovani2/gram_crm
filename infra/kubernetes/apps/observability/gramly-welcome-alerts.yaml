@@ -21,6 +21,11 @@ spec:
           for: 5m
           labels: {severity: critical}
           annotations: {summary: "Hello webhook-to-reply p95 exceeds five seconds"}
+        - alert: GramlyWelcomeUrgentResponseSLO
+          expr: histogram_quantile(0.99, sum by(le)(rate(welcome_urgent_schedule_lag_seconds_bucket{namespace="gramly-welcome"}[5m]))) > 15
+          for: 5m
+          labels: {severity: critical}
+          annotations: {summary: "Hello urgent greeting p99 exceeds fifteen seconds"}
         - alert: GramlyWelcomeOwnerActionTimeouts
           expr: sum(increase(welcome_owner_actions_total{namespace="gramly-welcome",result="retry"}[5m])) > 3
           for: 1m

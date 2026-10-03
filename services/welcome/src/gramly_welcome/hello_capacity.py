@@ -40,8 +40,10 @@ async def hello_is_delayed() -> bool:
     now = datetime.now(UTC)
     async with asyncio.timeout(2.5), independent_session() as session, session.begin():
         await session.execute(text("SET LOCAL statement_timeout = '2s'"))
+        # Interface source hints are not refreshed by ordered owner claims.
+        # Measure actual owner events separately; stale hints must not pause View.
         oldest = await session.scalar(select(func.min(InboxSource.next_available_at)).where(
-            InboxSource.source_key != "view", InboxSource.pending_count > 0,
+            InboxSource.source_key.not_in(("view", "interface")), InboxSource.pending_count > 0,
             InboxSource.next_available_at <= now,
         ))
         owner = await session.scalar(select(func.min(InboxEvent.received_at)).where(
