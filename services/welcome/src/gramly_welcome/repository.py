@@ -622,14 +622,7 @@ async def queue_snapshot(session: AsyncSession) -> dict[str, tuple[int, int, flo
         (value for value in (pending_oldest, processing_oldest) if value is not None),
         default=None,
     )
-    event_dead = int(
-        await session.scalar(
-            select(func.count(InboxEvent.id)).where(
-                InboxEvent.source_key != "view", InboxEvent.status == QueueStatus.DEAD.value
-            )
-        )
-        or 0
-    )
+    event_dead = 0  # Terminal history is sampled separately, never on the ingestion path.
     event_age = max(0.0, (now - event_oldest).total_seconds()) if event_oldest is not None else 0.0
     result: dict[str, tuple[int, int, float]] = {
         "events": (int(pending_count) + int(processing_count), event_dead, event_age)
@@ -645,7 +638,7 @@ async def queue_snapshot(session: AsyncSession) -> dict[str, tuple[int, int, flo
             func.count(JoinRequestActivation.id), func.min(JoinRequestActivation.due_at)
         ).where(JoinRequestActivation.status.in_(("pending", "processing"))),
         "content_operations": select(
-            func.count(DeliveryOperation.id), func.min(DeliveryOperation.due_at)
+            func.count(), func.min(DeliveryOperation.due_at)
         ).where(DeliveryOperation.status.in_(("scheduled", "retry", "processing"))),
         "rotation": select(
             func.count(RotationRecommendation.id), func.min(RotationRecommendation.due_at)
@@ -657,42 +650,6 @@ async def queue_snapshot(session: AsyncSession) -> dict[str, tuple[int, int, flo
     for queue, query in queries.items():
         count, oldest = (await session.execute(query)).one()
         age = max(0.0, (now - oldest).total_seconds()) if oldest is not None else 0.0
-        dead = (
-            int(
-                await session.scalar(
-                    select(func.count(DeliveryOperation.id)).where(DeliveryOperation.status == "failed")
-                )
-                or 0
-            )
-            if queue == "content_operations"
-            else 0
-        )
-        if queue == "rotation":
-            dead = int(
-                await session.scalar(
-                    select(func.count(RotationRecommendation.id)).where(
-                        RotationRecommendation.status == "failed"
-                    )
-                )
-                or 0
-            )
-        if queue == "owner_notifications":
-            dead = int(
-                await session.scalar(
-                    select(func.count(OwnerNotification.id)).where(
-                        OwnerNotification.status == "failed"
-                    )
-                )
-                or 0
-            )
-        if queue == "join_activations":
-            dead = int(
-                await session.scalar(
-                    select(func.count(JoinRequestActivation.id)).where(
-                        JoinRequestActivation.status == "failed"
-                    )
-                )
-                or 0
-            )
+        dead = 0
         result[queue] = (int(count), dead, age)
     return result

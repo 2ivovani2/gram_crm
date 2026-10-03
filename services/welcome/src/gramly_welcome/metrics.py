@@ -127,3 +127,16 @@ BROADCAST_RECIPIENTS = Counter(
     "Broadcast recipient terminal outcomes",
     ("result",),
 )
+
+QUEUE_METRICS_UPDATED = Gauge(
+    "welcome_queue_metrics_updated_seconds", "Last successful queue sample", ("kind",)
+)
+VIEW_HELLO_PAUSED = Gauge("welcome_view_hello_paused", "View yields capacity to Hello")
+OWNER_ACTION_DURATION = Histogram(
+    "welcome_owner_action_duration_seconds", "Owner action execution including DB waits",
+    buckets=(0.1, 0.5, 1, 2, 5, 10, 15, 30, 60, 120),
+)
+OWNER_RESPONSE_LATENCY = Histogram(
+    "welcome_owner_response_latency_seconds", "Committed owner response delivery latency",
+    buckets=(0.1, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300),
+)

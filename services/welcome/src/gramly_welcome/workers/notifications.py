@@ -11,6 +11,7 @@ from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.types import InlineKeyboardMarkup, MessageEntity
 from prometheus_client import start_http_server
 
+from ..bot_deletion import process_deletion
 from ..bot_ui import inline_button, load_bot_ui_theme, plain_markup
 from ..config import get_settings
 from ..db import session_factory
@@ -126,6 +127,12 @@ async def worker_loop() -> None:
         while not stopping.is_set():
             if await process_one():
                 continue
+            try:
+                if await process_deletion():
+                    await asyncio.sleep(0.25)
+                    continue
+            except Exception as exc:
+                logger.warning("Bot deletion deferred class=%s", type(exc).__name__)
             try:
                 await asyncio.wait_for(stopping.wait(), timeout=1)
             except TimeoutError:

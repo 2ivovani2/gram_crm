@@ -72,6 +72,25 @@ class OwnerReply(Base):
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class BotDeletionJob(Base):
+    __tablename__ = "bot_deletion_job"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    # No bot FK: the durable completion/media cleanup survives deleting the bot.
+    bot_id: Mapped[int] = mapped_column(BigInteger, unique=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("owner.id", ondelete="CASCADE"), index=True)
+    username: Mapped[str] = mapped_column(String(64), default="")
+    media_keys: Mapped[list[str]] = mapped_column(JSONB, default=list)
+    stage: Mapped[str] = mapped_column(String(32), default="webhook")
+    status: Mapped[str] = mapped_column(String(16), default="pending", index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    available_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    lease_owner: Mapped[str | None] = mapped_column(String(64))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    error: Mapped[str] = mapped_column(String(64), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
 class Owner(Base):
     __tablename__ = "owner"
     __table_args__ = (UniqueConstraint("telegram_id", name="owner_telegram_id_key"),)
@@ -504,7 +523,7 @@ class OwnerNotification(Base):
     __table_args__ = (
         UniqueConstraint("owner_id", "dedupe_key", name="uq_owner_notification_dedupe"),
         CheckConstraint(
-            "kind IN ('onboarding','announcement','subscription_change','delivery_incident','bot_transfer')",
+            "kind IN ('onboarding','announcement','subscription_change','delivery_incident','bot_transfer','bot_deletion')",
             name="ck_owner_notification_kind",
         ),
         CheckConstraint(
@@ -1216,6 +1235,7 @@ class ManagedBot(Base):
         UniqueConstraint("telegram_id", name="managed_bot_telegram_id_key"),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    deletion_requested_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     delivery_issues: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
     owner_id: Mapped[int] = mapped_column(ForeignKey("owner.id", ondelete="CASCADE"), index=True)
     public_id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), index=True)
@@ -1657,10 +1677,10 @@ class GreetingDelivery(Base):
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     bot_id: Mapped[int] = mapped_column(ForeignKey("managed_bot.id", ondelete="CASCADE"), index=True)
-    channel_id: Mapped[int] = mapped_column(ForeignKey("channel.id", ondelete="CASCADE"))
-    contact_id: Mapped[int] = mapped_column(ForeignKey("contact.id", ondelete="CASCADE"))
+    channel_id: Mapped[int] = mapped_column(ForeignKey("channel.id", ondelete="CASCADE"), index=True)
+    contact_id: Mapped[int] = mapped_column(ForeignKey("contact.id", ondelete="CASCADE"), index=True)
     version_id: Mapped[int | None] = mapped_column(
-        ForeignKey("welcome_message_version.id", ondelete="SET NULL")
+        ForeignKey("welcome_message_version.id", ondelete="SET NULL"), index=True
     )
     event_key: Mapped[str] = mapped_column(String(128))
     status: Mapped[str] = mapped_column(String(16), default="scheduled", index=True)
@@ -1688,8 +1708,8 @@ class JoinRequest(Base):
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     bot_id: Mapped[int] = mapped_column(ForeignKey("managed_bot.id", ondelete="CASCADE"), index=True)
-    channel_id: Mapped[int] = mapped_column(ForeignKey("channel.id", ondelete="CASCADE"))
-    contact_id: Mapped[int] = mapped_column(ForeignKey("contact.id", ondelete="CASCADE"))
+    channel_id: Mapped[int] = mapped_column(ForeignKey("channel.id", ondelete="CASCADE"), index=True)
+    contact_id: Mapped[int] = mapped_column(ForeignKey("contact.id", ondelete="CASCADE"), index=True)
     telegram_update_id: Mapped[int] = mapped_column(BigInteger)
     user_chat_id: Mapped[int | None] = mapped_column(BigInteger)
     message_window_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

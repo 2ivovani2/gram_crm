@@ -6,21 +6,20 @@ import os
 import signal
 import socket
 import uuid
-from time import monotonic
 
 from prometheus_client import start_http_server
 
 from ..config import get_settings
 from ..db import session_factory
-from ..metrics import OLDEST_PENDING_AGE, QUEUE_DEPTH, WORKER_ACTIVE, WORKER_EVENTS
+from ..metrics import WORKER_ACTIVE, WORKER_EVENTS
 from ..models import InboxEvent
 from ..owner_bot import process_interface_update
 from ..processor import is_actionable_payload, process_event
+from ..queue_metrics import metrics_loop
 from ..repository import (
     claim_inbox_batch,
     finish_inbox_event,
     finish_inbox_events,
-    queue_snapshot,
     retry_inbox_event,
 )
 from ..view_bot import process_view_update
@@ -103,19 +102,11 @@ async def serve() -> None:
     WORKER_ACTIVE.labels("events").inc()
     health = WorkerHealth({"events": 150})
     server = health.start()
-    next_metrics_refresh = 0.0
+    sampling = asyncio.create_task(metrics_loop(stopping))
     try:
         while not stopping.is_set():
             health.mark("events")
             try:
-                if monotonic() >= next_metrics_refresh:
-                    async with session_factory() as session:
-                        snapshot = await queue_snapshot(session)
-                    for queue, (depth, dead, age) in snapshot.items():
-                        QUEUE_DEPTH.labels(queue, "actionable").set(depth)
-                        QUEUE_DEPTH.labels(queue, "dead").set(dead)
-                        OLDEST_PENDING_AGE.labels(queue).set(age)
-                    next_metrics_refresh = monotonic() + 10
                 async with session_factory() as session:
                     events = await claim_inbox_batch(
                         session,
@@ -143,6 +134,8 @@ async def serve() -> None:
                     pass
                 continue
     finally:
+        sampling.cancel()
+        await asyncio.gather(sampling, return_exceptions=True)
         server.shutdown()
         WORKER_ACTIVE.labels("events").dec()
 

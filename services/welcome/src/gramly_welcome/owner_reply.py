@@ -21,8 +21,8 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .bot_ui import plain_markup, plain_text
 from .db import engine
-from .metrics import OWNER_REPLIES
-from .models import OwnerControlState, OwnerReply
+from .metrics import OWNER_REPLIES, OWNER_RESPONSE_LATENCY
+from .models import InboxEvent, OwnerControlState, OwnerReply
 from .owner_actions import ACTOR_LOCK
 from .owner_ui import cleanup_owner_inputs
 
@@ -158,6 +158,7 @@ async def deliver_next_reply(bot: Bot) -> bool:
                         available_at = now + timedelta(
                             seconds=min(60, 2**reply.attempts) + secrets.randbelow(3)
                         )
+                response_latency = None
                 async with session.begin():
                     if status == "delivered" and not payload.get("notification"):
                         values = dict(state.storage)
@@ -173,11 +174,17 @@ async def deliver_next_reply(bot: Bot) -> bool:
                         state.storage = values
                     if status == "delivered":
                         reply.delivered_at = datetime.now(UTC)
+                        received = await session.scalar(select(InboxEvent.received_at).where(
+                            InboxEvent.source_key == "interface", InboxEvent.update_id == reply.update_id,
+                        ))
+                        response_latency = (reply.delivered_at - (received or reply.created_at)).total_seconds()
                         reply.payload = {**reply.payload, "delivered_message_id": anchor,
                                          "delivery_method": delivery_method}
                     reply.status, reply.error = status, error
                     reply.available_at = available_at
                     reply.lease_expires_at = None
+                if response_latency is not None:
+                    OWNER_RESPONSE_LATENCY.observe(response_latency)
                 # The new anchor is durable before deleting the old control.
                 # Cleanup failure never retries sendMessage or loses the menu.
                 old_anchor = payload.get("replace_anchor")

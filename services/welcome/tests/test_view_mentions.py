@@ -189,17 +189,14 @@ async def test_collector_flushes_alerts_after_failed_channel_before_next_scan(
     monkeypatch.setattr(view_collector, "collect_one", collect_one)
     monkeypatch.setattr(utils, "get_peer_id", lambda entity: entity.peer_id)
     monkeypatch.setattr(view_collector, "dispatch_pending", dispatch)
-    healthy = {name: (0, 0, 0.0) for name in (
-        "deliveries", "approvals", "join_activations", "content_operations",
-    )}
-    queue = AsyncMock(return_value=healthy)
-    monkeypatch.setattr(view_collector, "queue_snapshot", queue)
+    queue = AsyncMock(return_value=True)
+    monkeypatch.setattr(view_collector, "view_capacity_available", queue)
     await view_collector.collect()
     assert events[:3] == ["scan:firstchan", "dispatch", "scan:secondchan"]
 
     query_count = 0
     events.clear()
-    queue.return_value = {**healthy, "deliveries": (1, 0, 6.0)}
+    queue.return_value = False
     previous_scans = collect_one.await_count
     await view_collector.collect()
     assert not any(event.startswith("scan:") for event in events)

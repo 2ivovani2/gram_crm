@@ -16,8 +16,8 @@ from sqlalchemy import delete, func, select
 from telethon import TelegramClient, functions, utils
 
 from .db import session_factory
+from .hello_capacity import view_capacity_available
 from .models import ViewChannelSnapshot, ViewCollectionRun, ViewPostObservation, ViewPrivateChannel
-from .repository import queue_snapshot
 from .view_mentions import active_monitors, dispatch_pending, mentioned_usernames, record_mentions
 from .view_pool import analytics_available, lease_account
 
@@ -182,16 +182,8 @@ async def collect() -> None:
     for kind, channel_id, target, _last_at in scheduled:
         if time.monotonic() + 35 >= stop_at:
             break
-        try:
-            async with session_factory() as session:
-                hello_queues = await queue_snapshot(session)
-            if any(hello_queues[name][2] > 5 for name in (
-                "deliveries", "approvals", "join_activations", "content_operations"
-            )):
-                logger.warning("View collection deferred: Hello delivery is behind schedule")
-                break
-        except Exception as exc:
-            logger.warning("View collection deferred: Hello health unavailable class=%s", type(exc).__name__)
+        if not await view_capacity_available():
+            logger.warning("View collection deferred: Hello has priority")
             break
         try:
             async with asyncio.timeout(30):

@@ -20,6 +20,7 @@ from sqlalchemy import func, select
 
 from ..config import get_settings
 from ..db import session_factory
+from ..hello_capacity import view_capacity_available
 from ..metrics import (
     VIEW_COLLECTION_FAILURES,
     VIEW_LAST_SUCCESS_AGE,
@@ -111,7 +112,7 @@ async def consume_view_queue(
     try:
         while not stopping.is_set():
             try:
-                if len(active) < VIEW_CONCURRENCY:
+                if len(active) < VIEW_CONCURRENCY and await view_capacity_available():
                     async with session_factory() as session:
                         events = await claim_inbox_batch(
                             session, worker_id=worker_id, limit=VIEW_CONCURRENCY - len(active),

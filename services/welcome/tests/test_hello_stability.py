@@ -1,0 +1,124 @@
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+from sqlalchemy.dialects import postgresql
+
+from gramly_welcome import hello_capacity, queue_metrics
+from gramly_welcome.bot_deletion import BATCH_SIZE, deletion_batches
+from gramly_welcome.metrics import QUEUE_DEPTH, QUEUE_METRICS_UPDATED
+from gramly_welcome.workers import events, view
+
+
+class Redis:
+    def __init__(self) -> None:
+        self.values: dict[str, Any] = {}
+        self.eval = AsyncMock(return_value=1)
+
+    async def get(self, key: str) -> Any:
+        return self.values.get(key)
+
+    async def set(self, key: str, value: Any, *, nx: bool = False, **kwargs: Any) -> bool:
+        if nx and key in self.values:
+            return False
+        self.values[key] = value
+        return True
+
+
+@pytest.mark.asyncio
+async def test_terminal_counts_use_shared_cache_without_db(monkeypatch: pytest.MonkeyPatch) -> None:
+    redis = Redis()
+    redis.values[queue_metrics.CACHE] = json.dumps({"at": time.time(), "counts": {"content_operations": 7}})
+    db = AsyncMock(side_effect=AssertionError("Cached history must not query PostgreSQL"))
+    monkeypatch.setattr(queue_metrics, "independent_session", db)
+    await queue_metrics.sample_terminal(redis)
+    await queue_metrics.sample_terminal(redis)
+    assert QUEUE_DEPTH.labels("content_operations", "dead")._value.get() == 7
+    assert not db.called
+
+
+@pytest.mark.asyncio
+async def test_failed_sample_does_not_replace_last_good_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    QUEUE_DEPTH.labels("content_operations", "actionable").set(37)
+    QUEUE_METRICS_UPDATED.labels("active").set(123)
+    monkeypatch.setattr(queue_metrics, "independent_session", lambda: (_ for _ in ()).throw(TimeoutError()))
+    with pytest.raises(TimeoutError):
+        await queue_metrics.sample_active()
+    assert QUEUE_DEPTH.labels("content_operations", "actionable")._value.get() == 37
+    assert QUEUE_METRICS_UPDATED.labels("active")._value.get() == 123
+
+
+@pytest.mark.asyncio
+async def test_failed_metrics_do_not_block_event_claim(monkeypatch: pytest.MonkeyPatch) -> None:
+    claimed = asyncio.Event()
+    sampled = asyncio.Event()
+
+    async def failing_metrics(stopping: asyncio.Event) -> None:
+        sampled.set()
+        while not stopping.is_set():
+            await asyncio.sleep(0.01)  # A stalled sampler must not occupy ingestion.
+
+    class Session:
+        async def __aenter__(self) -> Session:
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            pass
+
+    async def claim(*args: Any, **kwargs: Any) -> list[Any]:
+        await sampled.wait()
+        claimed.set()
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(events, "metrics_loop", failing_metrics)
+    monkeypatch.setattr(events, "session_factory", Session)
+    monkeypatch.setattr(events, "claim_inbox_batch", claim)
+    monkeypatch.setattr(events, "get_settings", lambda: SimpleNamespace(worker_batch_size=10, worker_concurrency=2, separate_owner_worker=True))
+    monkeypatch.setattr(events, "WorkerHealth", lambda *_: SimpleNamespace(start=lambda: SimpleNamespace(shutdown=lambda: None), mark=lambda *_: None))
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(events.serve(), timeout=1)
+    assert claimed.is_set()
+
+
+@pytest.mark.asyncio
+async def test_view_pressure_check_is_cached_and_fails_closed(monkeypatch: pytest.MonkeyPatch) -> None:
+    redis = Redis()
+    check = AsyncMock(return_value=False)
+    monkeypatch.setattr(hello_capacity, "hello_is_delayed", check)
+    assert await hello_capacity.view_capacity_available(redis)
+    assert await hello_capacity.view_capacity_available(redis)
+    assert check.await_count == 1
+    redis.values.clear()
+    check.side_effect = TimeoutError()
+    assert not await hello_capacity.view_capacity_available(redis)
+
+
+@pytest.mark.asyncio
+async def test_view_leaves_work_durable_when_hello_is_delayed(monkeypatch: pytest.MonkeyPatch) -> None:
+    stopping = asyncio.Event()
+    claim = AsyncMock()
+    monkeypatch.setattr(view, "claim_inbox_batch", claim)
+    monkeypatch.setattr(view, "view_capacity_available", AsyncMock(return_value=False))
+    health = SimpleNamespace(mark=lambda *_args, **_kwargs: None)
+    worker = asyncio.create_task(view.consume_view_queue("test", 3, stopping, 0.01, health))  # type: ignore[arg-type]
+    await asyncio.sleep(0.04)
+    stopping.set()
+    await worker
+    claim.assert_not_awaited()
+
+
+def test_every_cleanup_batch_is_bounded_and_operations_delete_leaves_first() -> None:
+    statements = deletion_batches(123)
+    for _name, statement in statements:
+        sql = str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))  # type: ignore[no-untyped-call]
+        assert f"LIMIT {BATCH_SIZE}" in sql
+        assert "RETURNING" in sql
+    sql = str(statements[0][1].compile(dialect=postgresql.dialect()))  # type: ignore[no-untyped-call]
+    assert "NOT (EXISTS" in sql
+    assert "depends_on_operation_id" in sql

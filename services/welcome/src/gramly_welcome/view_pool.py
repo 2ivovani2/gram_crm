@@ -134,6 +134,10 @@ async def lease_account(
 ) -> AsyncIterator[tuple[int, TelegramClient]]:
     from telethon.errors import FloodWaitError
 
+    from .hello_capacity import view_capacity_available
+
+    if not await view_capacity_available():
+        raise ViewPoolError("Аналитика временно отложена: выполняются приветствия. Повторите позже.")
     now = datetime.now(UTC)
     lease_id = uuid.uuid4().hex
     async with session_factory() as session, session.begin():
