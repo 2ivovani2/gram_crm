@@ -626,7 +626,7 @@ async def start(message: Message, owner: Owner, state: FSMContext) -> None:
 
 
 @router.message(Command("help"))
-async def help_command(message: Message, _owner: Owner) -> None:
+async def help_command(message: Message, owner: Owner) -> None:
     settings = get_settings()
     await owner_answer(
         message,
@@ -642,7 +642,7 @@ async def help_command(message: Message, _owner: Owner) -> None:
 
 
 @router.callback_query(F.data.startswith("guide:"))
-async def guide(callback: CallbackQuery, _owner: Owner) -> None:
+async def guide(callback: CallbackQuery, owner: Owner) -> None:
     settings = get_settings()
     await owner_answer(
         _callback_message(callback),

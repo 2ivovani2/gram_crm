@@ -223,6 +223,10 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
 
     await send_text("/start")
     anchor = state()["message_id"]
+    # Aiogram injects `owner`, not `_owner`: this command must not retry forever.
+    await send_text("/help")
+    assert "Видеообучение и поддержка" in (telegram.messages[anchor].text or "")
+    await click("menu:home")
     await click("menu:bots")
     await click("bot:7")
     await click("msg:7")
@@ -341,4 +345,22 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
     assert anchor not in telegram.messages
     assert "добро пожаловать" in (telegram.messages[new_anchor].text or "")
     assert await fsm.get_state() is None
+    await client.session.close()
+
+
+@pytest.mark.asyncio
+async def test_legacy_guide_accepts_middleware_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+    from aiogram.dispatcher.event.handler import HandlerObject
+
+    answer = AsyncMock()
+    monkeypatch.setattr(owner_bot, "owner_answer", answer)
+    message = Message(message_id=1, date=datetime.now(UTC), chat=Chat(id=11, type="private"))
+    client = Bot("100:TEST", session=TelegramSession())
+    callback = CallbackQuery(id="legacy", chat_instance="test", from_user=User(
+        id=11, is_bot=False, first_name="Owner"), message=message, data="guide:legacy").as_(client)
+    owner = Owner(id=1, telegram_id=11)
+    await HandlerObject(owner_bot.guide).call(callback, owner=owner)
+    answer.assert_awaited_once()
+    assert answer.await_args is not None
+    assert "Старый гайд заменён видеообучением" in answer.await_args.args[1]
     await client.session.close()

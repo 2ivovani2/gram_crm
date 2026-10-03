@@ -35,7 +35,7 @@ def diagnostic_redis() -> Redis:
 async def sample_active() -> None:
     async with asyncio.timeout(2.5), independent_session() as session, session.begin():
         await session.execute(text("SET LOCAL statement_timeout = '2s'"))
-        snapshot = await queue_snapshot(session)
+        snapshot = await queue_snapshot(session, include_owner=not get_settings().separate_owner_worker)
     # Publish only a complete sample. Partial queries cannot reset gauges.
     for queue, (depth, _dead, age) in snapshot.items():
         QUEUE_DEPTH.labels(queue, "actionable").set(depth)
