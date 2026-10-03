@@ -84,6 +84,9 @@ async def sample_terminal(redis: Any) -> None:
 
 async def metrics_loop(stopping: asyncio.Event) -> None:
     redis = diagnostic_redis()
+    # Unknown/cold diagnostics are stale too; absent series would evade the alert.
+    for kind in ("active", "terminal"):
+        QUEUE_METRICS_UPDATED.labels(kind)
     try:
         while not stopping.is_set():
             for sample in (sample_active, lambda: sample_terminal(redis)):

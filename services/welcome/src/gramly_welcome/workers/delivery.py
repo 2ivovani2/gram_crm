@@ -64,6 +64,7 @@ from ..metrics import (
     OLDEST_PENDING_AGE,
     QUEUE_DEPTH,
     ROTATION_RECOMMENDATIONS,
+    URGENT_SCHEDULE_LAG,
     WORKER_ACTIVE,
 )
 from ..models import (
@@ -586,9 +587,10 @@ async def _process_operation(
     else:
         async with session_factory() as session:
             await finish_operation(session, operation_id, worker_id, success=True)
-        DELIVERY_SCHEDULE_LAG.observe(
-            max(0.0, (datetime.now(UTC) - context.operation.due_at).total_seconds())
-        )
+        lag = max(0.0, (datetime.now(UTC) - context.operation.due_at).total_seconds())
+        DELIVERY_SCHEDULE_LAG.observe(lag)
+        if context.delivery.target_expires_at is not None:
+            URGENT_SCHEDULE_LAG.observe(lag)
         DELIVERY_ATTEMPTS.labels("operation_sent").inc()
 
 

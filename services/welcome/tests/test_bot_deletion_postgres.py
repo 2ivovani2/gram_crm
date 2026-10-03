@@ -78,6 +78,22 @@ async def test_delete_is_durable_bounded_and_cleans_media_after_db(
             session.add(operation)
             await session.flush()
             previous = operation.id
+        # More than one candidate slice, interleaved with empty deliveries.
+        for i in range(61):
+            extra = FlowDelivery(bot_id=bot_id, channel_id=channel.id, contact_id=contacts[0].id,
+                                 version_id=version.id, event_key=f"extra-{i}")
+            session.add(extra)
+            await session.flush()
+            if i % 3 == 0:
+                continue
+            previous = None
+            for position in range(2):
+                operation = DeliveryOperation(flow_delivery_id=extra.id, step_id=step.id,
+                                              position=position, operation_type="text", due_at=now,
+                                              depends_on_operation_id=previous)
+                session.add(operation)
+                await session.flush()
+                previous = operation.id
         session.add(GreetingDelivery(bot_id=bot_id, channel_id=channel.id, contact_id=contacts[0].id, event_key="legacy", due_at=now))
         session.add(JoinRequest(bot_id=bot_id, channel_id=channel.id, contact_id=contacts[0].id, telegram_update_id=77, due_at=now))
 
@@ -119,7 +135,7 @@ async def test_delete_is_durable_bounded_and_cleans_media_after_db(
                 status="processing", lease_owner="dead-worker", lease_expires_at=now - timedelta(seconds=1),
             ))
         contact_counts = []
-        for _ in range(30):
+        for _ in range(50):
             assert await bot_deletion.process_deletion()
             async with sessions() as session, session.begin():
                 current_job = await session.get(BotDeletionJob, job_id)

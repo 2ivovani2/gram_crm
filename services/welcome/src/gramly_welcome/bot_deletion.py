@@ -60,20 +60,31 @@ async def request_bot_deletion(session: AsyncSession, bot_id: int, owner_id: int
 
 
 def deletion_batches(bot_id: int) -> list[tuple[str, Any]]:
-    deliveries = select(FlowDelivery.id).where(FlowDelivery.bot_id == bot_id)
+    # LIMIT on a globally ordered operation ID can scan every other bot first.
+    # Materialize a small bot-local set before ordering/checking dependencies.
+    deliveries = (select(FlowDelivery.id).where(FlowDelivery.bot_id == bot_id)
+                  .limit(50).cte("cleanup_flows").prefix_with("MATERIALIZED"))
     broadcasts = select(Broadcast.id).where(Broadcast.bot_id == bot_id)
     departures = select(DepartureEvent.id).where(DepartureEvent.bot_id == bot_id)
     child = aliased(DeliveryOperation)
     # Remove dependents before their parent operations (RESTRICT FK).
-    operation = select(DeliveryOperation.id).where(
-        DeliveryOperation.flow_delivery_id.in_(deliveries),
+    operation = select(DeliveryOperation.id).join(
+        deliveries, DeliveryOperation.flow_delivery_id == deliveries.c.id,
+    ).where(
         ~exists(select(child.id).where(child.depends_on_operation_id == DeliveryOperation.id)),
     ).order_by(DeliveryOperation.id.desc()).limit(BATCH_SIZE)
-    result: list[tuple[str, Any]] = [("operations", delete(DeliveryOperation).where(DeliveryOperation.id.in_(operation)).returning(DeliveryOperation.id))]
+    empty_flows = select(FlowDelivery.id).where(
+        FlowDelivery.bot_id == bot_id,
+        ~exists(select(DeliveryOperation.id).where(DeliveryOperation.flow_delivery_id == FlowDelivery.id)),
+    ).limit(BATCH_SIZE)
+    # Drain empty flows first, so the next materialized set contains actual work.
+    result: list[tuple[str, Any]] = [
+        ("empty_flows", delete(FlowDelivery).where(FlowDelivery.id.in_(empty_flows)).returning(FlowDelivery.id)),
+        ("operations", delete(DeliveryOperation).where(DeliveryOperation.id.in_(operation)).returning(DeliveryOperation.id)),
+    ]
     for name, model, predicate in (
         ("broadcast_recipients", BroadcastRecipient, BroadcastRecipient.broadcast_id.in_(broadcasts)),
         ("rotation", RotationRecommendation, RotationRecommendation.departure_id.in_(departures)),
-        ("flow_deliveries", FlowDelivery, FlowDelivery.bot_id == bot_id),
         ("greetings", GreetingDelivery, GreetingDelivery.bot_id == bot_id),
         ("activations", JoinRequestActivation, JoinRequestActivation.bot_id == bot_id),
         ("requests", JoinRequest, JoinRequest.bot_id == bot_id),
@@ -85,7 +96,7 @@ def deletion_batches(bot_id: int) -> list[tuple[str, Any]]:
         ("events", EventLog, EventLog.bot_id == bot_id),
         ("jobs", DeliveryJob, DeliveryJob.bot_id == bot_id),
     ):
-        ids = select(model.id).where(predicate).order_by(model.id).limit(BATCH_SIZE)
+        ids = select(model.id).where(predicate).limit(BATCH_SIZE)
         result.append((name, delete(model).where(model.id.in_(ids)).returning(model.id)))
     return result
 

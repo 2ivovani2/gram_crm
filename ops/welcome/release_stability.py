@@ -32,6 +32,8 @@ def main() -> None:
     parser.add_argument("--environment", choices=("staging", "production"), required=True)
     parser.add_argument("--phase", choices=("migration", "workers", "database", "alerts"), required=True)
     parser.add_argument("--backup")
+    parser.add_argument("--workloads", nargs="+", choices=("events", "notifications", "owner", "delivery", "api", "view", "crons"),
+                        default=["events", "notifications", "owner", "api", "view", "crons"])
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
     if not re.fullmatch(r"(?:docker.io/)?pipka2219/gramly-welcome@sha256:[0-9a-f]{64}", args.image):
@@ -63,7 +65,9 @@ def main() -> None:
         suffix = "" if production else "-staging"
         # Notifications understand cleanup jobs before owner callbacks enqueue them.
         for base in ("gramly-welcome-worker-events", "gramly-welcome-worker-notifications",
-                     "gramly-welcome-worker-owner", "gramly-welcome-api", "gramly-welcome-worker-view"):
+                     "gramly-welcome-worker-owner", "gramly-welcome-worker-delivery", "gramly-welcome-api", "gramly-welcome-worker-view"):
+            if base.rsplit("-", 1)[1] not in args.workloads:
+                continue
             name = base + suffix
             if name not in by_name:
                 continue
@@ -78,6 +82,8 @@ def main() -> None:
                 print(kubectl("-n", namespace, "rollout", "status", f"deployment/{name}", "--timeout=5m"), flush=True)
         crons = json.loads(kubectl("-n", namespace, "get", "cronjobs", "-o", "json"))["items"]
         for cron in crons:
+            if "crons" not in args.workloads:
+                break
             name = cron["metadata"]["name"]
             if name not in {base + suffix for base in ("gramly-view-collector", "gramly-view-monitor", "gramly-welcome-maintenance")}:
                 continue

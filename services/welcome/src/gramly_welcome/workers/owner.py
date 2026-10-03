@@ -36,15 +36,17 @@ async def refresh_metrics() -> None:
                 "owner",
                 InboxEvent,
                 InboxEvent.received_at,
-                [InboxEvent.source_key == "interface", InboxEvent.actor_id.is_not(None)],
+                [InboxEvent.source_key == "interface", InboxEvent.bot_id.is_(None)],
             ),
             ("owner_reply", OwnerReply, OwnerReply.created_at, []),
         ):
-            pending = ["pending", "retry", "processing", "sending"]
+            pending = ["pending", "retry", "processing"]
+            if model is OwnerReply:
+                pending.append("sending")
             rows = (
                 await session.execute(
                     select(model.status, func.count(), func.min(date))
-                    .where(*conditions, model.status.in_(["pending", "retry", "processing", "sending"]))
+                    .where(*conditions, model.status.in_(pending))
                     .group_by(model.status)
                 )
             ).all()
