@@ -80,6 +80,14 @@ is cleared only after the password write stage succeeds.
 
 ## Gramly Welcome staging plane
 
+Welcome reserves Valkey logical DB1 for production and DB2 for staging. The
+secret preparation script validates both contours before any write, including
+URL query overrides. Existing peer secrets must also use their assigned index;
+never flush DB1 to prepare staging. Use separate Telegram bot identities and
+isolated file storage for staging exercises. Load and dependency-failure tests
+must use a separate PostgreSQL/Valkey stand, outside the production database
+and shared managed services.
+
 Welcome uses a dedicated database and login in the existing HA CloudNativePG
 cluster. Both `Database` resources use the `retain` reclaim policy. Create the
 role/runtime and backup secrets before applying `apps/crm/postgres.yaml`; never

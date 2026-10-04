@@ -37,6 +37,27 @@ for key in "${required[@]}"; do
   [[ -n "${!key-}" ]] || { echo "${key} is required." >&2; exit 1; }
 done
 
+if [[ "${target_namespace}" == "gramly-welcome" ]]; then
+  [[ "${WELCOME_VALKEY_URL}" == rediss://* ]] || {
+    echo "Production WELCOME_VALKEY_URL must use rediss://" >&2
+    exit 1
+  }
+  [[ "${WELCOME_S3_ENDPOINT_URL}" == https://* ]] || {
+    echo "Production WELCOME_S3_ENDPOINT_URL must use https://" >&2
+    exit 1
+  }
+fi
+
+# Redis keys contain database-local bot ids and global Hello/View guard state.
+# Validate both directions before creating or changing any Kubernetes resource.
+if [[ "${environment}" == staging ]]; then
+  peer_namespace=gramly-welcome
+else
+  peer_namespace=gramly-staging
+fi
+kubectl -n "${peer_namespace}" get secret gramly-welcome-runtime \
+  --ignore-not-found -o json | python3 "$(dirname "${BASH_SOURCE[0]}")/validate-welcome-valkey-isolation.py" "${environment}"
+
 kubectl get namespace "${target_namespace}" >/dev/null 2>&1 \
   || kubectl create namespace "${target_namespace}" >/dev/null
 kubectl label namespace "${target_namespace}" \
@@ -95,17 +116,6 @@ if [[ -n "${view_bot_token}" ]]; then
   [[ -n "${view_webhook_secret}" ]] || view_webhook_secret="$(openssl rand -hex 32)"
 fi
 crypto_pay_token="${WELCOME_CRYPTO_PAY_API_TOKEN:-${existing_crypto_token}}"
-
-if [[ "${target_namespace}" == "gramly-welcome" ]]; then
-  [[ "${WELCOME_VALKEY_URL}" == rediss://* ]] || {
-    echo "Production WELCOME_VALKEY_URL must use rediss://" >&2
-    exit 1
-  }
-  [[ "${WELCOME_S3_ENDPOINT_URL}" == https://* ]] || {
-    echo "Production WELCOME_S3_ENDPOINT_URL must use https://" >&2
-    exit 1
-  }
-fi
 
 database_host=gramly-welcome-pooler.gramly-crm.svc.cluster.local
 runtime_args=(
