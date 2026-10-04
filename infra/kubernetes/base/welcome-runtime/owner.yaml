@@ -29,6 +29,7 @@ spec:
             # and a metrics connection. Bounded independently of client load.
             - {name: WELCOME_DATABASE_POOL_SIZE, value: "8"}
             - {name: WELCOME_DATABASE_MAX_OVERFLOW, value: "0"}
+            - {name: WELCOME_OWNER_DATABASE_POOL_SIZE, value: "8"}
           ports: [{name: metrics, containerPort: 9090}, {name: health, containerPort: 9091}]
           startupProbe:
             httpGet: {path: /health/live, port: health}

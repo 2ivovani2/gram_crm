@@ -101,18 +101,20 @@ async def insert_inbox_event(
         .returning(InboxEvent.id)
     )
     inserted = (await session.scalar(statement)) is not None
-    if inserted:
-        await session.execute(
-            update(InboxSource)
-            .where(InboxSource.source_key == source_key)
-            .values(
-                pending_count=InboxSource.pending_count + 1,
-                next_available_at=func.least(
-                    func.coalesce(InboxSource.next_available_at, available_at),
-                    available_at,
-                ),
-            )
+    # Even a duplicate writes WAL. A preceding timed-out synchronous COMMIT
+    # may have persisted only on the primary; a read-only duplicate transaction
+    # would otherwise acknowledge it without waiting for the replica.
+    await session.execute(
+        update(InboxSource)
+        .where(InboxSource.source_key == source_key)
+        .values(
+            pending_count=InboxSource.pending_count + int(inserted),
+            next_available_at=func.least(
+                func.coalesce(InboxSource.next_available_at, available_at),
+                available_at,
+            ) if inserted else InboxSource.next_available_at,
         )
+    )
     return inserted
 
 

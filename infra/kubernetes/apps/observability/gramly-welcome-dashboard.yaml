@@ -109,6 +109,27 @@ data:
           "options": {"legend": {"displayMode": "table", "placement": "bottom", "showLegend": true}, "tooltip": {"mode": "multi", "sort": "desc"}},
           "targets": [{"expr": "sum by (result) (rate(welcome_rotation_recommendations_total[5m]))", "legendFormat": "rotation / {{result}}", "refId": "A"}, {"expr": "sum by (kind, result) (rate(welcome_owner_notifications_total[5m]))", "legendFormat": "{{kind}} / {{result}}", "refId": "B"}],
           "title": "Rotation and owner notifications", "type": "timeseries"
+        },
+        {
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "fieldConfig": {"defaults": {"unit": "s", "color": {"mode": "thresholds"}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "orange", "value": 60}, {"color": "red", "value": 600}]}}, "overrides": []},
+          "gridPos": {"h": 6, "w": 8, "x": 0, "y": 37}, "id": 13,
+          "targets": [{"expr": "max by (kind) (time() - welcome_queue_metrics_updated_seconds{namespace=\"gramly-welcome\"})", "legendFormat": "{{kind}}", "refId": "A"}],
+          "title": "Queue diagnostics sample age", "type": "timeseries"
+        },
+        {
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+          "gridPos": {"h": 6, "w": 8, "x": 8, "y": 37}, "id": 14,
+          "targets": [{"expr": "max(welcome_view_last_success_age_seconds{namespace=\"gramly-welcome\"})", "refId": "A"}],
+          "title": "View collection freshness", "type": "timeseries"
+        },
+        {
+          "datasource": {"type": "prometheus", "uid": "prometheus"},
+          "fieldConfig": {"defaults": {"unit": "s"}, "overrides": []},
+          "gridPos": {"h": 6, "w": 8, "x": 16, "y": 37}, "id": 15,
+          "targets": [{"expr": "max(welcome_view_oldest_pending_age_seconds{namespace=\"gramly-welcome\"})", "refId": "A"}],
+          "title": "View queue age", "type": "timeseries"
         }
       ],
       "refresh": "10s",
@@ -119,5 +140,5 @@ data:
       "timezone": "browser",
       "title": "Gramly / Welcome",
       "uid": "gramly-welcome",
-      "version": 2
+      "version": 3
     }

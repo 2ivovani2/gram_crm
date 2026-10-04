@@ -21,6 +21,7 @@ from .models import (
     ContentKeyboard,
     ContentKeyboardButton,
     ContentStep,
+    EditorMedia,
     EventLog,
     FlowChannelAssignment,
     ManagedBot,
@@ -870,6 +871,11 @@ async def replace_draft_step(
             )
         )
     )
+    # Uploaded assets remain quota-accounted until the maintenance worker checks
+    # all published/draft/broadcast/delivery references and deletes the object.
+    referenced.update(await session.scalars(select(EditorMedia.descriptor["storage_key"].astext).where(
+        EditorMedia.descriptor["storage_key"].astext.in_(candidate_keys),
+    )))
     return sorted(set(candidate_keys) - referenced)
 
 
@@ -1027,6 +1033,11 @@ async def delete_step(session: AsyncSession, owner_id: int, step_id: int) -> lis
             select(ContentAttachment.storage_key).where(ContentAttachment.storage_key.in_(candidate_keys))
         )
     )
+    # Uploaded assets remain quota-accounted until the maintenance worker checks
+    # all published/draft/broadcast/delivery references and deletes the object.
+    referenced.update(await session.scalars(select(EditorMedia.descriptor["storage_key"].astext).where(
+        EditorMedia.descriptor["storage_key"].astext.in_(candidate_keys),
+    )))
     return sorted(set(candidate_keys) - referenced)
 
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import uuid
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -67,22 +68,46 @@ def validate_broadcast_content(content: dict[str, Any]) -> dict[str, Any]:
 
 
 async def verify_broadcast_media(
-    session: AsyncSession, owner_id: int, content: dict[str, Any]
-) -> None:
-    raw_ids = [item.get("media_id") for item in content.get("attachments", []) if item.get("media_id")]
-    if not raw_ids:
-        return
-    try:
-        ids = [uuid.UUID(str(value)) for value in raw_ids]
-    except ValueError as exc:
-        raise ContentValidationError("Некорректный идентификатор файла") from exc
-    owned = set(
-        await session.scalars(
-            select(EditorMedia.id).where(EditorMedia.owner_id == owner_id, EditorMedia.id.in_(ids))
-        )
-    )
-    if len(owned) != len(set(ids)):
-        raise ContentValidationError("Один из файлов недоступен")
+    session: AsyncSession, owner_id: int, content: dict[str, Any], *, allow_legacy: bool = False
+) -> dict[str, Any]:
+    result = deepcopy(content)
+    attachments = result.get("attachments", [])
+    if not isinstance(attachments, list) or len(attachments) > 5:
+        raise ContentValidationError("Некорректные вложения рассылки")
+    canonical = []
+    for item in attachments:
+        if not isinstance(item, dict):
+            raise ContentValidationError("Некорректное вложение рассылки")
+        query = select(EditorMedia).where(EditorMedia.owner_id == owner_id, EditorMedia.upload_status == "ready")
+        if item.get("media_id"):
+            try:
+                media_id = uuid.UUID(str(item["media_id"]))
+            except ValueError as exc:
+                raise ContentValidationError("Некорректный идентификатор файла") from exc
+            query = query.where(EditorMedia.id == media_id)
+        elif allow_legacy and isinstance(item.get("storage_key"), str):
+            # Old persisted descriptors still require a current owned DB asset.
+            query = query.where(EditorMedia.descriptor["storage_key"].astext == item["storage_key"])
+        else:
+            raise ContentValidationError("Загрузите файл через редактор")
+        asset = await session.scalar(query.order_by(EditorMedia.id).limit(1).with_for_update())
+        if asset is None or not asset.descriptor.get("storage_key"):
+            raise ContentValidationError("Один из файлов недоступен")
+        descriptor = deepcopy(asset.descriptor)
+        if "storage_key" in item and item["storage_key"] != descriptor["storage_key"]:
+            raise ContentValidationError("Файл не соответствует вложению")
+        # Only caption edits are client-controlled; all file metadata comes from DB.
+        caption = item.get("payload", {})
+        if not isinstance(caption, dict):
+            raise ContentValidationError("Некорректная подпись файла")
+        descriptor["payload"] = {
+            **descriptor.get("payload", {}),
+            **{key: deepcopy(caption[key]) for key in ("caption", "caption_entities") if key in caption},
+        }
+        descriptor["media_id"] = str(asset.id)
+        canonical.append(descriptor)
+    result["attachments"] = canonical
+    return result
 
 
 async def save_broadcast(
@@ -101,6 +126,7 @@ async def save_broadcast(
             ManagedBot.owner_id == owner_id,
             ManagedBot.is_active.is_(True),
         )
+        .with_for_update()
     )
     if bot is None:
         raise ContentValidationError("Бот недоступен")
@@ -112,8 +138,7 @@ async def save_broadcast(
         )
     ):
         raise ContentValidationError("Канал-источник недоступен")
-    normalized = validate_broadcast_content(content)
-    await verify_broadcast_media(session, owner_id, normalized)
+    normalized = validate_broadcast_content(await verify_broadcast_media(session, owner_id, content))
     existing = await session.scalar(
         select(Broadcast).where(
             Broadcast.owner_id == owner_id, Broadcast.idempotency_key == idempotency_key
@@ -149,6 +174,12 @@ async def launch_broadcast(
     )
     if row is None:
         raise ContentValidationError("Рассылка не найдена")
+    bot = await session.get(ManagedBot, row.bot_id)
+    if bot is None or bot.owner_id != owner_id or not bot.is_active:
+        raise ContentValidationError("Бот недоступен")
+    row.content = validate_broadcast_content(
+        await verify_broadcast_media(session, bot.owner_id, row.content, allow_legacy=True)
+    )
     if row.status != "draft":
         count = await session.scalar(
             select(func.count()).select_from(BroadcastRecipient).where(
@@ -268,9 +299,11 @@ async def load_broadcast_context(
     if broadcast is None or contact is None:
         return None
     bot = await session.get(ManagedBot, broadcast.bot_id)
-    if bot is None:
+    if bot is None or not bot.is_active or bot.owner_id != broadcast.owner_id or contact.bot_id != bot.id:
         return None
-    content = validate_broadcast_content(broadcast.content)
+    content = validate_broadcast_content(
+        await verify_broadcast_media(session, bot.owner_id, broadcast.content, allow_legacy=True)
+    )
     keyboard = content.get("keyboard")
     if keyboard:
         keyboard = {

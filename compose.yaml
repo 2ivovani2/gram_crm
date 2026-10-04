@@ -43,7 +43,7 @@ services:
       POSTGRES_DB: ${POSTGRES_DB:-gramly}
       POSTGRES_USER: ${POSTGRES_USER:-gramly}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-gramly}
-    ports: ["5432:5432"]
+    ports: ["127.0.0.1:5432:5432"]
     volumes: [postgres_data:/var/lib/postgresql/data]
     healthcheck:
       test: [CMD-SHELL, "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
@@ -53,7 +53,7 @@ services:
 
   redis:
     image: valkey/valkey:8-alpine
-    ports: ["6379:6379"]
+    ports: ["127.0.0.1:6379:6379"]
     volumes: [valkey_data:/data]
     healthcheck:
       test: [CMD, valkey-cli, ping]
@@ -67,7 +67,7 @@ services:
       POSTGRES_DB: gramly_welcome
       POSTGRES_USER: gramly_welcome
       POSTGRES_PASSWORD: gramly_welcome
-    ports: ["5433:5432"]
+    ports: ["127.0.0.1:5433:5432"]
     volumes: [welcome_postgres_data:/var/lib/postgresql/data]
     healthcheck:
       test: [CMD-SHELL, "pg_isready -U gramly_welcome -d gramly_welcome"]
@@ -81,7 +81,7 @@ services:
     environment:
       MINIO_ROOT_USER: ${AWS_ACCESS_KEY_ID:-minioadmin}
       MINIO_ROOT_PASSWORD: ${AWS_SECRET_ACCESS_KEY:-minioadmin}
-    ports: ["9000:9000", "9001:9001"]
+    ports: ["127.0.0.1:9000:9000", "127.0.0.1:9001:9001"]
     volumes: [minio_data:/data]
     healthcheck:
       test: [CMD, curl, -f, http://localhost:9000/minio/health/live]
@@ -102,7 +102,7 @@ services:
       - -c
       - >-
         mc mb --ignore-existing local/${AWS_STORAGE_BUCKET_NAME:-gramly-media} &&
-        mc anonymous set download local/${AWS_STORAGE_BUCKET_NAME:-gramly-media}
+        mc anonymous set none local/${AWS_STORAGE_BUCKET_NAME:-gramly-media}
 
   crm-web:
     <<: *crm
@@ -110,7 +110,7 @@ services:
     environment:
       DJANGO_SETTINGS_MODULE: config.settings.dev
       RUN_MIGRATIONS: "true"
-    ports: ["8000:8000"]
+    ports: ["127.0.0.1:8000:8000"]
     volumes: [./services/crm:/app]
 
   crm-worker:
@@ -139,7 +139,7 @@ services:
         condition: service_healthy
       welcome-migrate:
         condition: service_completed_successfully
-    ports: ["8080:8080"]
+    expose: ["8080"]
     volumes: [./services/welcome:/app]
     networks:
       default:
@@ -152,7 +152,9 @@ services:
     depends_on:
       welcome-api:
         condition: service_started
-    ports: ["8081:8080"]
+    ports: ["127.0.0.1:8081:8080"]
+    # The admin vhost on 8082 is intentionally not published. External admin
+    # access must pass an OIDC/SSO proxy that overwrites identity headers.
 
   welcome-worker-events:
     <<: *welcome

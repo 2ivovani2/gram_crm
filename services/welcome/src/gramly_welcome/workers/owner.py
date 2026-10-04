@@ -15,7 +15,8 @@ from sqlalchemy import BigInteger, and_, cast, exists, func, or_, select, text, 
 from sqlalchemy.orm import aliased
 
 from ..config import get_settings
-from ..db import independent_session
+from ..db import owner_engine
+from ..db import owner_session as independent_session
 from ..metrics import OLDEST_PENDING_AGE, OWNER_ACTION_DURATION, OWNER_ACTIONS, OWNER_HEARTBEAT, QUEUE_DEPTH
 from ..models import InboxEvent, InboxSource, OwnerReply
 from ..owner_actions import run_owner_action
@@ -181,6 +182,7 @@ async def process(event: InboxEvent, worker_id: str) -> None:
 async def serve() -> None:
     if not get_settings().separate_owner_worker:
         raise RuntimeError("Owner workers require WELCOME_SEPARATE_OWNER_WORKER=true")
+    owner_engine()  # Refuse a pooled transaction path before starting consumers.
     stopping = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):

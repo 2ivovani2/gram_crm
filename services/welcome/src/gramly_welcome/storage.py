@@ -43,7 +43,8 @@ class ObjectStorage:
             region_name=settings.s3_region_name,
             aws_access_key_id=settings.s3_access_key_id,
             aws_secret_access_key=settings.s3_secret_access_key,
-            config=Config(s3={"addressing_style": settings.s3_addressing_style}),
+            config=Config(s3={"addressing_style": settings.s3_addressing_style},
+                          connect_timeout=2, read_timeout=10, retries={"max_attempts": 2}),
         )
 
     def _download(self, media: StoredMedia, target: Path) -> None:
@@ -85,7 +86,12 @@ class ObjectStorage:
         probe = await s3_circuit.enter()
         try:
             async with _storage_bulkhead:
-                await asyncio.to_thread(self._upload, key, body, content_type)
+                upload = asyncio.create_task(asyncio.to_thread(self._upload, key, body, content_type))
+                try:
+                    await asyncio.shield(upload)
+                except BaseException:
+                    await asyncio.gather(upload, return_exceptions=True)
+                    raise
         except ObjectStorageError:
             await s3_circuit.failure(probe)
             raise

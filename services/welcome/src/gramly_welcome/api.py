@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import hmac
 import json
 import uuid
@@ -24,6 +25,7 @@ from .repository import find_active_bot, insert_inbox_event
 from .schemas import AcceptedResponse, TelegramUpdate
 
 router = APIRouter()
+WEBHOOK_STORE_TIMEOUT_SECONDS = 2.5
 SessionDep = Annotated[AsyncSession, Depends(session_dependency)]
 SettingsDep = Annotated[Settings, Depends(get_settings)]
 
@@ -129,15 +131,19 @@ async def _accept(
     except ValidationError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid Telegram update") from exc
     try:
-        inserted = await insert_inbox_event(
-            session,
-            source_key=source_key,
-            update_id=update.update_id,
-            payload=update.as_payload(),
-            bot_id=bot_id,
-        )
-        await session.commit()
-    except SQLAlchemyError as exc:
+        # PostgreSQL's statement timeout does not bound synchronous COMMIT.
+        # A cancelled commit may already exist locally, so Telegram must retry
+        # and the duplicate path must also require synchronous confirmation.
+        async with asyncio.timeout(WEBHOOK_STORE_TIMEOUT_SECONDS):
+            inserted = await insert_inbox_event(
+                session,
+                source_key=source_key,
+                update_id=update.update_id,
+                payload=update.as_payload(),
+                bot_id=bot_id,
+            )
+            await session.commit()
+    except (SQLAlchemyError, TimeoutError) as exc:
         await session.rollback()
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Event store unavailable") from exc
     return AcceptedResponse(duplicate=not inserted)

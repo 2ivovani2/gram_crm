@@ -135,8 +135,11 @@ async def _advance(job: BotDeletionJob) -> None:
         stage = "database"
     elif stage == "media":
         # Only entered after the bot's database delete has committed.
+        from .media_cleanup import unreferenced_keys
+
+        keys = await unreferenced_keys(job.media_keys)
         async with asyncio.timeout(20):
-            await ObjectStorage(get_settings()).delete_many(job.media_keys)
+            await ObjectStorage(get_settings()).delete_many(keys)
         stage = "completed"
 
     async with independent_session() as session, session.begin():

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 import uuid
 from collections.abc import AsyncIterator, Iterator
 from typing import cast
@@ -142,6 +143,33 @@ def test_database_outage_returns_503(client: TestClient, monkeypatch: pytest.Mon
         json={"update_id": 1},
     )
     assert response.status_code == 503
+
+
+def test_synchronous_commit_timeout_returns_503_and_rolls_back(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    rolled_back = False
+
+    class WaitingSession(FakeSession):
+        async def commit(self) -> None:
+            await asyncio.Event().wait()
+
+        async def rollback(self) -> None:
+            nonlocal rolled_back
+            rolled_back = True
+
+    async def session_override() -> AsyncIterator[WaitingSession]:
+        yield WaitingSession()
+
+    async def fake_insert(*_args: object, **_kwargs: object) -> bool:
+        return True
+
+    app.dependency_overrides[session_dependency] = session_override
+    monkeypatch.setattr(api, "insert_inbox_event", fake_insert)
+    monkeypatch.setattr(api, "WEBHOOK_STORE_TIMEOUT_SECONDS", 0.02)
+    response = client.post("/welcome/webhook/",
+        headers={"X-Telegram-Bot-Api-Secret-Token": "interface-secret"}, json={"update_id": 101})
+    assert response.status_code == 503 and rolled_back
 
 
 def test_cutover_pause_returns_503_before_processing(

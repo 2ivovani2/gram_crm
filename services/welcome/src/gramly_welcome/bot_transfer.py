@@ -1,21 +1,25 @@
 from __future__ import annotations
 
 import uuid
+from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import Any, cast
 
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select, text, update
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .broadcasts import verify_broadcast_media
 from .commercial import access_for_owner
+from .media_quota import OWNER_USAGE_SQL
 from .models import (
     AdImpression,
     Broadcast,
     Channel,
     DeliveryJob,
     DepartureEvent,
+    EditorMedia,
     EventLog,
     ManagedBot,
     Owner,
@@ -75,7 +79,7 @@ async def transfer_bot(
                 select(Owner)
                 .where(Owner.id.in_((bot.owner_id, target_owner_id)))
                 .order_by(Owner.id)
-                .with_for_update()
+                .with_for_update(key_share=True)
             )
         ).all()
     )
@@ -95,7 +99,25 @@ async def transfer_bot(
     if not access.entitled or target_bot_count >= access.max_bots:
         raise BotTransferError("Target owner has reached the bot limit")
 
+    for owner_id in sorted((bot.owner_id, target_owner_id)):
+        await session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended("
+                                   "'welcome-media-quota:' || CAST(CAST(:owner AS bigint) AS text), 0))"), {"owner": owner_id})
     source_owner_id = bot.owner_id
+    # Assets can be shared with the source owner's other bots. Copy DB authority
+    # for this bot's broadcasts rather than moving that shared authority globally.
+    copied_media: dict[str, str] = {}
+    for broadcast in await session.scalars(select(Broadcast).where(Broadcast.bot_id == bot.id).with_for_update()):
+        content = await verify_broadcast_media(session, source_owner_id, broadcast.content, allow_legacy=True)
+        for item in content["attachments"]:
+            original_id = item["media_id"]
+            if original_id not in copied_media:
+                clone_id = uuid.uuid4()
+                session.add(EditorMedia(id=clone_id, owner_id=target_owner_id,
+                                        descriptor={k: deepcopy(v) for k, v in item.items() if k != "media_id"}))
+                copied_media[original_id] = str(clone_id)
+            item["media_id"] = copied_media[original_id]
+        broadcast.content = content
+    await session.flush()
     moved: dict[str, int] = {}
     for model in TRANSFERRED_OWNER_MODELS:
         result = await session.execute(
@@ -107,6 +129,13 @@ async def transfer_bot(
 
     bot.owner_id = target_owner_id
     bot.updated_at = current
+    await session.flush()
+    used = int(await session.scalar(text(OWNER_USAGE_SQL), {"owner": target_owner_id}) or 0)
+    reserved = int(await session.scalar(select(func.coalesce(func.sum(EditorMedia.reserved_bytes), 0)).where(
+        EditorMedia.owner_id == target_owner_id, EditorMedia.upload_status == "uploading",
+    )) or 0)
+    if used + reserved > access.media_storage_bytes:
+        raise BotTransferError("Target owner has reached the media storage limit")
     bot_label = f"@{bot.username}" if bot.username else bot.display_name
     existing_issues = bot.delivery_issues or {}
     issue_channel_ids = [

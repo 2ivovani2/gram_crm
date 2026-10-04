@@ -262,6 +262,7 @@ async def test_private_image_request_reports_failure_unless_part_of_a_batch(
     send = AsyncMock()
     monkeypatch.setattr(view_bot, "session_factory", lambda: Session())
     monkeypatch.setattr(view_bot, "analytics_available", AsyncMock(return_value=available))
+    monkeypatch.setattr(view_bot, "_reserve_analysis", AsyncMock(return_value=True))
     monkeypatch.setattr(view_bot, "_send", send)
     assert not await view_bot._analyze_private(42, 7, -10099, send_card=False, send_errors=send_errors)
     if send_errors:

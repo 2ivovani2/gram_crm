@@ -29,6 +29,8 @@ from django.shortcuts import redirect, render, get_object_or_404
 from django.views import View
 from django.views.generic import TemplateView
 
+from apps.common.redirects import local_return_url
+
 logger = logging.getLogger(__name__)
 _MSK = ZoneInfo("Europe/Moscow")
 
@@ -245,7 +247,7 @@ class WorkspaceSwitchView(CRMLoginMixin, View):
             ).first()
             if m:
                 request.session["active_workspace_id"] = int(ws_id)
-        return redirect(request.POST.get("next", "crm:dashboard"))
+        return redirect(local_return_url(request, "crm:dashboard"))
 
 
 # ─── Dashboard ────────────────────────────────────────────────────────────────

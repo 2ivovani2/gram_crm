@@ -31,7 +31,7 @@ async def store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[async_sessionm
     sessions = async_sessionmaker(engine, class_=db.ApplicationSession, expire_on_commit=False)
     monkeypatch.setattr(owner_actions, "independent_session", sessions)
     monkeypatch.setattr(worker, "independent_session", sessions)
-    monkeypatch.setattr(owner_reply, "engine", engine)
+    monkeypatch.setattr(owner_reply, "owner_engine", lambda: engine)
     yield sessions
     async with sessions() as session, session.begin():
         # This fixture owns these new tables in an explicitly configured test DB.

@@ -547,8 +547,14 @@ def _native_sticker_metadata(message: Message) -> dict[str, Any] | None:
     }
 
 
+async def _unreferenced_media(keys: list[str]) -> list[str]:
+    from .media_cleanup import unreferenced_keys
+
+    return await unreferenced_keys(keys)
+
+
 async def download_message_media(
-    bot: Bot, message: Message, storage: ObjectStorage, prefix: str
+    bot: Bot, message: Message, storage: ObjectStorage, prefix: str, *, owner_id: int | None = None
 ) -> dict[str, Any] | None:
     item = _downloadable(message)
     if item is None:
@@ -557,11 +563,30 @@ async def download_message_media(
     declared = int(getattr(telegram_file, "file_size", 0) or 0)
     if declared > storage.max_bytes:
         raise MediaTooLargeError("Файл превышает лимит Telegram-бота 20 МБ.")
-    target = io.BytesIO()
-    await bot.download(telegram_file, destination=target)
-    body = target.getvalue()
-    key = f"{prefix}/{uuid.uuid4().hex}-{filename}"
-    await storage.upload(key, body, mime)
+    from fastapi import HTTPException
+
+    from .media_quota import finish_upload, release_upload, reserve_upload, stage_upload, upload_slots
+
+    try:
+        media_id = await reserve_upload(owner_id, declared or storage.max_bytes) if owner_id is not None else None
+    except HTTPException as exc:
+        raise ContentValidationError(str(exc.detail)) from exc
+    try:
+        async with upload_slots, asyncio.timeout(120):
+            target = io.BytesIO()
+            await bot.download(telegram_file, destination=target)
+            body = target.getvalue()
+            key = f"{prefix}/{uuid.uuid4().hex}-{filename}"
+            if len(body) > storage.max_bytes:
+                raise MediaTooLargeError("Файл превышает лимит Telegram-бота 20 МБ.")
+            if media_id is not None:
+                await stage_upload(media_id, {"media_type": kind, "storage_key": key,
+                    "original_name": filename, "mime_type": mime, "size": len(body), "payload": {}})
+            await storage.upload(key, body, mime)
+    except BaseException:
+        if media_id is not None:
+            await release_upload(media_id)
+        raise
     result: dict[str, Any] = {
         "media_type": kind,
         "storage_key": key,
@@ -571,6 +596,8 @@ async def download_message_media(
     }
     if kind == "sticker" and message.sticker is not None:
         result["payload"] = {"telegram_native": _native_sticker_metadata(message)}
+    if media_id is not None:
+        await finish_upload(media_id, result)
     return result
 
 
@@ -1628,7 +1655,7 @@ async def receive_welcome(message: Message, owner: Owner, state: FSMContext) -> 
                 "«Кнопки» у шага и добавьте их вручную: Название - https://example.com."
             )
         media = await download_message_media(
-            cast(Bot, message.bot), message, storage, f"welcome-bots/{bot.public_id}/messages"
+            cast(Bot, message.bot), message, storage, f"welcome-bots/{bot.public_id}/messages", owner_id=bot.owner_id
         )
         payload = serialize_message(message)
         data = await state.get_data()
@@ -1653,12 +1680,12 @@ async def receive_welcome(message: Message, owner: Owner, state: FSMContext) -> 
             await state.update_data(composer_keyboard=imported_keyboard)
     except (ValueError, MediaTooLargeError, ContentValidationError) as exc:
         if media:
-            await storage.delete_many([str(media["storage_key"])])
+            await storage.delete_many(await _unreferenced_media([str(media["storage_key"])]))
         await owner_answer(message, f"⚠️ {exc}")
         return
     except Exception:
         if media:
-            await storage.delete_many([str(media["storage_key"])])
+            await storage.delete_many(await _unreferenced_media([str(media["storage_key"])]))
         logger.exception("Could not save welcome message bot_id=%s", bot.id)
         await owner_answer(message, "Не удалось сохранить сообщение целиком. Попробуйте ещё раз.")
         return
@@ -1682,7 +1709,7 @@ async def _delete_staged_media(data: dict[str, Any]) -> None:
         if isinstance(media, dict) and media.get("storage_key"):
             keys.append(str(media["storage_key"]))
     if keys:
-        await ObjectStorage(get_settings()).delete_many(sorted(set(keys)))
+        await ObjectStorage(get_settings()).delete_many(await _unreferenced_media(sorted(set(keys))))
 
 
 @router.callback_query(F.data == "chain:compose-cancel")
@@ -1813,7 +1840,7 @@ async def confirm_composer(callback: CallbackQuery, owner: Owner, state: FSMCont
         return
     if orphaned_keys:
         try:
-            await ObjectStorage(get_settings()).delete_many(orphaned_keys)
+            await ObjectStorage(get_settings()).delete_many(await _unreferenced_media(orphaned_keys))
         except Exception:
             logger.exception("Could not delete replaced composer media")
     await state.clear()
@@ -2023,7 +2050,7 @@ async def mutate_chain(callback: CallbackQuery, owner: Owner) -> None:
         return
     if action == "delete" and orphaned_keys:
         try:
-            await ObjectStorage(get_settings()).delete_many(orphaned_keys)
+            await ObjectStorage(get_settings()).delete_many(await _unreferenced_media(orphaned_keys))
         except Exception:
             logger.exception("Could not delete orphaned draft media step_id=%s", parts[3])
     await send_chain_editor(message, owner, version_id)

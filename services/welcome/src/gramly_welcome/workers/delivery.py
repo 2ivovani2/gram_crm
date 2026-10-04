@@ -9,7 +9,6 @@ import socket
 import uuid
 from datetime import UTC, datetime
 from functools import partial
-from time import monotonic
 from typing import Any
 
 from aiogram.exceptions import (
@@ -21,7 +20,7 @@ from aiogram.exceptions import (
 )
 from prometheus_client import start_http_server
 from redis.asyncio import Redis
-from sqlalchemy import and_, func, or_, select, update
+from sqlalchemy import and_, func, or_, select, text, update
 
 from ..audience import (
     claim_client_messages,
@@ -39,8 +38,9 @@ from ..broadcasts import (
 from ..channel_approval import approval_settings, channel_approval_enabled
 from ..commercial import access_for_owner
 from ..config import Settings, get_settings
+from ..content_service import ContentValidationError
 from ..crypto import TokenDecryptionError, TokenKeyring
-from ..db import session_factory
+from ..db import independent_session, session_factory
 from ..flow_delivery import (
     cancel_delivery_operations,
     claim_operation_batch,
@@ -63,6 +63,7 @@ from ..metrics import (
     JOIN_REQUEST_ACTIVATIONS,
     OLDEST_PENDING_AGE,
     QUEUE_DEPTH,
+    QUEUE_METRICS_UPDATED,
     ROTATION_RECOMMENDATIONS,
     URGENT_SCHEDULE_LAG,
     WORKER_ACTIVE,
@@ -123,7 +124,8 @@ logger = logging.getLogger(__name__)
 
 async def refresh_delivery_metrics() -> None:
     now = datetime.now(UTC)
-    async with session_factory() as session:
+    async with asyncio.timeout(2.5), independent_session() as session, session.begin():
+        await session.execute(text("SET LOCAL statement_timeout = '2s'"))
         actionable = or_(
             and_(
                 DeliveryOperation.status.in_(("scheduled", "retry")),
@@ -144,6 +146,32 @@ async def refresh_delivery_metrics() -> None:
     QUEUE_DEPTH.labels("delivery_operation", "actionable").set(int(size or 0))
     age = max(0.0, (now - oldest).total_seconds()) if oldest is not None else 0.0
     OLDEST_PENDING_AGE.labels("delivery_operation").set(age)
+    QUEUE_METRICS_UPDATED.labels("delivery").set_to_current_time()
+
+
+async def delivery_metrics_loop(stopping: asyncio.Event) -> None:
+    # Initialize a stale sample so monitoring can detect cold/failed diagnostics.
+    QUEUE_METRICS_UPDATED.labels("delivery")
+    while not stopping.is_set():
+        try:
+            await refresh_delivery_metrics()
+        except Exception as exc:
+            logger.warning("Delivery metrics refresh failed class=%s", type(exc).__name__)
+        try:
+            await asyncio.wait_for(stopping.wait(), timeout=10)
+        except TimeoutError:
+            pass
+
+
+def _refill_order(
+    queues: list[tuple[str, Any, Any, Any]], cursors: dict[str, int],
+) -> list[tuple[str, Any, Any, Any]]:
+    ordered: list[tuple[str, Any, Any, Any]] = []
+    for lane in dict.fromkeys(queue[0] for queue in queues):
+        lane_queues = [queue for queue in queues if queue[0] == lane]
+        start = cursors.get(lane, 0) % len(lane_queues)
+        ordered.extend(lane_queues[start:] + lane_queues[:start])
+    return ordered
 
 
 def _retry_delay(attempts: int) -> int:
@@ -234,8 +262,15 @@ async def _process_broadcast_recipient(
     keyring: TokenKeyring,
     storage: ObjectStorage,
 ) -> None:
-    async with session_factory() as session:
-        context = await load_broadcast_context(session, recipient_id)
+    try:
+        async with session_factory() as session:
+            context = await load_broadcast_context(session, recipient_id)
+    except ContentValidationError:
+        async with session_factory() as session:
+            await finish_broadcast_recipient(
+                session, recipient_id, worker_id, status="failed", error="media_unavailable"
+            )
+        return
     if context is None:
         async with session_factory() as session:
             await finish_broadcast_recipient(
@@ -1047,10 +1082,10 @@ async def serve() -> None:
     WORKER_ACTIVE.labels("delivery").inc()
     health = WorkerHealth({"delivery": 150})
     server = health.start()
-    next_metrics_refresh = 0.0
     common: dict[str, Any] = {"worker_id": worker_id, "settings": settings, "limiter": limiter, "keyring": keyring}
-    # Short-lived join-request targets go first. Broadcast recipients have no
-    # Telegram delivery window and are deliberately handled after greetings.
+    # Urgent work retains lane priority. Rotate queues within each lane after
+    # successful claims so one continuously busy queue cannot consume every
+    # newly available slot; each claim still preserves deadline/per-bot order.
     enabled_lanes = {lane.strip() for lane in settings.delivery_lanes.split(",") if lane.strip()}
     queues: list[tuple[str, Any, Any, Any]] = [
         (
@@ -1082,15 +1117,11 @@ async def serve() -> None:
     ]
     queues = [queue for queue in queues if queue[0] in enabled_lanes]
     in_flight: set[asyncio.Task[None]] = set()
+    queue_cursors: dict[str, int] = {}
+    sampling = asyncio.create_task(delivery_metrics_loop(stopping)) if "urgent" in enabled_lanes else None
     try:
         while not stopping.is_set():
             health.mark("delivery")
-            if "urgent" in enabled_lanes and monotonic() >= next_metrics_refresh:
-                try:
-                    await refresh_delivery_metrics()
-                except Exception as exc:
-                    logger.warning("Delivery metrics refresh failed class=%s", type(exc).__name__)
-                next_metrics_refresh = monotonic() + 10
             finalized_albums: list[tuple[int, int, int, int]] = []
             if "urgent" in enabled_lanes:
                 try:
@@ -1135,7 +1166,7 @@ async def serve() -> None:
             DELIVERY_INFLIGHT.labels(",".join(sorted(enabled_lanes))).set(len(in_flight))
             available = settings.delivery_concurrency - len(in_flight)
             per_queue_quota = max(1, settings.delivery_concurrency // max(1, len(queues)))
-            for _lane, model, claim, handler in queues:
+            for lane, model, claim, handler in _refill_order(queues, queue_cursors):
                 if stopping.is_set():
                     break
                 if available <= 0:
@@ -1149,6 +1180,9 @@ async def serve() -> None:
                             limit=min(available, settings.worker_batch_size, per_queue_quota),
                             lease_seconds=settings.lease_seconds,
                         )
+                    if items:
+                        lane_models = [queue[1] for queue in queues if queue[0] == lane]
+                        queue_cursors[lane] = (lane_models.index(model) + 1) % len(lane_models)
                     for item in items:
                         worked = True
                         in_flight.add(
@@ -1172,6 +1206,9 @@ async def serve() -> None:
                 except TimeoutError:
                     pass
     finally:
+        if sampling is not None:
+            sampling.cancel()
+            await asyncio.gather(sampling, return_exceptions=True)
         if in_flight:
             await asyncio.gather(*in_flight, return_exceptions=True)
         DELIVERY_INFLIGHT.labels(",".join(sorted(enabled_lanes))).set(0)

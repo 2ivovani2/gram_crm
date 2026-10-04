@@ -20,7 +20,7 @@ from sqlalchemy import and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .bot_ui import plain_markup, plain_text
-from .db import engine
+from .db import owner_engine
 from .metrics import OWNER_REPLIES, OWNER_RESPONSE_LATENCY
 from .models import InboxEvent, OwnerControlState, OwnerReply
 from .owner_actions import ACTOR_LOCK
@@ -37,7 +37,7 @@ async def deliver_next_reply(bot: Bot) -> bool:
     now = datetime.now(UTC)
     # Hold the connection explicitly: pool check-in must not leak a session
     # advisory lock to an unrelated request between the two commits.
-    async with engine.connect() as connection:
+    async with owner_engine().connect() as connection:
         actor: int | None = None
         try:
             async with AsyncSession(bind=connection, expire_on_commit=False) as session:

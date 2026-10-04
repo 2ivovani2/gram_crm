@@ -6,17 +6,19 @@ import json
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import func, select, text
+from sqlalchemy import and_, case, func, or_, select, text
 
 from .db import independent_session
 from .metrics import VIEW_HELLO_PAUSED
 from .models import (
+    ClientMessage,
     DeliveryOperation,
     GreetingDelivery,
     InboxEvent,
     InboxSource,
     JoinRequest,
     JoinRequestActivation,
+    OwnerReply,
 )
 from .queue_metrics import diagnostic_redis
 
@@ -50,15 +52,32 @@ async def hello_is_delayed() -> bool:
             InboxEvent.bot_id.is_(None), InboxEvent.source_key == "interface",
             InboxEvent.status.in_(("pending", "retry", "processing")),
         ))
-        dates = [oldest, owner]
+        replies = await session.scalar(select(func.min(case(
+            (OwnerReply.status == "sending", OwnerReply.lease_expires_at),
+            else_=OwnerReply.available_at,
+        ))).where(or_(
+            and_(OwnerReply.status.in_(("pending", "retry")), OwnerReply.available_at <= now),
+            and_(OwnerReply.status == "sending", OwnerReply.lease_expires_at < now),
+        )))
+        expired_clients = await session.scalar(select(func.min(InboxEvent.lease_expires_at)).where(
+            InboxEvent.bot_id.is_not(None), InboxEvent.source_key != "view",
+            InboxEvent.status == "processing", InboxEvent.lease_expires_at < now,
+        ))
+        dates = [oldest, owner, replies, expired_clients]
         for model, statuses in (
+            (ClientMessage, ("scheduled", "retry")),
             (DeliveryOperation, ("scheduled", "retry")),
             (GreetingDelivery, ("scheduled", "retry")),
             (JoinRequest, ("scheduled",)),
             (JoinRequestActivation, ("pending",)),
         ):
-            dates.append(await session.scalar(select(func.min(model.due_at)).where(
-                model.status.in_(statuses), model.due_at <= now,
+            dates.append(await session.scalar(select(func.min(case(
+                (model.status == "processing", model.lease_expires_at), else_=model.due_at,
+            ))).where(
+                or_(
+                    and_(model.status.in_(statuses), model.due_at <= now),
+                    and_(model.status == "processing", model.lease_expires_at < now),
+                ),
             )))
     return any((now - date).total_seconds() > 5 for date in dates if date is not None)
 

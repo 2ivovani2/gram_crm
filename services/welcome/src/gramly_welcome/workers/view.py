@@ -16,12 +16,13 @@ from collections import defaultdict
 from datetime import UTC, datetime, timedelta
 
 from prometheus_client import start_http_server
-from sqlalchemy import func, select
+from sqlalchemy import func, select, text
 
 from ..config import get_settings
-from ..db import session_factory
+from ..db import independent_session, session_factory
 from ..hello_capacity import view_capacity_available
 from ..metrics import (
+    QUEUE_METRICS_UPDATED,
     VIEW_COLLECTION_FAILURES,
     VIEW_LAST_SUCCESS_AGE,
     VIEW_QUEUE_AGE,
@@ -41,7 +42,8 @@ VIEW_TIMEOUT_SECONDS = 900
 
 async def refresh_view_metrics() -> None:
     now = datetime.now(UTC)
-    async with session_factory() as session:
+    async with asyncio.timeout(2.5), independent_session() as session, session.begin():
+        await session.execute(text("SET LOCAL statement_timeout = '2s'"))
         pending, due_at = (
             await session.execute(
                 select(InboxSource.pending_count, InboxSource.next_available_at).where(
@@ -74,6 +76,7 @@ async def refresh_view_metrics() -> None:
         (value for value in (due_at if pending else None, expired_at) if value is not None and value <= now),
         default=None,
     )
+    QUEUE_METRICS_UPDATED.labels("view").set_to_current_time()
     VIEW_QUEUE_DEPTH.set(int(pending or 0) + int(expired or 0))
     VIEW_QUEUE_AGE.set((now - oldest_due).total_seconds() if oldest_due is not None else 0)
     VIEW_COLLECTION_FAILURES.set(int(failures or 0))
@@ -160,6 +163,7 @@ async def serve() -> None:
 
     heartbeat_task = asyncio.create_task(heartbeat())
     async def metrics_loop() -> None:
+        QUEUE_METRICS_UPDATED.labels("view")
         while not stopping.is_set():
             try:
                 await refresh_view_metrics()

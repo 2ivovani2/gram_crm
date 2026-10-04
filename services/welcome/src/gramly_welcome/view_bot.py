@@ -14,6 +14,7 @@ import logging
 import re
 import secrets
 from collections.abc import Sequence
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
 from typing import Any, cast
@@ -1189,6 +1190,10 @@ async def _analyze_private(chat_id: int, owner_id: int, channel_id: int, *, post
                            send_card: bool = True, send_errors: bool = True) -> bool:
     from .models import ViewPrivateChannel
 
+    if not await _reserve_analysis(owner_id):
+        if send_errors:
+            await _send(chat_id, "Слишком частые запросы. Повторите анализ через 10 секунд.")
+        return False
     if not await analytics_available():
         if send_errors:
             await _send(chat_id, "<b>Анализ временно приостановлен</b>\nРабочих аккаунтов меньше трёх.",
@@ -1226,7 +1231,13 @@ async def _analyze_private(chat_id: int, owner_id: int, channel_id: int, *, post
     return False
 
 
+_analysis_reservations: ContextVar[set[int] | None] = ContextVar("view_analysis_reservations", default=None)
+
+
 async def _reserve_analysis(owner_id: int) -> bool:
+    reservations = _analysis_reservations.get()
+    if reservations is not None and owner_id in reservations:
+        return True
     now = datetime.now(UTC)
     async with session_factory() as session, session.begin():
         await session.execute(
@@ -1243,6 +1254,8 @@ async def _reserve_analysis(owner_id: int) -> bool:
             return False
         state.last_analysis_at = now
         state.updated_at = now
+        if reservations is not None:
+            reservations.add(owner_id)
         return True
 
 
@@ -1437,6 +1450,9 @@ async def _handle_collection_text(chat_id: int, owner_id: int, text: str) -> boo
         if len(names) + len(invites) != 1:
             await _send(chat_id, "Отправьте одну публичную ссылку, @username или приглашение закрытого канала.")
             return True
+        if not await _reserve_analysis(owner_id):
+            await _send(chat_id, "Слишком частые запросы. Повторите анализ через 10 секунд.")
+            return True
         if invites:
             if not await analytics_available():
                 await _send(chat_id, "Аналитика временно приостановлена: рабочих аккаунтов меньше трёх.")
@@ -1532,6 +1548,16 @@ async def _send_hello_promo(chat_id: int) -> None:
 
 
 async def process_view_update(payload: dict[str, Any]) -> None:
+    # One admission per Telegram update, shared by every member of a bounded
+    # mixed public/private batch. Different updates still contend in PostgreSQL.
+    token = _analysis_reservations.set(set())
+    try:
+        await _process_view_update(payload)
+    finally:
+        _analysis_reservations.reset(token)
+
+
+async def _process_view_update(payload: dict[str, Any]) -> None:
     message = payload.get("message")
     callback = payload.get("callback_query")
     if not isinstance(message, dict) and not isinstance(callback, dict):

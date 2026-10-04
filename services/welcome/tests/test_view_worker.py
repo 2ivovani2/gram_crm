@@ -4,7 +4,7 @@ import asyncio
 from collections.abc import Awaitable
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
-from typing import cast
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -64,7 +64,12 @@ async def test_view_metrics_separate_pending_work_from_collection_failures(
         async def __aexit__(self, *_args: object) -> None:
             return None
 
+        def begin(self) -> Any:
+            return self
+
         async def execute(self, _query: object) -> SimpleNamespace:
+            if str(_query).startswith("SET LOCAL"):
+                return SimpleNamespace()
             self.calls += 1
             row = (2, now - timedelta(seconds=30)) if self.calls == 1 else (1, now - timedelta(seconds=40))
             return SimpleNamespace(
@@ -76,7 +81,7 @@ async def test_view_metrics_separate_pending_work_from_collection_failures(
             self.calls += 1
             return 3 if self.calls == 3 else now - timedelta(minutes=4)
 
-    monkeypatch.setattr(view, "session_factory", Session)
+    monkeypatch.setattr(view, "independent_session", Session)
     await view.refresh_view_metrics()
 
     assert VIEW_QUEUE_DEPTH._value.get() == 3

@@ -41,6 +41,8 @@ class Settings(BaseSettings):
     owner_concurrency: int = Field(default=4, ge=1, le=16)
     database_pool_size: int = Field(default=4, ge=1, le=50)
     database_max_overflow: int = Field(default=2, ge=0, le=50)
+    owner_database_url: str = ""
+    owner_database_pool_size: int = Field(default=8, ge=4, le=16)
     raw_event_retention_days: int = Field(default=7, ge=1, le=30)
     technical_retention_days: int = Field(default=180, ge=7, le=730)
     token_encryption_keys: str = ""

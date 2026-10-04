@@ -50,4 +50,3 @@ STORAGES["staticfiles"] = {
 
 # Dev bot link overrides (points to local dev server via ngrok)
 CRM_URL  = f"https://{_ngrok_domain}/crm/login/" if _ngrok_domain else "http://localhost:8000/crm/login/"
-DOCS_URL = "https://docs.gramly.tech/"

@@ -35,7 +35,6 @@ CSRF_COOKIE_DOMAIN = None
 
 # Bot-facing URLs for CRM and docs links
 CRM_URL  = f"https://crm.{_domain}/crm/login/"
-DOCS_URL = f"https://docs.{_domain}/"
 
 # Telegram Login Widget (CRM): same COOP fix as dev — popup must postMessage back.
 # Only needed if COOP is being set; Django's default is same-origin which breaks it.

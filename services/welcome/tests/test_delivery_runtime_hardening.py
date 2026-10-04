@@ -1,0 +1,152 @@
+from __future__ import annotations
+
+import asyncio
+from datetime import UTC, datetime, timedelta
+from time import monotonic
+from types import SimpleNamespace
+from typing import Any
+from unittest.mock import AsyncMock
+
+import pytest
+from redis.asyncio import Redis
+
+from gramly_welcome.crypto import TokenKeyring
+from gramly_welcome.metrics import OLDEST_PENDING_AGE, QUEUE_DEPTH, QUEUE_METRICS_UPDATED
+from gramly_welcome.telegram_client import telegram_clients
+from gramly_welcome.workers import delivery
+
+
+class Transaction:
+    async def __aenter__(self) -> None:
+        return None
+
+    async def __aexit__(self, *_: object) -> None:
+        return None
+
+
+class Session:
+    async def __aenter__(self) -> Session:
+        return self
+
+    async def __aexit__(self, *_: object) -> None:
+        return None
+
+    def begin(self) -> Transaction:
+        return Transaction()
+
+
+@pytest.mark.parametrize("metrics_fail", [False, True])
+async def test_one_free_slot_rotates_continuously_busy_urgent_queues(
+    monkeypatch: pytest.MonkeyPatch, metrics_fail: bool,
+) -> None:
+    sampled, cancelled = asyncio.Event(), asyncio.Event()
+    processed: list[str] = []
+    claims: list[tuple[str, int]] = []
+    stop_callbacks: list[Any] = []
+    active, maximum = 0, 0
+
+    async def sample() -> None:
+        sampled.set()
+        if metrics_fail:
+            raise TimeoutError()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    def make_claim(name: str) -> Any:
+        async def claim(_session: Any, **kwargs: Any) -> list[Any]:
+            await sampled.wait()
+            claims.append((name, kwargs["limit"]))
+            # Every queue is continuously busy, including the first queue.
+            return [SimpleNamespace(id=len(claims))]
+        return claim
+
+    def make_handler(name: str) -> Any:
+        async def handler(_id: int, **kwargs: Any) -> None:
+            nonlocal active, maximum
+            active += 1
+            maximum = max(maximum, active)
+            await asyncio.sleep(0)
+            processed.append(name)
+            active -= 1
+            if len(processed) == 8:
+                stop_callbacks[0]()
+        return handler
+
+    async def leased(operation: Any, *_args: Any) -> None:
+        await operation
+
+    settings = SimpleNamespace(
+        valkey_url="redis://invalid", bot_rate_limit_per_second=28,
+        chat_rate_limit_per_second=1, urgent_rate_reserve_per_second=8,
+        token_encryption_keys="unused", delivery_lanes="urgent", delivery_concurrency=1,
+        worker_batch_size=100, lease_seconds=180, worker_poll_seconds=0.01,
+    )
+    redis = SimpleNamespace(aclose=AsyncMock())
+    monkeypatch.setattr(delivery, "get_settings", lambda: settings)
+    monkeypatch.setattr(Redis, "from_url", lambda *_args, **_kwargs: redis)
+    monkeypatch.setattr(delivery, "TelegramRateLimiter", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(delivery, "ObjectStorage", lambda *_args: object())
+    monkeypatch.setattr(TokenKeyring, "parse", lambda *_args: object())
+    monkeypatch.setattr(delivery, "WorkerHealth", lambda *_args: SimpleNamespace(
+        start=lambda: SimpleNamespace(shutdown=lambda: None), mark=lambda *_args, **_kwargs: None,
+    ))
+    monkeypatch.setattr(asyncio.get_running_loop(), "add_signal_handler", lambda _signal, callback: stop_callbacks.append(callback))
+    monkeypatch.setattr(delivery, "session_factory", Session)
+    monkeypatch.setattr(delivery, "finalize_due_albums", AsyncMock(return_value=[]))
+    monkeypatch.setattr(delivery, "refresh_delivery_metrics", sample)
+    monkeypatch.setattr(delivery, "run_leased", leased)
+    monkeypatch.setattr(telegram_clients, "close", AsyncMock())
+    for name, claim_name, handler_name in (
+        ("operation", "claim_operation_batch", "_process_operation"),
+        ("greeting", "claim_delivery_batch", "_process_delivery"),
+        ("join", "claim_join_request_batch", "_process_join_request"),
+        ("activation", "claim_activation_batch", "_process_activation"),
+    ):
+        monkeypatch.setattr(delivery, claim_name, make_claim(name))
+        monkeypatch.setattr(delivery, handler_name, make_handler(name))
+
+    await asyncio.wait_for(delivery.serve(), timeout=1)
+
+    assert processed == ["operation", "greeting", "join", "activation"] * 2
+    assert maximum == 1
+    assert all(limit == 1 for _name, limit in claims)
+    assert metrics_fail or cancelled.is_set()
+    redis.aclose.assert_awaited_once()
+
+
+async def test_delivery_metrics_have_sql_and_wall_bounds_and_preserve_last_sample(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    statements = []
+    now = datetime.now(UTC)
+
+    class MetricSession(Session):
+        async def execute(self, statement: Any) -> Any:
+            statements.append(str(statement))
+            if len(statements) == 1:
+                return None
+            return SimpleNamespace(one=lambda: (3, now - timedelta(seconds=10)))
+
+    monkeypatch.setattr(delivery, "independent_session", MetricSession)
+    # A contextual owner session must never be used for diagnostics.
+    monkeypatch.setattr(delivery, "session_factory", lambda: pytest.fail("contextual session used"))
+    await delivery.refresh_delivery_metrics()
+    assert statements[0] == "SET LOCAL statement_timeout = '2s'"
+    assert QUEUE_DEPTH.labels("delivery_operation", "actionable")._value.get() == 3
+    assert OLDEST_PENDING_AGE.labels("delivery_operation")._value.get() >= 10
+    updated = QUEUE_METRICS_UPDATED.labels("delivery")._value.get()
+    assert updated > 0
+
+    class StalledSession(Session):
+        async def execute(self, _statement: Any) -> Any:
+            await asyncio.Event().wait()
+
+    monkeypatch.setattr(delivery, "independent_session", StalledSession)
+    start = monotonic()
+    with pytest.raises(TimeoutError):
+        await delivery.refresh_delivery_metrics()
+    assert 2.4 <= monotonic() - start < 3.5
+    assert QUEUE_DEPTH.labels("delivery_operation", "actionable")._value.get() == 3
+    assert QUEUE_METRICS_UPDATED.labels("delivery")._value.get() == updated

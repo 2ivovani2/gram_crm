@@ -15,7 +15,8 @@ from typing import Any
 from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 
-from .db import independent_session, owner_transaction
+from .db import owner_session as independent_session
+from .db import owner_transaction
 from .models import OwnerAction, OwnerControlState, OwnerReply
 
 

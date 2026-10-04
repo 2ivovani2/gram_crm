@@ -36,7 +36,7 @@ def get_admin_main_menu(access=None) -> InlineKeyboardMarkup:
     from django.conf import settings
     from apps.control.bot.keyboards import CtrlAdminCB, CtrlWorkerCB, CtrlAccountantCB
     crm_url  = getattr(settings, "CRM_URL",  "https://gramly.tech/crm/login/")
-    docs_url = getattr(settings, "DOCS_URL", "https://gramly.tech/docs/")
+    docs_url = getattr(settings, "DOCS_URL", "")
 
     b = InlineKeyboardBuilder()
     allows = access.allows if access is not None else lambda code: False
@@ -58,7 +58,8 @@ def get_admin_main_menu(access=None) -> InlineKeyboardMarkup:
     if allows("employees.view"):
         b.button(text="👥 Пользователи", callback_data=AdminMenuCallback(section="users"))
     b.button(text="📊 CRM", url=crm_url)
-    b.button(text="📖 Документация", url=docs_url)
+    if docs_url:
+        b.button(text="📖 Документация", url=docs_url)
     b.adjust(1)
     return b.as_markup()
 

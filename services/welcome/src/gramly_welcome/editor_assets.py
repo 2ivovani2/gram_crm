@@ -21,6 +21,14 @@ from sqlalchemy import select
 from .admin_api import AdminDep
 from .app_api import CsrfUserDep, CurrentUserDep, SessionDep, SettingsDep
 from .catalog_media import store_media
+from .media_quota import (
+    finish_upload,
+    preserve_failed_upload,
+    release_upload,
+    reserve_upload,
+    stage_upload,
+    upload_slots,
+)
 from .models import ContentAttachment, ContentFlow, ContentFlowVersion, ContentStep, EditorMedia, ManagedBot
 from .storage import ObjectStorage
 
@@ -32,10 +40,27 @@ admin_router = APIRouter(prefix="/api/admin/v1/editor", tags=["editor-assets"])
 async def upload_owner_media(
     request: Request, user: CsrfUserDep, session: SessionDep, settings: SettingsDep
 ) -> dict[str, Any]:
-    media_id = uuid.uuid4()
-    descriptor = await store_media(request, settings, prefix=f"editor/{user.auth.owner.id}/{media_id.hex}")
-    session.add(EditorMedia(id=media_id, owner_id=user.auth.owner.id, descriptor=descriptor))
-    await session.commit()
+    # Commit authentication reads before the independent quota transaction.
+    owner_id = user.auth.owner.id
+    await session.rollback()
+    limit = min(settings.media_max_bytes, 20 * 1024 * 1024)
+    declared = request.headers.get("content-length", "")
+    reservation = int(declared) if declared.isdigit() and 0 < int(declared) <= limit else limit
+    media_id = await reserve_upload(owner_id, reservation)
+    descriptor = None
+    async def track_upload(value: dict[str, Any]) -> None:
+        await stage_upload(media_id, value)
+    try:
+        async with upload_slots, asyncio.timeout(120):
+            descriptor = await store_media(request, settings, prefix=f"editor/{owner_id}/{media_id.hex}",
+                                           before_upload=track_upload)
+            await finish_upload(media_id, descriptor)
+    except BaseException:
+        if descriptor is not None:
+            await preserve_failed_upload(media_id, descriptor)
+        else:
+            await release_upload(media_id)
+        raise
     return {**descriptor, "media_id": str(media_id), "preview_url": f"/api/v1/editor/media/{media_id}"}
 
 
@@ -71,7 +96,7 @@ async def owner_asset(
     media_id: uuid.UUID, user: CurrentUserDep, session: SessionDep, settings: SettingsDep
 ) -> StreamingResponse:
     asset = await session.get(EditorMedia, media_id)
-    if asset is None or asset.owner_id != user.auth.owner.id:
+    if asset is None or asset.owner_id != user.auth.owner.id or asset.upload_status != "ready":
         raise HTTPException(404, "Файл недоступен")
     return await stream_asset(asset.descriptor, settings)
 

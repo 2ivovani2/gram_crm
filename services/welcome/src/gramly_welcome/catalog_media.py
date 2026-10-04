@@ -3,7 +3,7 @@ import asyncio
 import hashlib
 import re
 import tempfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 from urllib.parse import unquote
 
@@ -49,7 +49,8 @@ async def upload_media(request: Request, _admin: MutationAdminDep, settings: Set
 
 
 async def store_media(request: Request, settings: Any, media_type: str = "auto",
-                      prefix: str = "catalog/uploads") -> dict[str, Any]:
+                      prefix: str = "catalog/uploads",
+                      before_upload: Callable[[dict[str, Any]], Awaitable[None]] | None = None) -> dict[str, Any]:
     limit = min(MAX_BYTES, settings.media_max_bytes)
     declared = request.headers.get("content-length", "")
     if declared.isdigit() and int(declared) > limit:
@@ -74,15 +75,25 @@ async def store_media(request: Request, settings: Any, media_type: str = "auto",
         if selected not in kinds:
             raise HTTPException(422, "Тип сообщения не соответствует формату файла")
         key = f"{prefix}/{digest.hexdigest()}.{ext}"
+        descriptor = {"media_type": selected, "storage_key": key, "original_name": original_name or f"media.{ext}",
+                      "mime_type": mime, "size": size, "payload": {}}
+        if before_upload is not None:
+            await before_upload(descriptor)
         handle.seek(0)
         storage = ObjectStorage(settings)
         try:
-            await asyncio.to_thread(storage.client.upload_fileobj, handle, storage.bucket, key,
-                                    ExtraArgs={"ContentType": mime})
+            upload = asyncio.create_task(asyncio.to_thread(
+                storage.client.upload_fileobj, handle, storage.bucket, key, ExtraArgs={"ContentType": mime},
+            ))
+            try:
+                await asyncio.shield(upload)
+            except BaseException:
+                # Keep file and quota alive until the S3 thread has stopped.
+                await asyncio.gather(upload, return_exceptions=True)
+                raise
         except Exception:
             raise HTTPException(503, "Хранилище временно недоступно. Повторите загрузку.") from None
-    return {"media_type": selected, "storage_key": key, "original_name": original_name or f"media.{ext}",
-            "mime_type": mime, "size": size, "payload": {}}
+    return descriptor
 
 
 @router.get("/{filename}")

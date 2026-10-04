@@ -54,7 +54,7 @@ INSTALLED_APPS = DJANGO_APPS + THIRD_PARTY_APPS + LOCAL_APPS
 MIDDLEWARE = [
     "django.middleware.security.SecurityMiddleware",
     "whitenoise.middleware.WhiteNoiseMiddleware",  # must be directly after SecurityMiddleware
-    "apps.common.middleware.PrivateAccessGateMiddleware",
+    "apps.common.middleware.PublicSurfaceMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
@@ -266,7 +266,7 @@ CHANNELS_DB_URL = env(
 )
 
 # Full URL to the worker spam guide in docs (button in bot main menu)
-DOCS_GUIDE_URL = env("DOCS_GUIDE_URL", default="https://docs.gramly.tech/")
+DOCS_GUIDE_URL = env("DOCS_GUIDE_URL", default="")
 
 # ── Channel subscription gate ─────────────────────────────────────────────────
 # Username (with @) for public channels, or numeric ID for private channels.

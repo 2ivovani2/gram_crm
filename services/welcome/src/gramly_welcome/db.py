@@ -3,6 +3,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
+from functools import lru_cache
 
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
@@ -44,6 +45,24 @@ class ApplicationSession(AsyncSession):
 
 
 independent_session = async_sessionmaker(engine, class_=ApplicationSession, expire_on_commit=False)
+
+
+@lru_cache
+def owner_engine() -> AsyncEngine:
+    current = get_settings()
+    if not current.owner_database_url:
+        if current.separate_owner_worker:
+            raise RuntimeError("Owner worker requires WELCOME_OWNER_DATABASE_URL pointing to direct primary")
+        return engine
+    return build_engine(current.model_copy(update={
+        "database_url": current.owner_database_url,
+        "database_pool_size": current.owner_database_pool_size,
+        "database_max_overflow": 0,
+    }))
+
+
+def owner_session() -> ApplicationSession:
+    return ApplicationSession(owner_engine(), expire_on_commit=False)
 
 
 @asynccontextmanager

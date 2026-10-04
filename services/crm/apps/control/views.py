@@ -16,6 +16,7 @@ from django.utils import timezone
 from django.db.models import Count, Sum, Q, F
 from django.db import transaction
 
+from apps.common.redirects import local_return_url
 from apps.crm.views import CRMPermissionMixin
 from apps.crm.access import has_permission
 from apps.users.models import User, UserRole, UserStatus
@@ -883,7 +884,7 @@ class UserEditView(AdminOnlyMixin, View):
 
         user = get_object_or_404(User, pk=pk)
         action = request.POST.get("action")
-        next_url = request.POST.get("next", "control:users")
+        next_url = local_return_url(request, "control:users")
 
         if action in {"set_role", "set_crm_role"}:
             messages.info(request, "Роль и индивидуальные права изменяются только в форме управления доступом.")

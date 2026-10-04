@@ -275,8 +275,8 @@ async def save_editor(
                         }
                     )
                 elif raw.get("media_id"):
-                    asset = await session.get(EditorMedia, uuid.UUID(str(raw["media_id"])))
-                    if asset is None or asset.owner_id != owner_id:
+                    asset = await session.get(EditorMedia, uuid.UUID(str(raw["media_id"])), with_for_update=True)
+                    if asset is None or asset.owner_id != owner_id or asset.upload_status != "ready":
                         raise ValueError("Файл недоступен")
                     media.append(deepcopy(asset.descriptor))
                 else:

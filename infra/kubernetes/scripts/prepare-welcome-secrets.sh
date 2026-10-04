@@ -109,6 +109,7 @@ fi
 
 database_host=gramly-welcome-pooler.gramly-crm.svc.cluster.local
 runtime_args=(
+  "--from-literal=WELCOME_OWNER_DATABASE_URL=postgresql+asyncpg://${database_user}:${database_password}@gramly-crm-postgres-rw.gramly-crm.svc.cluster.local:5432/${database_name}?ssl=require&prepared_statement_cache_size=0"
   "--from-literal=WELCOME_DATABASE_URL=postgresql+asyncpg://${database_user}:${database_password}@${database_host}:5432/${database_name}?ssl=require&prepared_statement_cache_size=0"
   "--from-literal=WELCOME_KEDA_DATABASE_URL=postgresql://${database_user}:${database_password}@${database_host}:5432/${database_name}?sslmode=require"
   "--from-literal=WELCOME_INTERFACE_BOT_TOKEN=${WELCOME_INTERFACE_BOT_TOKEN:-}"

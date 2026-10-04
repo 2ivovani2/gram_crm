@@ -1,8 +1,7 @@
 """
 Django async view that receives Telegram webhook updates.
 
-Security: verifies X-Telegram-Bot-Api-Secret-Token header when
-TELEGRAM_WEBHOOK_SECRET is set in settings.
+Security: requires a configured secret and verifies the Telegram secret header.
 
 Async view requires Django >= 4.1 + uvicorn (or any ASGI server).
 """
@@ -26,11 +25,11 @@ class TelegramWebhookView(View):
 
     async def post(self, request, *args, **kwargs) -> JsonResponse:
         # ── Secret token verification ─────────────────────────────────────────
-        if settings.TELEGRAM_WEBHOOK_SECRET:
-            received = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
-            if not hmac.compare_digest(received, settings.TELEGRAM_WEBHOOK_SECRET):
-                logger.warning("Webhook: invalid secret token from %s", request.META.get("REMOTE_ADDR"))
-                return HttpResponseForbidden("Invalid secret token")
+        received = request.headers.get("X-Telegram-Bot-Api-Secret-Token", "")
+        if not settings.TELEGRAM_WEBHOOK_SECRET or not hmac.compare_digest(
+            received, settings.TELEGRAM_WEBHOOK_SECRET
+        ):
+            return HttpResponseForbidden("Invalid secret token")
 
         # ── Parse update ──────────────────────────────────────────────────────
         try:

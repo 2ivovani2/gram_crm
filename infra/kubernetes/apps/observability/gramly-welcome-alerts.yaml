@@ -32,7 +32,7 @@ spec:
           labels: {severity: critical}
           annotations: {summary: "Gramly Hello owner actions repeatedly fail"}
         - alert: GramlyWelcomeQueueMetricsStale
-          expr: time() - max by(kind)(welcome_queue_metrics_updated_seconds{namespace="gramly-welcome"}) > 600
+          expr: max by(kind)(time() - welcome_queue_metrics_updated_seconds{namespace="gramly-welcome"}) > 600
           for: 1m
           labels: {severity: warning}
           annotations: {summary: "Hello queue diagnostics are stale"}
