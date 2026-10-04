@@ -423,6 +423,13 @@ async def run(args: argparse.Namespace) -> None:
         telegram_failure_until = time.monotonic()+2
         injected_faults.append("Telegram network outage2s")
         await asyncio.sleep(5)
+        if args.valkey_pause_mode == "commands":
+            # The same loopback-only stand can run without a Docker socket.
+            # ALL blocks command processing and automatically expires in 2s.
+            await redis.execute_command("CLIENT", "PAUSE", 2000, "ALL")
+            injected_faults.append("Dedicated Valkey command processing unavailable2s")
+            await asyncio.sleep(2)
+            return
         inspect = await asyncio.create_subprocess_exec("docker","inspect","gramly-chain-load-valkey",
             stdout=asyncio.subprocess.PIPE)
         output, _ = await inspect.communicate()
@@ -599,6 +606,8 @@ if __name__ == "__main__":
     parser.add_argument("--seconds",type=int,default=3600)
     parser.add_argument("--burst-seconds",type=int,default=600)
     parser.add_argument("--no-faults",action="store_true",help="Separate healthy-capacity measurement; failure test remains required")
+    parser.add_argument("--valkey-pause-mode", choices=("container", "commands"), default="container",
+                        help="Isolated stand fault injection; commands mode needs no Docker socket")
     parser.add_argument("--plan",choices=("business","free"),default="business",help="Free adds a sixth advertising operation")
     parser.add_argument("--delivery-pool-size",type=int,choices=(4,8,16),default=4,help="Isolated pool measurement; production pool is unchanged")
     parser.add_argument("--delivery-replicas",type=int,choices=(2,4),default=2,help="Local measurement within existing KEDA limits; production replica settings are unchanged")
@@ -606,8 +615,13 @@ if __name__ == "__main__":
     logging.basicConfig(level=logging.ERROR)
     source_digest = hashlib.sha256()
     source_root = Path(__file__).resolve().parents[2]
-    for source in sorted((source_root/"services/welcome/src").rglob("*.py")) + [source_root/"services/welcome/pyproject.toml", Path(__file__).resolve()]:
-        source_digest.update(str(source.relative_to(source_root)).encode())
+    project_root = source_root / "services/welcome"
+    if not (project_root / "pyproject.toml").is_file():
+        project_root = source_root  # Production image keeps src/ and pyproject.toml in /app.
+    for source in sorted((project_root/"src").rglob("*.py")) + [project_root/"pyproject.toml", Path(__file__).resolve()]:
+        relative = (Path("ops/welcome/chain_load_test.py") if source == Path(__file__).resolve()
+                    else Path("services/welcome") / source.relative_to(project_root))
+        source_digest.update(str(relative).encode())
         source_digest.update(source.read_bytes())
     source_sha256 = source_digest.hexdigest()
     asyncio.run(run(parser.parse_args()))
