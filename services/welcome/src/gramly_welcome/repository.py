@@ -304,6 +304,10 @@ async def claim_delivery_batch(
     session: AsyncSession, *, worker_id: str, limit: int, lease_seconds: int
 ) -> list[GreetingDelivery]:
     now = datetime.now(UTC)
+    eligible = or_(
+        and_(GreetingDelivery.status.in_(("scheduled", "retry")), GreetingDelivery.due_at <= now),
+        and_(GreetingDelivery.status == "processing", GreetingDelivery.lease_expires_at < now),
+    )
     async with session.begin():
         ranked = (
             select(
@@ -315,18 +319,7 @@ async def claim_delivery_batch(
                 )
                 .label("bot_rank"),
             )
-            .where(
-                or_(
-                    and_(
-                        GreetingDelivery.status.in_(("scheduled", "retry")),
-                        GreetingDelivery.due_at <= now,
-                    ),
-                    and_(
-                        GreetingDelivery.status == "processing",
-                        GreetingDelivery.lease_expires_at < now,
-                    ),
-                )
-            )
+            .where(eligible)
             .subquery()
         )
         deliveries = list(
@@ -334,7 +327,7 @@ async def claim_delivery_batch(
                 await session.scalars(
                     select(GreetingDelivery)
                     .join(ranked, ranked.c.id == GreetingDelivery.id)
-                    .where(ranked.c.bot_rank <= 3)
+                    .where(ranked.c.bot_rank <= 3, eligible)
                     .order_by(GreetingDelivery.due_at, GreetingDelivery.id)
                     .limit(limit)
                     .with_for_update(of=GreetingDelivery, skip_locked=True)
@@ -434,6 +427,10 @@ async def claim_join_request_batch(
     session: AsyncSession, *, worker_id: str, limit: int, lease_seconds: int
 ) -> list[JoinRequest]:
     now = datetime.now(UTC)
+    eligible = or_(
+        and_(JoinRequest.status == "scheduled", JoinRequest.due_at <= now),
+        and_(JoinRequest.status == "processing", JoinRequest.lease_expires_at < now),
+    )
     async with session.begin():
         ranked = (
             select(
@@ -445,12 +442,7 @@ async def claim_join_request_batch(
                 )
                 .label("bot_rank"),
             )
-            .where(
-                or_(
-                    and_(JoinRequest.status == "scheduled", JoinRequest.due_at <= now),
-                    and_(JoinRequest.status == "processing", JoinRequest.lease_expires_at < now),
-                )
-            )
+            .where(eligible)
             .subquery()
         )
         requests = list(
@@ -458,7 +450,7 @@ async def claim_join_request_batch(
                 await session.scalars(
                     select(JoinRequest)
                     .join(ranked, ranked.c.id == JoinRequest.id)
-                    .where(ranked.c.bot_rank <= 3)
+                    .where(ranked.c.bot_rank <= 3, eligible)
                     .order_by(JoinRequest.due_at, JoinRequest.id)
                     .limit(limit)
                     .with_for_update(of=JoinRequest, skip_locked=True)

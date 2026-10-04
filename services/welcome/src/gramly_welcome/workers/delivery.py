@@ -7,7 +7,7 @@ import random
 import signal
 import socket
 import uuid
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from functools import partial
 from typing import Any
 
@@ -118,6 +118,13 @@ from ..telegram_delivery import (
 from ..telegram_errors import normalize_bad_request, normalize_delivery_error
 from .health import WorkerHealth
 from .leased import run_leased
+
+
+async def _record_invalid_bot_token(bot_id: int) -> None:
+    # Membership closure locks operations before recording bot diagnostics.
+    # Release the bot lock before this worker locks any operation/queue row.
+    async with session_factory() as session, session.begin():
+        await record_incident(session, bot_id, "invalid_bot_token")
 
 logger = logging.getLogger(__name__)
 
@@ -406,9 +413,9 @@ async def _process_activation(
             )
         JOIN_REQUEST_ACTIVATIONS.labels("retry").inc()
     except (TelegramForbiddenError, TelegramBadRequest, TelegramUnauthorizedError, TokenDecryptionError, ValueError) as exc:
+        if isinstance(exc, TelegramUnauthorizedError):
+            await _record_invalid_bot_token(context.bot.id)
         async with session_factory() as session:
-            if isinstance(exc, TelegramUnauthorizedError):
-                await record_incident(session, context.bot.id, "invalid_bot_token")
             await finish_activation_message(
                 session, activation_id, worker_id, success=False,
                 error=normalize_delivery_error(exc, temporary=True)
@@ -493,6 +500,7 @@ async def _process_operation(
             await finish_operation(session, operation_id, worker_id, success=False, error="invalid_bot_token")
         DELIVERY_ATTEMPTS.labels("operation_failed").inc()
         return
+    admission_started = datetime.now(UTC)
     try:
         allowed = await limiter.acquire(context.bot.id, context.target_chat_id)
     except RateLimitUnavailable:
@@ -526,6 +534,8 @@ async def _process_operation(
         DELIVERY_ATTEMPTS.labels("telegram_429").inc()
     except (TelegramForbiddenError, TelegramBadRequest, TelegramUnauthorizedError,
             MediaTooLargeError, TokenDecryptionError) as exc:
+        if isinstance(exc, TelegramUnauthorizedError):
+            await _record_invalid_bot_token(context.bot.id)
         async with session_factory() as session:
             request_closed = bool(await session.scalar(select(JoinRequest.id).where(
                 JoinRequest.welcome_delivery_id == context.delivery.id,
@@ -533,8 +543,6 @@ async def _process_operation(
             ).limit(1))) if context.delivery.target_chat_id is not None else False
             reason = normalize_delivery_error(exc, temporary=context.delivery.target_chat_id is not None,
                                               expired=context.target_expired, request_closed=request_closed)
-            if isinstance(exc, TelegramUnauthorizedError):
-                await record_incident(session, context.bot.id, "invalid_bot_token")
             # A membership update may have safely switched a known contact to
             # its permanent target while this request was in flight.
             latest = await session.get(FlowDelivery, context.delivery.id)
@@ -621,7 +629,11 @@ async def _process_operation(
             DELIVERY_ATTEMPTS.labels("operation_retry").inc()
     else:
         async with session_factory() as session:
-            await finish_operation(session, operation_id, worker_id, success=True)
+            # At 1/s there is no chat burst. For higher limits the existing
+            # GCRA may admit another message immediately, so let it decide.
+            next_due = admission_started + timedelta(seconds=1) if settings.chat_rate_limit_per_second == 1 else None
+            await finish_operation(session, operation_id, worker_id, success=True,
+                next_due_at=next_due)
         lag = max(0.0, (datetime.now(UTC) - context.operation.due_at).total_seconds())
         DELIVERY_SCHEDULE_LAG.observe(lag)
         if context.delivery.target_expires_at is not None:
@@ -679,9 +691,9 @@ async def _process_delivery(
             )
         DELIVERY_ATTEMPTS.labels("telegram_429").inc()
     except (TelegramForbiddenError, TelegramBadRequest, TelegramUnauthorizedError, MediaTooLargeError, TokenDecryptionError) as exc:
+        if isinstance(exc, TelegramUnauthorizedError):
+            await _record_invalid_bot_token(context.bot.id)
         async with session_factory() as session:
-            if isinstance(exc, TelegramUnauthorizedError):
-                await record_incident(session, context.bot.id, "invalid_bot_token")
             await finish_delivery(session, delivery_id, worker_id, success=False, error=normalize_delivery_error(exc))
         DELIVERY_ATTEMPTS.labels("failed").inc()
     except ObjectStorageError:
@@ -873,9 +885,9 @@ async def _process_join_request(
             )
         DELIVERY_ATTEMPTS.labels("approval_already_joined" if status == "joined" else "approval_failed").inc()
     except (TelegramForbiddenError, TelegramUnauthorizedError, TokenDecryptionError) as exc:
+        if isinstance(exc, TelegramUnauthorizedError):
+            await _record_invalid_bot_token(context.bot.id)
         async with session_factory() as session:
-            if isinstance(exc, TelegramUnauthorizedError):
-                await record_incident(session, context.bot.id, "invalid_bot_token")
             await finish_join_request(
                 session, request_id, worker_id, success=False, error=normalize_delivery_error(exc)
             )
@@ -992,9 +1004,9 @@ async def _process_rotation(
                 try:
                     invite_link = await create_rotation_invite_link(destination, keyring)
                 except (TelegramForbiddenError, TelegramBadRequest, TelegramUnauthorizedError) as exc:
+                    if isinstance(exc, TelegramUnauthorizedError):
+                        await _record_invalid_bot_token(destination.bot.id)
                     async with session_factory() as session:
-                        if isinstance(exc, TelegramUnauthorizedError):
-                            await record_incident(session, destination.bot.id, "invalid_bot_token")
                         await mark_rotation_channel_error(
                             session, destination.rotation.id, normalize_delivery_error(exc)
                         )
@@ -1025,9 +1037,9 @@ async def _process_rotation(
             )
         ROTATION_RECOMMENDATIONS.labels("telegram_429").inc()
     except (TelegramForbiddenError, TelegramBadRequest, TelegramUnauthorizedError, TokenDecryptionError) as exc:
+        if isinstance(exc, TelegramUnauthorizedError):
+            await _record_invalid_bot_token(context.source_bot.id)
         async with session_factory() as session:
-            if isinstance(exc, TelegramUnauthorizedError):
-                await record_incident(session, context.source_bot.id, "invalid_bot_token")
             await finish_rotation(
                 session, context, worker_id, status="failed", error=normalize_delivery_error(exc)
             )
@@ -1165,7 +1177,6 @@ async def serve() -> None:
             worked = bool(in_flight)
             DELIVERY_INFLIGHT.labels(",".join(sorted(enabled_lanes))).set(len(in_flight))
             available = settings.delivery_concurrency - len(in_flight)
-            per_queue_quota = max(1, settings.delivery_concurrency // max(1, len(queues)))
             for lane, model, claim, handler in _refill_order(queues, queue_cursors):
                 if stopping.is_set():
                     break
@@ -1177,7 +1188,10 @@ async def serve() -> None:
                         items = await claim(
                             session,
                             worker_id=worker_id,
-                            limit=min(available, settings.worker_batch_size, per_queue_quota),
+                            # Rotation gives the next queue first access on the
+                            # next refill. Empty queues must not reserve slots
+                            # while a busy queue has time-sensitive work.
+                            limit=min(available, settings.worker_batch_size),
                             lease_seconds=settings.lease_seconds,
                         )
                     if items:

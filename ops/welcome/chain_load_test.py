@@ -1,0 +1,511 @@
+"""Loopback-only five-step workload using real ingestion/processing/delivery.
+
+Requires a fresh, migrated gramly_chain_load_test DB and a dedicated loopback
+Valkey. Telegram is an in-process adapter; View analysis is simulated. This
+measures local queue behavior, not Telegram/MTProto or production capacity.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import hashlib
+import json
+import logging
+import math
+import multiprocessing
+import os
+import time
+import uuid
+from collections import Counter
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+from aiogram import Bot
+from cryptography.fernet import Fernet
+from sqlalchemy import func, select
+from sqlalchemy.engine import make_url
+
+
+def worker_entry(role: str, endpoint: str, ready: Any) -> None:
+    """One OS process per existing worker replica, with its own bounded pool."""
+    assert make_url(os.environ["WELCOME_DATABASE_URL"]).host == "127.0.0.1"
+    assert make_url(os.environ["WELCOME_DATABASE_URL"]).database == "gramly_chain_load_test"
+    async def work() -> None:
+        import signal
+        from collections import defaultdict
+        from contextvars import ContextVar
+
+        from aiogram.client.session.aiohttp import AiohttpSession
+        from aiogram.client.telegram import TelegramAPIServer
+        from gramly_welcome import db, owner_bot, telegram_client
+        from gramly_welcome.models import InboxEvent
+        from gramly_welcome.repository import finish_inbox_event
+        from gramly_welcome.workers import delivery, events, owner, view
+        from gramly_welcome.workers.health import WorkerHealth
+        from sqlalchemy import event as sql_event
+
+        profile: dict[str, list[float]] = defaultdict(lambda: [0.0, 0.0, 0.0, 0.0])
+        operation_started: ContextVar[float | None] = ContextVar("operation_started", default=None)
+
+        def sample(name: str, elapsed: float) -> None:
+            values = profile[name]
+            values[0] += 1
+            values[1] += elapsed
+            values[2] = max(values[2], elapsed)
+
+        def checkout(_connection: Any, _record: Any, _proxy: Any) -> None:
+            begin = operation_started.get()
+            if begin is not None:
+                sample("pool_checkout", time.monotonic()-begin)
+
+        def sql_begin(_connection: Any, _cursor: Any, _statement: str, _parameters: Any, context: Any, _many: Any) -> None:
+            context.load_started = time.monotonic()
+
+        def sql_end(_connection: Any, _cursor: Any, _statement: str, _parameters: Any, context: Any, _many: Any) -> None:
+            sample("sql", time.monotonic()-context.load_started)
+
+        if role == "delivery":
+            sql_event.listen(db.engine.sync_engine, "checkout", checkout)
+            sql_event.listen(db.engine.sync_engine, "before_cursor_execute", sql_begin)
+            sql_event.listen(db.engine.sync_engine, "after_cursor_execute", sql_end)
+
+        def timed(name: str, function: Any) -> Any:
+            async def call(*args: Any, **kwargs: Any) -> Any:
+                begin = time.monotonic()
+                marker = operation_started.set(begin)
+                try:
+                    result = await function(*args, **kwargs)
+                    if isinstance(result, list):
+                        profile[name][3] += len(result)
+                    return result
+                finally:
+                    elapsed = time.monotonic()-begin
+                    sample(name, elapsed)
+                    operation_started.reset(marker)
+            return call
+
+        if role == "delivery":
+            for name in ("claim_operation_batch", "load_operation_context", "send_delivery_operation", "finish_operation", "defer_operation"):
+                setattr(delivery, name, timed(name, getattr(delivery, name)))
+
+        server = TelegramAPIServer.from_base(endpoint)
+
+        class Pool(telegram_client.TelegramClientPool):
+            def __init__(self) -> None:
+                super().__init__()
+                self.adapter_lock = asyncio.Lock()
+
+            async def acquire(self, token: str) -> tuple[str, Bot]:
+                async with self.adapter_lock:
+                    key, bot = await super().acquire(token)
+                    if bot.session.api != server:
+                        await bot.session.close()
+                        bot.session = AiohttpSession(api=server)
+                    return key, bot
+
+        class Health(WorkerHealth):
+            def start(self, port: int = 0) -> Any:
+                health_server = super().start(0)
+                ready.set()
+                return health_server
+
+        telegram_client.telegram_clients = Pool()
+        delivery.telegram_clients = telegram_client.telegram_clients
+        owner_bot.interface_bot().session = AiohttpSession(api=server)
+        for module in (delivery, events, owner):
+            module.WorkerHealth = Health  # type: ignore[attr-defined]
+        try:
+            if role == "view":
+                stopping = asyncio.Event()
+                asyncio.get_running_loop().add_signal_handler(signal.SIGTERM, stopping.set)
+
+                async def analysis(event: InboxEvent, worker_id: str, _attempts: int) -> None:
+                    await asyncio.sleep(0.05)
+                    async with db.independent_session() as session, session.begin():
+                        assert await finish_inbox_event(session, event.id, worker_id)
+
+                view.process_claimed_event = analysis
+                ready.set()
+                await view.consume_view_queue(f"view:isolated:{os.getpid()}", 3, stopping, 0.05,
+                                              WorkerHealth({"view": 90}))
+            else:
+                await {"events": events, "delivery": delivery, "owner": owner}[role].serve()
+        finally:
+            if profile:
+                print(json.dumps({"role":role,"pid":os.getpid(),"profile":{name:{
+                    "calls":int(v[0]),"mean":round(v[1]/v[0],6),"maximum":round(v[2],6),"items":int(v[3])
+                } for name,v in profile.items()}}), flush=True)
+            await telegram_client.telegram_clients.close()
+            await owner_bot.interface_bot().session.close()
+            await db.engine.dispose()
+            await db.owner_engine().dispose()
+    os.environ["WELCOME_DATABASE_POOL_SIZE"] = {"events":"3", "delivery":"4", "owner":"4", "view":"3"}[role]
+    os.environ["WELCOME_DATABASE_MAX_OVERFLOW"] = "0"
+    logging.basicConfig(level=logging.ERROR)
+    asyncio.run(work())
+
+
+def percentile(values: list[float], fraction: float) -> float | None:
+    if not values:
+        return None
+    ordered = sorted(values)
+    return round(ordered[min(len(ordered) - 1, math.ceil(len(ordered) * fraction) - 1)], 6)
+
+
+async def run(args: argparse.Namespace) -> None:
+    db_url = args.database_url
+    parsed = make_url(db_url)
+    assert parsed.host == "127.0.0.1" and parsed.database == "gramly_chain_load_test", "Local dedicated DB required"
+    redis_url = make_url(args.valkey_url)
+    assert redis_url.host == "127.0.0.1" and redis_url.port == 15551, "Dedicated loopback Valkey required"
+    os.environ.update({"WELCOME_DATABASE_URL": db_url, "WELCOME_OWNER_DATABASE_URL": db_url,
+        "WELCOME_VALKEY_URL": args.valkey_url, "WELCOME_SEPARATE_OWNER_WORKER": "true",
+        "WELCOME_INTERFACE_WEBHOOK_SECRET": "isolated-chain-load", "WELCOME_VIEW_WEBHOOK_SECRET": "isolated-view-load",
+        "WELCOME_INTERFACE_BOT_TOKEN": "900000:isolated", "WELCOME_VIEW_BOT_TOKEN": "900001:isolated",
+        "WELCOME_WORKER_CONCURRENCY": "3", "WELCOME_OWNER_CONCURRENCY": "2",
+        "WELCOME_DELIVERY_LANES": "urgent,standard",
+        "WELCOME_TOKEN_ENCRYPTION_KEYS": json.dumps({"1": Fernet.generate_key().decode()})})
+    # All application imports happen only after the loopback guard and settings.
+    from fastapi import FastAPI
+    from gramly_welcome import api, db
+    from gramly_welcome.config import get_settings
+    from gramly_welcome.crypto import TokenKeyring
+    from gramly_welcome.models import (
+        Channel,
+        Contact,
+        ContentFlow,
+        ContentFlowVersion,
+        ContentStep,
+        DeliveryOperation,
+        FeatureFlag,
+        FlowDelivery,
+        GreetingDelivery,
+        InboxEvent,
+        JoinRequest,
+        JoinRequestActivation,
+        ManagedBot,
+        Owner,
+        OwnerReply,
+        WelcomeMessageVersion,
+    )
+    from redis.asyncio import Redis
+
+    settings = get_settings()
+    keyring = TokenKeyring.parse(settings.token_encryption_keys)
+    received: dict[int, float] = {}
+    first_sent: set[int] = set()
+    successful_sends: Counter[tuple[int, str]] = Counter()
+    phase_greeting_lags: dict[str, list[float]] = {"steady": [], "burst": []}
+    greeting_lags: list[float] = []
+    owner_received: dict[int, float] = {}
+    owner_lags: list[float] = []
+    webhook_lags: list[float] = []
+    generator_lags: list[float] = []
+    accepted = 0
+    failed = 0
+    attempted = 0
+    view_completed = 0
+    telegram_failure_until = 0.0
+    injected_faults: list[str] = []
+
+    from aiohttp import web
+
+    async def telegram_api(request: Any) -> Any:
+        if time.monotonic() < telegram_failure_until:
+            return web.json_response({"ok":False,"error_code":500,"description":"Isolated outage"},status=500)
+        await asyncio.sleep(0.01)
+        method = request.match_info["method"]
+        form = await request.post()
+        if method == "getMe":
+            result = {"id":int(request.match_info["token"].split(":")[0]),"is_bot":True,
+                      "first_name":"Isolated","username":"isolated_load_bot"}
+        elif method in {"sendMessage","sendPhoto","editMessageText","editMessageCaption"}:
+            chat_id = int(form["chat_id"])
+            if chat_id in received and method == "sendMessage":
+                successful_sends[(chat_id, str(form.get("text", "")))] += 1
+            if chat_id in received and chat_id not in first_sent:
+                first_sent.add(chat_id)
+                lag = time.monotonic()-received[chat_id]
+                greeting_lags.append(lag)
+                phase = "steady" if received[chat_id]-started < args.seconds else "burst"
+                phase_greeting_lags[phase].append(lag)
+            if chat_id in owner_received:
+                owner_lags.append(time.monotonic()-owner_received.pop(chat_id))
+            result = {"message_id":1,"date":int(time.time()),"chat":{"id":chat_id,"type":"private"},
+                      "text":form.get("text", "Isolated")}
+        elif method in {"approveChatJoinRequest","answerCallbackQuery","deleteMessage","setMyCommands"}:
+            result = True
+        else:
+            raise RuntimeError("Unexpected local Telegram method: "+method)
+        return web.json_response({"ok":True,"result":result})
+
+    tg_app = web.Application()
+    tg_app.router.add_post("/bot{token}/{method}",telegram_api)
+    runner = web.AppRunner(tg_app)
+    await runner.setup()
+    site = web.TCPSite(runner,"127.0.0.1",0)
+    await site.start()
+    endpoint = f"http://127.0.0.1:{runner.addresses[0][1]}"
+    stopping, producer_stopping = asyncio.Event(), asyncio.Event()
+    redis = Redis.from_url(args.valkey_url)
+    # This fixed port is a dedicated, guarded load-test container. Reusing a
+    # previous run's FSM/backoff state would invalidate the fresh DB fixture.
+    await redis.flushdb()
+    seeds: list[tuple[int, uuid.UUID, int, int]] = []
+    async with db.independent_session() as session, session.begin():
+        assert await session.scalar(select(func.count(ManagedBot.id))) == 0, "Fresh DB required"
+        flag = await session.get(FeatureFlag, "join_request_greetings")
+        assert flag is not None
+        flag.enabled, flag.config = True, {}
+        for i in range(26):
+            customer = Owner(telegram_id=100 + i)
+            session.add(customer)
+            await session.flush()
+            bot = ManagedBot(owner_id=customer.id, public_id=uuid.uuid4(), telegram_id=10000 + i,
+                display_name="Isolated", username="isolated_load_bot", token_ciphertext=keyring.encrypt(f"{10000+i}:isolated"),
+                webhook_secret="isolated-chain-load", path_secret="isolated", auto_approve=True,
+                approval_delay_seconds=30)
+            session.add(bot)
+            await session.flush()
+            flow = ContentFlow(bot_id=bot.id, name="Five steps", kind="welcome")
+            legacy = WelcomeMessageVersion(bot_id=bot.id, version=1, author_telegram_id=customer.telegram_id,
+                                          payload={"type": "text", "text": "Legacy"})
+            session.add_all([flow, legacy])
+            await session.flush()
+            version = ContentFlowVersion(flow_id=flow.id, version=1, status="published", author_telegram_id=customer.telegram_id)
+            session.add(version)
+            await session.flush()
+            session.add_all([ContentStep(version_id=version.id, position=j, payload={"type": "text", "text": f"Step {j}"})
+                             for j in range(5)])
+            for j in range(4):
+                channel = Channel(bot_id=bot.id, telegram_id=-100000-i*4-j, title="Isolated", can_invite_users=True,
+                                  auto_approve=True, approval_delay_seconds=30)
+                session.add(channel)
+                await session.flush()
+                seeds.append((bot.id, bot.public_id, channel.id, legacy.id))
+    app = FastAPI()
+    app.include_router(api.router)
+    headers = {"X-Telegram-Bot-Api-Secret-Token": "isolated-chain-load"}
+    context = multiprocessing.get_context("spawn")
+    ready_signals = [context.Event() for _ in range(7)]
+    processes = [context.Process(target=worker_entry,args=(role,endpoint,ready))
+                 for role, ready in zip(("events","events","delivery","delivery","owner","view","view"), ready_signals, strict=True)]
+    for process in processes:
+        process.start()
+    tasks: list[asyncio.Task[None]] = []
+    started = time.monotonic()
+
+    async def chain(client: httpx.AsyncClient, seq: int, scheduled: float) -> None:
+        nonlocal accepted, failed, attempted
+        attempted += 1
+        _bot_id, public_id, _channel_id, _legacy_id = seeds[seq % len(seeds)]
+        chat_id = 1_000_000 + seq
+        received[chat_id] = time.monotonic()
+        generator_lags.append(max(0, received[chat_id] - scheduled))
+        payload = {"update_id": seq, "chat_join_request": {"chat": {"id": -100000-seq%len(seeds), "type": "channel", "title": "Isolated"},
+            "from": {"id": chat_id, "is_bot": False, "first_name": "Isolated"}, "user_chat_id": chat_id,
+            "date": int(time.time())}}
+        begin = time.monotonic()
+        for attempt in range(4):
+            response = await client.post(f"/welcome/client/{public_id}/isolated/", headers=headers, json=payload)
+            if response.status_code == 200:
+                accepted += 1
+                break
+            if response.status_code != 503:
+                raise RuntimeError(f"Unexpected webhook status {response.status_code}")
+            await asyncio.sleep(0.1 * (attempt + 1))
+        else:
+            failed += 1
+        webhook_lags.append(time.monotonic() - begin)
+
+    async def auxiliaries(client: httpx.AsyncClient) -> None:
+        i = 0
+        while not producer_stopping.is_set():
+            now = datetime.now(UTC)
+            bot_id, _public_id, channel_id, legacy_id = seeds[i % len(seeds)]
+            async with db.independent_session() as session, session.begin():
+                contacts = [Contact(bot_id=bot_id, telegram_id=2_000_000_000 + i*3+j, first_name="Auxiliary", bot_started=True)
+                            for j in range(3)]
+                session.add_all(contacts)
+                await session.flush()
+                session.add(GreetingDelivery(bot_id=bot_id, channel_id=channel_id, contact_id=contacts[0].id,
+                    version_id=legacy_id, event_key=f"aux:{i}", due_at=now))
+                request = JoinRequest(bot_id=bot_id, channel_id=channel_id, contact_id=contacts[1].id,
+                    telegram_update_id=1_000_000_000+i*2, status="scheduled", due_at=now)
+                activation_request = JoinRequest(bot_id=bot_id, channel_id=channel_id, contact_id=contacts[2].id,
+                    telegram_update_id=1_000_000_001+i*2, user_chat_id=contacts[2].telegram_id,
+                    message_window_expires_at=now+timedelta(minutes=5))
+                session.add_all([request, activation_request])
+                await session.flush()
+                session.add(JoinRequestActivation(public_id=uuid.uuid4(), join_request_id=activation_request.id,
+                    bot_id=bot_id, contact_id=contacts[2].id, token_digest="isolated", due_at=now, expires_at=now+timedelta(minutes=5)))
+            actor = 100 + i % 26
+            owner_received[actor] = time.monotonic()
+            response = await client.post("/welcome/webhook/", headers=headers, json={"update_id": 2_000_000_000+i,
+                "message": {"message_id": i+1, "date": int(time.time()), "from": {"id": actor, "is_bot": False, "first_name": "Owner"},
+                            "chat": {"id": actor, "type": "private"}, "text": "/start"}})
+            assert response.status_code == 200
+            response = await client.post("/welcome/view/webhook/", headers={"X-Telegram-Bot-Api-Secret-Token": "isolated-view-load"},
+                                         json={"update_id": 3_000_000_000+i, "message": {"from": {"id": actor}}})
+            assert response.status_code == 200
+            i += 1
+            await asyncio.sleep(1)
+
+    async def faults() -> None:
+        nonlocal telegram_failure_until
+        if args.no_faults:
+            return
+        await asyncio.sleep(min(15, args.seconds/3))
+        telegram_failure_until = time.monotonic()+2
+        injected_faults.append("Telegram network outage2s")
+        await asyncio.sleep(5)
+        inspect = await asyncio.create_subprocess_exec("docker","inspect","gramly-chain-load-valkey",
+            stdout=asyncio.subprocess.PIPE)
+        output, _ = await inspect.communicate()
+        assert inspect.returncode == 0
+        container = json.loads(output)[0]
+        assert container["HostConfig"]["PortBindings"]["6379/tcp"] == [{"HostIp":"127.0.0.1","HostPort":"15551"}]
+        async def action(verb: str) -> None:
+            child = await asyncio.create_subprocess_exec("docker",verb,container["Id"],stdout=asyncio.subprocess.DEVNULL)
+            assert await child.wait() == 0
+        await action("pause")
+        injected_faults.append("Dedicated Valkey outage2s")
+        try:
+            await asyncio.sleep(2)
+        finally:
+            await action("unpause")
+
+    async def progress() -> None:
+        while not stopping.is_set():
+            await asyncio.sleep(60)
+            print(json.dumps({"elapsed":round(time.monotonic()-started), "accepted":accepted,
+                "greeted":len(first_sent), "owner_p95":percentile(owner_lags,.95), "webhook_p99":percentile(webhook_lags,.99)}), flush=True)
+
+    pending: set[asyncio.Task[None]] = set()
+    result: dict[str, Any] = {}
+    try:
+        async with asyncio.timeout(60):
+            while not all(ready.is_set() for ready in ready_signals):
+                assert all(process.is_alive() for process in processes), "Worker failed during startup"
+                await asyncio.sleep(0.1)
+        # Measure capacity only after every existing replica is ready; startup
+        # imports must not compete with the timed producer on this same host.
+        started = time.monotonic()
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://isolated") as client:
+            fault_task = asyncio.create_task(faults())
+            aux_task = asyncio.create_task(auxiliaries(client))
+            tasks += [aux_task, fault_task, asyncio.create_task(progress())]
+            seq = 1
+            scheduled = started
+            for duration, rate in ((args.seconds,43), (args.burst_seconds,86)):
+                phase_end = scheduled + duration
+                while scheduled < phase_end:
+                    await asyncio.sleep(max(0, scheduled-time.monotonic()))
+                    pending.add(asyncio.create_task(chain(client,seq,scheduled)))
+                    seq += 1
+                    scheduled += 1/rate
+                    done = {task for task in pending if task.done()}
+                    pending.difference_update(done)
+                    for task in done:
+                        task.result()
+                    assert len(pending) < 1000, "Load generator cannot maintain profile"
+                    for process in processes:
+                        assert process.is_alive(), f"Worker process stopped: {process.exitcode}"
+                    for task in tasks:
+                        if task.done():
+                            task.result()
+                            if task is not fault_task:
+                                raise RuntimeError("A workload task stopped")
+            await asyncio.gather(*pending)
+            producer_stopping.set()
+            await aux_task
+            async with asyncio.timeout(180):
+                while True:
+                    async with db.independent_session() as session:
+                        incomplete = await session.scalar(select(func.count(DeliveryOperation.id)).where(
+                            DeliveryOperation.status.not_in(("sent","failed","cancelled"))))
+                        inbox = await session.scalar(select(func.count(InboxEvent.id)).where(InboxEvent.status!="completed"))
+                        greeting = await session.scalar(select(func.count(GreetingDelivery.id)).where(
+                            GreetingDelivery.status.in_(("scheduled", "processing", "retry"))))
+                        approvals = await session.scalar(select(func.count(JoinRequest.id)).where(
+                            JoinRequest.status.in_(("scheduled", "processing", "retry"))))
+                        activations = await session.scalar(select(func.count(JoinRequestActivation.id)).where(
+                            JoinRequestActivation.status.in_(("scheduled", "processing", "retry"))))
+                    if incomplete == 0 and inbox == 0 and greeting == 0 and approvals == 0 and activations == 0:
+                        break
+                    await asyncio.sleep(1)
+        async with db.independent_session() as session:
+            persisted = int(await session.scalar(select(func.count(InboxEvent.id)).where(InboxEvent.bot_id.is_not(None))) or 0)
+            flows = int(await session.scalar(select(func.count(FlowDelivery.id))) or 0)
+            sent = int(await session.scalar(select(func.count(DeliveryOperation.id)).where(DeliveryOperation.status=="sent")) or 0)
+            expired = int(await session.scalar(select(func.count(func.distinct(DeliveryOperation.flow_delivery_id))).where(
+                DeliveryOperation.error=="join_request_window_expired")) or 0)
+            view_completed = int(await session.scalar(select(func.count(InboxEvent.id)).where(
+                InboxEvent.source_key=="view", InboxEvent.status=="completed")) or 0)
+            operations = int(await session.scalar(select(func.count(DeliveryOperation.id))) or 0)
+            owner_replies = int(await session.scalar(select(func.count(OwnerReply.update_id)).where(OwnerReply.status=="delivered")) or 0)
+        result = {"profile":{"steady_seconds":args.seconds,"chains_per_second":43,"burst_seconds":args.burst_seconds,"burst_rate":86},
+            "attempted":attempted,"accepted":accepted,"failed":failed,"persisted":persisted,"flows":flows,"operations_sent":sent,
+            "lost_committed":max(0,accepted-persisted),"expired_greetings":expired,"owner_replies":owner_replies,"view_completed":view_completed,
+            "owner_p95":percentile(owner_lags,.95),"greeting_p95":percentile(greeting_lags,.95),"greeting_p99":percentile(greeting_lags,.99),
+            "webhook_p99":percentile(webhook_lags,.99),"generator_lag_p99":percentile(generator_lags,.99),
+            "faults":injected_faults,"external_work":"Telegram and View simulated","delivery_concurrency":settings.delivery_concurrency,"delivery_replicas":2,"channels":104}
+        result["duplicate_successful_sends"] = sum(count-1 for count in successful_sends.values())
+        result["greetings_by_phase"] = {name: {"count": len(values), "p95": percentile(values,.95),
+            "p99": percentile(values,.99)} for name, values in phase_greeting_lags.items()}
+        result["operations_per_chain"] = operations/accepted if accepted else None
+        result["source_sha256"] = source_sha256
+        result["passed"] = (failed==0 and persisted==accepted and flows==accepted and sent==operations and expired==0
+            and result["duplicate_successful_sends"]==0
+            and (result["owner_p95"] or math.inf)<=5 and (result["greeting_p95"] or math.inf)<=5
+            and (result["greeting_p99"] or math.inf)<=15 and (result["webhook_p99"] or math.inf)<=.25)
+        print(json.dumps(result),flush=True)
+        Path(args.report).write_text(json.dumps(result,indent=2)+"\n")
+        assert result["passed"], "Local workload did not meet the acceptance criteria"
+    except BaseException as exc:
+        if not result:
+            partial = {"passed":False,"incomplete":True,"exception":type(exc).__name__,
+                "elapsed":round(time.monotonic()-started),"accepted":accepted,"greeted":len(first_sent),
+                "owner_p95":percentile(owner_lags,.95),"greeting_p95":percentile(greeting_lags,.95),
+                "greeting_p99":percentile(greeting_lags,.99),"webhook_p99":percentile(webhook_lags,.99),
+                "generator_lag_p99":percentile(generator_lags,.99),"external_work":"Telegram and View simulated"}
+            Path(args.report).write_text(json.dumps(partial,indent=2)+"\n")
+            print(json.dumps(partial),flush=True)
+        raise
+    finally:
+        stopping.set()
+        for task in [*tasks,*pending]:
+            task.cancel()
+        await asyncio.gather(*tasks,*pending,return_exceptions=True)
+        for process in processes:
+            if process.is_alive():
+                process.terminate()
+        for process in processes:
+            await asyncio.to_thread(process.join,5)
+            if process.is_alive():
+                process.kill()
+                await asyncio.to_thread(process.join)
+        await runner.cleanup()
+        await redis.aclose()
+        await db.engine.dispose()
+        await db.owner_engine().dispose()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--database-url",required=True)
+    parser.add_argument("--valkey-url",default="redis://127.0.0.1:15551/0")
+    parser.add_argument("--seconds",type=int,default=3600)
+    parser.add_argument("--burst-seconds",type=int,default=600)
+    parser.add_argument("--no-faults",action="store_true",help="Separate healthy-capacity measurement; failure test remains required")
+    parser.add_argument("--report",default="/private/tmp/gramly-chain-load-result.json")
+    logging.basicConfig(level=logging.ERROR)
+    source_digest = hashlib.sha256()
+    source_root = Path(__file__).resolve().parents[2]
+    for source in sorted((source_root/"services/welcome/src").rglob("*.py")) + [Path(__file__).resolve()]:
+        source_digest.update(str(source.relative_to(source_root)).encode())
+        source_digest.update(source.read_bytes())
+    source_sha256 = source_digest.hexdigest()
+    asyncio.run(run(parser.parse_args()))

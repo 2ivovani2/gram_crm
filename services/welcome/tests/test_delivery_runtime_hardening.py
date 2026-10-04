@@ -36,8 +36,10 @@ class Session:
 
 
 @pytest.mark.parametrize("metrics_fail", [False, True])
-async def test_one_free_slot_rotates_continuously_busy_urgent_queues(
-    monkeypatch: pytest.MonkeyPatch, metrics_fail: bool,
+@pytest.mark.parametrize("concurrency", [1, 16])
+@pytest.mark.parametrize("busy_queues", ["all", "operation"])
+async def test_refill_uses_slots_and_rotates_continuously_busy_urgent_queues(
+    monkeypatch: pytest.MonkeyPatch, metrics_fail: bool, concurrency: int, busy_queues: str,
 ) -> None:
     sampled, cancelled = asyncio.Event(), asyncio.Event()
     processed: list[str] = []
@@ -58,8 +60,9 @@ async def test_one_free_slot_rotates_continuously_busy_urgent_queues(
         async def claim(_session: Any, **kwargs: Any) -> list[Any]:
             await sampled.wait()
             claims.append((name, kwargs["limit"]))
-            # Every queue is continuously busy, including the first queue.
-            return [SimpleNamespace(id=len(claims))]
+            if busy_queues != "all" and name != busy_queues:
+                return []
+            return [SimpleNamespace(id=len(claims) * concurrency + i) for i in range(kwargs["limit"])]
         return claim
 
     def make_handler(name: str) -> Any:
@@ -70,7 +73,7 @@ async def test_one_free_slot_rotates_continuously_busy_urgent_queues(
             await asyncio.sleep(0)
             processed.append(name)
             active -= 1
-            if len(processed) == 8:
+            if len(processed) == 8 * concurrency:
                 stop_callbacks[0]()
         return handler
 
@@ -80,7 +83,7 @@ async def test_one_free_slot_rotates_continuously_busy_urgent_queues(
     settings = SimpleNamespace(
         valkey_url="redis://invalid", bot_rate_limit_per_second=28,
         chat_rate_limit_per_second=1, urgent_rate_reserve_per_second=8,
-        token_encryption_keys="unused", delivery_lanes="urgent", delivery_concurrency=1,
+        token_encryption_keys="unused", delivery_lanes="urgent", delivery_concurrency=concurrency,
         worker_batch_size=100, lease_seconds=180, worker_poll_seconds=0.01,
     )
     redis = SimpleNamespace(aclose=AsyncMock())
@@ -109,9 +112,10 @@ async def test_one_free_slot_rotates_continuously_busy_urgent_queues(
 
     await asyncio.wait_for(delivery.serve(), timeout=1)
 
-    assert processed == ["operation", "greeting", "join", "activation"] * 2
-    assert maximum == 1
-    assert all(limit == 1 for _name, limit in claims)
+    expected = ["operation", "greeting", "join", "activation"] if busy_queues == "all" else ["operation"] * 4
+    assert processed == [name for name in expected for _ in range(concurrency)] * 2
+    assert maximum == concurrency
+    assert all(limit == concurrency for _name, limit in claims)
     assert metrics_fail or cancelled.is_set()
     redis.aclose.assert_awaited_once()
 

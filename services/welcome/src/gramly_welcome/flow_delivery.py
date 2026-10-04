@@ -442,6 +442,16 @@ async def claim_operation_batch(
 ) -> list[DeliveryOperation]:
     now = datetime.now(UTC)
     dependency = aliased(DeliveryOperation)
+    # A correlated PK lookup prevents the planner from hashing all historical
+    # dependency rows when only a small slice of operations is actionable.
+    dependency_status = (select(dependency.status)
+        .where(dependency.id == DeliveryOperation.depends_on_operation_id)
+        .correlate(DeliveryOperation).limit(1).scalar_subquery())
+    eligible = or_(
+        and_(DeliveryOperation.status.in_(("scheduled", "retry")), DeliveryOperation.due_at <= now,
+            or_(DeliveryOperation.depends_on_operation_id.is_(None), dependency_status == "sent")),
+        and_(DeliveryOperation.status == "processing", DeliveryOperation.lease_expires_at < now),
+    )
     async with session.begin():
         expiring_priority = case((FlowDelivery.target_expires_at.is_not(None), 0), else_=1)
         runnable = (
@@ -463,23 +473,7 @@ async def claim_operation_batch(
                 .label("bot_rank"),
             )
             .join(FlowDelivery, FlowDelivery.id == DeliveryOperation.flow_delivery_id)
-            .outerjoin(dependency, dependency.id == DeliveryOperation.depends_on_operation_id)
-            .where(
-                or_(
-                    and_(
-                        DeliveryOperation.status.in_(("scheduled", "retry")),
-                        DeliveryOperation.due_at <= now,
-                        or_(
-                            DeliveryOperation.depends_on_operation_id.is_(None),
-                            dependency.status == "sent",
-                        ),
-                    ),
-                    and_(
-                        DeliveryOperation.status == "processing",
-                        DeliveryOperation.lease_expires_at < now,
-                    ),
-                )
-            )
+            .where(eligible)
             .subquery()
         )
         operations = list(
@@ -487,7 +481,10 @@ async def claim_operation_batch(
                 await session.scalars(
                     select(DeliveryOperation)
                     .join(runnable, runnable.c.id == DeliveryOperation.id)
-                    .where(runnable.c.bot_rank <= 3)
+                    # A rival may commit a lease after the ranking snapshot,
+                    # but before LockRows. EvalPlanQual must recheck eligibility
+                    # on the actual locked row, not only its frozen rank/id.
+                    .where(runnable.c.bot_rank <= 3, eligible)
                     .order_by(
                         runnable.c.expiring_priority,
                         runnable.c.target_expires_at.asc().nulls_last(),
@@ -505,10 +502,13 @@ async def claim_operation_batch(
             operation.lease_owner = worker_id
             operation.lease_expires_at = lease_until
             operation.attempts += 1
+        if operations:
+            # Flush the claimed leases as one batch; a flow UPDATE inside this
+            # loop forces an operation flush and a round trip for every item.
             await session.execute(
                 update(FlowDelivery)
                 .where(
-                    FlowDelivery.id == operation.flow_delivery_id,
+                    FlowDelivery.id.in_({operation.flow_delivery_id for operation in operations}),
                     FlowDelivery.status == "scheduled",
                 )
                 .values(status="processing")
@@ -517,18 +517,13 @@ async def claim_operation_batch(
 
 
 async def load_operation_context(session: AsyncSession, operation_id: int) -> OperationContext | None:
-    operation = await session.get(DeliveryOperation, operation_id)
-    if operation is None:
-        return None
-    delivery = await session.get(FlowDelivery, operation.flow_delivery_id)
-    if delivery is None:
-        return None
-    bot = await session.get(ManagedBot, delivery.bot_id)
-    channel = await session.get(Channel, delivery.channel_id)
-    contact = await session.get(Contact, delivery.contact_id)
-    if bot is None or channel is None or contact is None:
-        return None
-    return OperationContext(operation, delivery, bot, channel, contact)
+    row = (await session.execute(select(DeliveryOperation, FlowDelivery, ManagedBot, Channel, Contact)
+        .join(FlowDelivery, FlowDelivery.id == DeliveryOperation.flow_delivery_id)
+        .join(ManagedBot, ManagedBot.id == FlowDelivery.bot_id)
+        .join(Channel, Channel.id == FlowDelivery.channel_id)
+        .join(Contact, Contact.id == FlowDelivery.contact_id)
+        .where(DeliveryOperation.id == operation_id))).tuples().one_or_none()
+    return OperationContext(*row) if row is not None else None
 
 
 async def defer_operation(
@@ -563,6 +558,7 @@ async def finish_operation(
     *,
     success: bool,
     error: str = "",
+    next_due_at: datetime | None = None,
 ) -> str | None:
     operation = await session.scalar(
         select(DeliveryOperation)
@@ -586,6 +582,16 @@ async def finish_operation(
         error=error,
     )
     await session.flush()
+    if success and next_due_at is not None:
+        # The next message in this same chat cannot pass the existing GCRA
+        # window yet. Avoid claiming it solely to defer it again; retain any
+        # later delay already declared by the published chain.
+        await session.execute(update(DeliveryOperation).where(
+            DeliveryOperation.flow_delivery_id == operation.flow_delivery_id,
+            DeliveryOperation.depends_on_operation_id == operation.id,
+            DeliveryOperation.status.in_(("scheduled", "retry")),
+            DeliveryOperation.due_at < next_due_at,
+        ).values(due_at=next_due_at))
     if not success:
         await session.execute(
             update(DeliveryOperation)
@@ -646,6 +652,15 @@ async def finish_operation(
     return final_status
 
 
+async def _lock_active_operations(session: AsyncSession, delivery_id: int) -> list[int]:
+    # Claim/finish lock operations before the flow. Cancellation and membership
+    # closure must follow that order too, including when called in an outer TX.
+    return list(await session.scalars(select(DeliveryOperation.id).where(
+        DeliveryOperation.flow_delivery_id == delivery_id,
+        DeliveryOperation.status.in_(("scheduled", "retry", "processing")),
+    ).order_by(DeliveryOperation.id).with_for_update()))
+
+
 async def cancel_delivery_operations(
     session: AsyncSession,
     delivery_id: int,
@@ -654,20 +669,13 @@ async def cancel_delivery_operations(
     commit: bool = True,
 ) -> str | None:
     """Cancel every unfinished operation and atomically terminalize its flow."""
+    cancelled_ids = await _lock_active_operations(session, delivery_id)
     delivery = await session.scalar(
         select(FlowDelivery).where(FlowDelivery.id == delivery_id).with_for_update()
     )
     if delivery is None:
         return None
     terminal = delivery.status in {"completed", "partial", "failed", "cancelled", "unreachable"}
-    cancelled_ids = list(
-        await session.scalars(
-            select(DeliveryOperation.id).where(
-                DeliveryOperation.flow_delivery_id == delivery_id,
-                DeliveryOperation.status.in_(("scheduled", "retry", "processing")),
-            )
-        )
-    )
     await session.execute(
         update(DeliveryOperation)
         .where(
@@ -716,6 +724,7 @@ async def cancel_delivery_operations(
 
 async def close_temporary_delivery(session: AsyncSession, delivery_id: int) -> bool:
     """Called inside the membership transaction; never invent write access."""
+    await _lock_active_operations(session, delivery_id)
     delivery = await session.scalar(select(FlowDelivery).where(FlowDelivery.id == delivery_id).with_for_update())
     if delivery is None or delivery.target_chat_id is None or delivery.status not in {"scheduled", "processing"}:
         return False
