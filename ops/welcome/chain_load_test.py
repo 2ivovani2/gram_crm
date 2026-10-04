@@ -30,6 +30,27 @@ from sqlalchemy import func, select
 from sqlalchemy.engine import make_url
 
 
+async def admit_webhook(
+    client: httpx.AsyncClient, path: str, headers: dict[str, str], payload: dict[str, Any],
+    statuses: Counter[str],
+) -> bool:
+    """Retry the same update ID; exhausted/invalid admissions fail the report."""
+    for attempt in range(4):
+        try:
+            response = await client.post(path, headers=headers, json=payload)
+        except httpx.TransportError:
+            statuses["transport_error"] += 1
+        else:
+            statuses[str(response.status_code)] += 1
+            if response.status_code == 200:
+                return True
+            if response.status_code != 503:
+                return False
+        if attempt < 3:
+            await asyncio.sleep(0.1 * (attempt + 1))
+    return False
+
+
 def worker_entry(role: str, endpoint: str, ready: Any) -> None:
     """One OS process per existing worker replica, with its own bounded pool."""
     assert make_url(os.environ["WELCOME_DATABASE_URL"]).host == "127.0.0.1"
@@ -211,6 +232,10 @@ async def run(args: argparse.Namespace) -> None:
     owner_received: dict[int, float] = {}
     owner_lags: list[float] = []
     owner_accepted = 0
+    view_accepted = 0
+    auxiliary_attempted = 0
+    auxiliary_failed = 0
+    admission_statuses: dict[str, Counter[str]] = {name: Counter() for name in ("chains", "owner", "view")}
     webhook_lags: list[float] = []
     generator_lags: list[float] = []
     accepted = 0
@@ -325,20 +350,15 @@ async def run(args: argparse.Namespace) -> None:
             "from": {"id": chat_id, "is_bot": False, "first_name": "Isolated"}, "user_chat_id": chat_id,
             "date": int(time.time())}}
         begin = time.monotonic()
-        for attempt in range(4):
-            response = await client.post(f"/welcome/client/{public_id}/isolated/", headers=headers, json=payload)
-            if response.status_code == 200:
-                accepted += 1
-                break
-            if response.status_code != 503:
-                raise RuntimeError(f"Unexpected webhook status {response.status_code}")
-            await asyncio.sleep(0.1 * (attempt + 1))
+        if await admit_webhook(client, f"/welcome/client/{public_id}/isolated/", headers, payload,
+                               admission_statuses["chains"]):
+            accepted += 1
         else:
             failed += 1
         webhook_lags.append(time.monotonic() - begin)
 
     async def auxiliaries(client: httpx.AsyncClient) -> None:
-        nonlocal owner_accepted
+        nonlocal owner_accepted, view_accepted, auxiliary_attempted, auxiliary_failed
         i = 0
         while not producer_stopping.is_set():
             now = datetime.now(UTC)
@@ -359,16 +379,18 @@ async def run(args: argparse.Namespace) -> None:
                 await session.flush()
                 session.add(JoinRequestActivation(public_id=uuid.uuid4(), join_request_id=activation_request.id,
                     bot_id=bot_id, contact_id=contacts[2].id, token_digest="isolated", due_at=now, expires_at=now+timedelta(minutes=5)))
+            auxiliary_attempted += 1
             actor = 100 + i % 26
             owner_received[actor] = time.monotonic()
-            response = await client.post("/welcome/webhook/", headers=headers, json={"update_id": 2_000_000_000+i,
+            owner_ok = await admit_webhook(client, "/welcome/webhook/", headers, {"update_id": 2_000_000_000+i,
                 "message": {"message_id": i+1, "date": int(time.time()), "from": {"id": actor, "is_bot": False, "first_name": "Owner"},
-                            "chat": {"id": actor, "type": "private"}, "text": "/start"}})
-            assert response.status_code == 200
-            owner_accepted += 1
-            response = await client.post("/welcome/view/webhook/", headers={"X-Telegram-Bot-Api-Secret-Token": "isolated-view-load"},
-                                         json={"update_id": 3_000_000_000+i, "message": {"from": {"id": actor}}})
-            assert response.status_code == 200
+                            "chat": {"id": actor, "type": "private"}, "text": "/start"}}, admission_statuses["owner"])
+            owner_accepted += int(owner_ok)
+            view_ok = await admit_webhook(client, "/welcome/view/webhook/",
+                {"X-Telegram-Bot-Api-Secret-Token": "isolated-view-load"},
+                {"update_id": 3_000_000_000+i, "message": {"from": {"id": actor}}}, admission_statuses["view"])
+            view_accepted += int(view_ok)
+            auxiliary_failed += int(not owner_ok) + int(not view_ok)
             i += 1
             await asyncio.sleep(1)
 
@@ -491,9 +513,12 @@ async def run(args: argparse.Namespace) -> None:
         result["full_duration_with_faults"] = args.seconds>=3600 and args.burst_seconds>=600 and not args.no_faults
         result["source_sha256"] = source_sha256
         result["owner_accepted"] = owner_accepted
+        result["view_accepted"] = view_accepted
+        result["auxiliary_admission_failures"] = auxiliary_failed
+        result["admission_statuses"] = {name: dict(counts) for name, counts in admission_statuses.items()}
         result["owner_lost_committed"] = max(0, owner_accepted-owner_persisted)
         result["owner_uncertain"] = owner_uncertain
-        result["urgent_auxiliaries"] = {"accepted": owner_accepted, "legacy_sent": legacy_sent,
+        result["urgent_auxiliaries"] = {"accepted": auxiliary_attempted, "legacy_sent": legacy_sent,
             "activation_sent": activation_sent, "approvals": auxiliary_approved}
         result["main_approvals"] = main_approved
         result["runtime"] = {"python": platform.python_version(), "machine": platform.machine(),
@@ -509,8 +534,8 @@ async def run(args: argparse.Namespace) -> None:
         result["passed"] = (failed==0 and persisted==accepted and flows==accepted and sent==operations and expired==0
             and result["duplicate_successful_sends"]==0
             and result["owner_lost_committed"]==0
-            and view_completed==owner_accepted and main_approved==accepted
-            and legacy_sent==owner_accepted and activation_sent==owner_accepted and auxiliary_approved==owner_accepted
+            and auxiliary_failed==0 and view_completed==view_accepted and main_approved==accepted
+            and legacy_sent==auxiliary_attempted and activation_sent==auxiliary_attempted and auxiliary_approved==auxiliary_attempted
             and (result["owner_p95"] or math.inf)<=5 and (result["greeting_p95"] or math.inf)<=5
             and (result["greeting_p99"] or math.inf)<=15 and (result["webhook_p99"] or math.inf)<=.25)
         print(json.dumps(result),flush=True)
