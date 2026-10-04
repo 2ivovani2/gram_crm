@@ -157,6 +157,15 @@ necessity, but the pod has no host Docker socket, `hostPath`, or Kubernetes API
 token. A default-deny NetworkPolicy permits only DNS, Forgejo, and public
 HTTP(S) package registries.
 
+Only the trusted runner and a build proxy can open the daemon's Unix socket.
+`container.docker_host: "-"` prevents mounting it into jobs. The daemon has no
+TCP listener. The image check explicitly uses port 2377, whose proxy permits
+only version negotiation and classic image builds with fixed bridge networking;
+container creation, exec, mounts, remote contexts and image tagging are denied.
+Production publishing uses a separate operator path. This CI compatibility path
+is pinned to Docker 27 and requires replacing the classic builder before a daemon
+upgrade removes it. Do not restore unrestricted job Docker access during upgrades.
+
 Deploy or reconcile it explicitly after Forgejo is healthy:
 
 ```bash
@@ -168,6 +177,8 @@ The script performs offline registration only for `gramly/gram_crm`. Its UUID
 and generated token are stored in the `forgejo-runner-connection` Kubernetes
 Secret and are never committed. Normal runs preserve the existing identity;
 deleting that Secret intentionally requests fresh registration.
+Configuration changes require `RUNNER_IDLE_CONFIRMED=true` after active jobs
+finish, and reconcile the existing registration without changing its UUID/token.
 
 The initial migration copied the old `/data` while its source container was
 stopped and retained the old container as a rollback target.

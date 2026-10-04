@@ -19,3 +19,4 @@ ops
 **/.mypy_cache
 **/.ruff_cache
 output
+.playwright-cli

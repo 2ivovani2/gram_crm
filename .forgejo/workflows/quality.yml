@@ -174,9 +174,16 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - name: Build production image without publishing
+        env:
+          DOCKER_HOST: tcp://172.17.0.1:2377
+          DOCKER_BUILDKIT: "0"
         run: |
-          docker build --file services/crm/Dockerfile --tag gramly-crm:ci .
-          docker build --file services/welcome/Dockerfile --tag gramly-welcome:ci .
-          docker build --file services/welcome-web/Dockerfile --tag gramly-welcome-web:ci .
-          docker run --rm --add-host gramly-welcome-api:127.0.0.1 \
-            gramly-welcome-web:ci nginx -t
+          python3 ops/ci/probe_build_proxy.py --url http://172.17.0.1:2377
+          docker build --file services/crm/Dockerfile .
+          docker build --file services/welcome/Dockerfile .
+          # Check the current runtime Dockerfile without changing production
+          # default targets or depending on unrestricted docker run access.
+          cp services/welcome-web/Dockerfile services/welcome-web/Dockerfile.ci
+          trap 'rm -f services/welcome-web/Dockerfile.ci' EXIT
+          printf '\nRUN nginx -t\n' >> services/welcome-web/Dockerfile.ci
+          docker build --file services/welcome-web/Dockerfile.ci .

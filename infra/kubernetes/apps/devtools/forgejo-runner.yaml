@@ -22,6 +22,8 @@ spec:
       app.kubernetes.io/name: forgejo-runner
   template:
     metadata:
+      annotations:
+        gramly.tech/build-proxy-config-sha256: BUILD_PROXY_CONFIG_SHA256_PLACEHOLDER
       labels:
         app.kubernetes.io/name: forgejo-runner
         app.kubernetes.io/component: ci
@@ -39,7 +41,7 @@ spec:
           args: [forgejo-runner, daemon, --config, /etc/forgejo-runner/config.yml]
           env:
             - name: DOCKER_HOST
-              value: tcp://127.0.0.1:2375
+              value: unix:///run/gramly-docker/docker.sock
             - name: HOME
               value: /data
           securityContext:
@@ -62,13 +64,18 @@ spec:
               mountPath: /data
             - name: runner-tmp
               mountPath: /tmp
+            - name: docker-socket
+              mountPath: /run/gramly-docker
+              readOnly: true
         - name: docker
           image: FORGEJO_DIND_IMAGE_PLACEHOLDER
           imagePullPolicy: IfNotPresent
           # VKE Calico pod eth0 is 1380. Both default and per-job Docker
           # bridges must fit the enclosing network to avoid TLS stalls.
           args:
-            - --host=tcp://0.0.0.0:2375
+            # Literal dockerd bypasses entrypoint's automatic TCP listener.
+            - dockerd
+            - --host=unix:///run/gramly-docker/docker.sock
             - --tls=false
             - --storage-driver=overlay2
             - --mtu=1380
@@ -76,6 +83,8 @@ spec:
           env:
             - name: DOCKER_TLS_CERTDIR
               value: ""
+            - name: DOCKER_HOST
+              value: unix:///run/gramly-docker/docker.sock
           securityContext:
             privileged: true
           resources:
@@ -99,6 +108,30 @@ spec:
           volumeMounts:
             - name: docker-data
               mountPath: /var/lib/docker
+            - name: docker-socket
+              mountPath: /run/gramly-docker
+        - name: build-proxy
+          image: nginx:stable-alpine@sha256:0985e772fb9f729e6fa0980da05fca5d9c468e870eed43071545afa9d2e27d94
+          command: [nginx]
+          args: [-c, /etc/gramly-build-proxy/nginx.conf, -g, "daemon off;"]
+          securityContext:
+            runAsUser: 0
+            allowPrivilegeEscalation: false
+            capabilities:
+              drop: [ALL]
+            readOnlyRootFilesystem: true
+          resources:
+            requests: {cpu: 25m, memory: 32Mi}
+            limits: {cpu: 250m, memory: 128Mi}
+          volumeMounts:
+            - name: docker-socket
+              mountPath: /run/gramly-docker
+              readOnly: true
+            - name: build-proxy-config
+              mountPath: /etc/gramly-build-proxy
+              readOnly: true
+            - name: build-proxy-tmp
+              mountPath: /tmp
       volumes:
         - name: runner-config
           secret:
@@ -112,6 +145,15 @@ spec:
         - name: docker-data
           emptyDir:
             sizeLimit: 24Gi
+        - name: docker-socket
+          emptyDir:
+            sizeLimit: 1Mi
+        - name: build-proxy-config
+          configMap:
+            name: forgejo-docker-build-proxy
+        - name: build-proxy-tmp
+          emptyDir:
+            sizeLimit: 32Mi
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

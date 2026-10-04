@@ -18,6 +18,12 @@ umask 077
 
 kubectl --namespace "${namespace}" rollout status deployment/forgejo --timeout=5m
 
+if kubectl --namespace "${namespace}" get secret "${connection_secret}" >/dev/null 2>&1 \
+    && [[ "${RUNNER_IDLE_CONFIRMED:-false}" != true ]]; then
+  echo "Existing runner: wait for active jobs to finish, then set RUNNER_IDLE_CONFIRMED=true before reconciling." >&2
+  exit 1
+fi
+
 if ! kubectl --namespace "${namespace}" get secret "${connection_secret}" >/dev/null 2>&1; then
   runner_secret="$(openssl rand -hex 20)"
   runner_uuid="$(printf '%s' "${runner_secret}" | \
@@ -44,8 +50,6 @@ runner:
   fetch_timeout: 30s
   fetch_interval: 2s
   report_interval: 1s
-  envs:
-    DOCKER_HOST: tcp://172.17.0.1:2375
 cache:
   enabled: false
 container:
@@ -53,7 +57,8 @@ container:
   network: ""
   privileged: false
   valid_volumes: []
-  docker_host: tcp://172.17.0.1:2375
+  # Runner uses its own Unix socket; '-' prevents mounting it into jobs.
+  docker_host: "-"
   force_pull: true
 server:
   connections:
@@ -90,9 +95,16 @@ if [[ -s "${network_patch}" ]]; then
   network_changed=true
 fi
 
+kubectl --namespace "${namespace}" create configmap forgejo-docker-build-proxy \
+  --from-file=nginx.conf="${infra_dir}/apps/devtools/docker-build-proxy.conf" \
+  --dry-run=client -o yaml | kubectl apply --filename -
+proxy_config_sha="$("${PYTHON:-python3}" -c 'import hashlib,sys; print(hashlib.sha256(open(sys.argv[1], "rb").read()).hexdigest())' \
+  "${infra_dir}/apps/devtools/docker-build-proxy.conf")"
+
 sed \
   -e "s|FORGEJO_RUNNER_IMAGE_PLACEHOLDER|${FORGEJO_RUNNER_IMAGE}|" \
   -e "s|FORGEJO_DIND_IMAGE_PLACEHOLDER|${FORGEJO_DIND_IMAGE}|" \
+  -e "s|BUILD_PROXY_CONFIG_SHA256_PLACEHOLDER|${proxy_config_sha}|" \
   "${infra_dir}/apps/devtools/forgejo-runner.yaml" | kubectl apply --filename -
 
 if [[ "${network_changed}" == true ]]; then
