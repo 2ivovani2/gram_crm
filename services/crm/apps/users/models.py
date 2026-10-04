@@ -193,6 +193,11 @@ class User(AbstractUser):
     USERNAME_FIELD = "telegram_id"
     REQUIRED_FIELDS = ["username"]
 
+    def get_username(self) -> str:
+        # Django/admin templates expect textual usernames even when the
+        # authentication field is a numeric Telegram identity.
+        return str(self.telegram_id)
+
     class Meta:
         verbose_name = "Пользователь"
         verbose_name_plural = "Пользователи"

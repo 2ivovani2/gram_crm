@@ -8,6 +8,8 @@ ENV PYTHONUNBUFFERED=1
 ENV PIP_NO_CACHE_DIR=1
 ENV PIP_DISABLE_PIP_VERSION_CHECK=1
 
+RUN python -m pip install --upgrade "pip>=26.2.1,<27"
+
 FROM node:22-alpine AS frontend-builder
 
 WORKDIR /frontend

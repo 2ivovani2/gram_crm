@@ -7,36 +7,39 @@ name = "gramly-crm"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
-    "Django==4.2.14",
-    "django-unfold==0.37.0",
+    "Django>=5.2.17,<5.3",
+    "django-unfold==0.91.0",
     "whitenoise[brotli]==6.7.0",
-    "aiogram==3.7.0",
+    "aiogram>=3.30,<4",
     "psycopg2-binary==2.9.9",
     "redis==5.0.7",
     "celery==5.3.6",
     "django-environ==0.11.2",
-    "gunicorn==21.2.0",
+    "gunicorn>=22,<27",
     "uvicorn[standard]==0.29.0",
-    "aiohttp==3.9.5",
+    "aiohttp>=3.14.3,<3.15",
     "aiofiles==23.2.1",
-    "django-celery-results==2.5.1",
-    "django-celery-beat==2.6.0",
+    "django-celery-results==2.6.0",
+    "django-celery-beat==2.9.0",
     "asgiref==3.8.1",
     "openpyxl>=3.1.0",
     "django-storages[boto3]>=1.14",
-    "cryptography>=42.0,<46.0",
+    "cryptography>=50.0.2,<51",
     "mozilla-django-oidc==5.0.2",
+    "PyJWT>=2.15,<3",
+    "urllib3>=2.8,<3",
 ]
 
 [project.optional-dependencies]
 dev = [
     "bandit>=1.8,<2.0",
-    "django-debug-toolbar==4.3.0",
+    "django-debug-toolbar>=6.2,<9",
     "ipython==8.25.0",
     "mypy>=1.16,<2.0",
-    "pytest==8.2.0",
-    "pytest-django==4.8.0",
-    "pytest-asyncio==0.23.6",
+    "pip-audit>=2.10,<3",
+    "pytest>=9.0.3,<10",
+    "pytest-django>=4.12,<5",
+    "pytest-asyncio>=1.4,<2",
     "ruff>=0.12,<1.0",
 ]
 

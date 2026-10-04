@@ -8,10 +8,11 @@ version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
   "aiogram>=3.30,<4",
+  "aiohttp>=3.14.3,<3.15",
   "alembic>=1.14,<2",
   "asyncpg>=0.30,<1",
   "boto3>=1.40,<2",
-  "cryptography>=44,<47",
+  "cryptography>=50.0.2,<51",
   "fastapi>=0.115,<1",
   "httpx>=0.28,<1",
   "Pillow>=11,<13",
@@ -21,14 +22,16 @@ dependencies = [
   "redis>=6.4,<7",
   "sqlalchemy[asyncio]>=2.0.36,<2.1",
   "telethon>=1.45,<2",
+  "urllib3>=2.8,<3",
   "uvicorn[standard]>=0.34,<1",
 ]
 
 [project.optional-dependencies]
 dev = [
   "mypy>=1.16,<2",
-  "pytest>=8.3,<9",
-  "pytest-asyncio>=0.25,<1",
+  "pip-audit>=2.10,<3",
+  "pytest>=9.0.3,<10",
+  "pytest-asyncio>=1.4,<2",
   "ruff>=0.12,<1",
 ]
 
