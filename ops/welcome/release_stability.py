@@ -11,6 +11,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -40,6 +41,9 @@ def main() -> None:
         raise SystemExit("An immutable Gramly Docker Hub image is required")
     production = args.environment == "production"
     namespace = "gramly-welcome" if production else "gramly-staging"
+    if args.apply:
+        subprocess.run([sys.executable, str(ROOT / "infra/kubernetes/scripts/validate-welcome-storage-isolation.py"),
+                        "--deployed", args.environment, "--kubectl-command", shlex.join(K)], check=True)
     if production and args.apply:
         if not args.backup:
             raise SystemExit("A completed fresh CNPG backup is required")

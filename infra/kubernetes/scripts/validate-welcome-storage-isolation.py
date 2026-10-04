@@ -5,9 +5,11 @@ staging also needs a verified denial of access to production objects.
 """
 from __future__ import annotations
 
+import argparse
 import base64
 import json
 import os
+import shlex
 import subprocess
 import sys
 from urllib.parse import urlsplit
@@ -51,13 +53,13 @@ def validate(candidate: dict, peer_secret: str) -> None:
         raise ValueError("Staging and production must use distinct storage and credentials")
 
 
-def validate_deployed(environment: str) -> None:
+def validate_deployed(environment: str, kubectl_command: list[str] | None = None) -> None:
     namespaces = {"production": "gramly-welcome", "staging": "gramly-staging"}
     peer_environment = "staging" if environment == "production" else "production"
 
     def read(contour: str) -> str:
         return subprocess.check_output([
-            "kubectl", "-n", namespaces[contour], "get", "secret",
+            *(kubectl_command or ["kubectl"]), "-n", namespaces[contour], "get", "secret",
             "gramly-welcome-runtime", "-o", "json",
         ], text=True, stderr=subprocess.DEVNULL)
 
@@ -65,12 +67,17 @@ def validate_deployed(environment: str) -> None:
 
 
 if __name__ == "__main__":
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--deployed", choices=("production", "staging"))
+    parser.add_argument("--kubectl-command", default="kubectl")
+    args = parser.parse_args()
     try:
-        if len(sys.argv) == 3 and sys.argv[1] == "--deployed":
-            validate_deployed(sys.argv[2])
-        elif len(sys.argv) == 1:
-            validate(os.environ, sys.stdin.read())
+        if args.deployed:
+            command = shlex.split(args.kubectl_command)
+            if not command:
+                raise ValueError("Explicit Kubernetes command required")
+            validate_deployed(args.deployed, command)
         else:
-            raise ValueError("Invalid invocation")
+            validate(os.environ, sys.stdin.read())
     except (KeyError, ValueError, TypeError, UnicodeError, OSError, subprocess.SubprocessError):
         sys.exit("Cannot verify distinct staging/production S3 configuration; no resources changed.")

@@ -73,6 +73,32 @@ def test_release_requires_readable_peer(monkeypatch: pytest.MonkeyPatch) -> None
         isolation.validate_deployed("production")
 
 
+@pytest.mark.parametrize("script,arguments", [
+    ("release_stability.py", ["--environment", "staging", "--phase", "migration"]),
+    ("release_stability.py", ["--environment", "production", "--phase", "workers"]),
+    ("release_owner.py", ["--backup", "not-yet-read"]),
+])
+def test_sibling_apply_entrypoints_reject_shared_credentials_before_any_mutation(
+    tmp_path: Path, script: str, arguments: list[str],
+) -> None:
+    import sys
+
+    journal = tmp_path / "calls"
+    peer = tmp_path / "peer.json"
+    peer.write_text(secret(config("same")))
+    wrapper = tmp_path / "kubectl-wrapper"
+    wrapper.write_text('#!/bin/sh\necho "$*" >> "$TEST_CALLS"\ncat "$TEST_PEER"\n')
+    wrapper.chmod(0o700)
+    result = subprocess.run([sys.executable, str(SCRIPT.parents[3] / "ops/welcome" / script),
+        "--image", "pipka2219/gramly-welcome@sha256:" + "a" * 64, *arguments, "--apply"],
+        env={**os.environ, "KUBECTL_COMMAND": str(wrapper), "TEST_CALLS": str(journal), "TEST_PEER": str(peer)},
+        capture_output=True, text=True, check=False)
+    assert result.returncode != 0
+    calls = journal.read_text().splitlines()
+    assert len(calls) == 2 and all("get secret gramly-welcome-runtime -o json" in call for call in calls)
+    assert "same-secret" not in result.stdout + result.stderr
+
+
 @pytest.mark.parametrize("endpoint", ["https:///", "ftp://s3.example", "https://u:p@s3.example",
                                       "https://s3.example/path", "https://s3.example/?query=1",
                                       "https://s3.example/#fragment", "https://s3.example:bad",

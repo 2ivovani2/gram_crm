@@ -13,6 +13,7 @@ import os
 import re
 import shlex
 import subprocess
+import sys
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -52,8 +53,11 @@ def main() -> None:
     parser.add_argument("--backup", required=True)
     parser.add_argument("--apply", action="store_true")
     args = parser.parse_args()
-    if not re.fullmatch(r"git\.gramly\.tech/gramly/gramly-welcome@sha256:[0-9a-f]{64}", args.image):
-        raise SystemExit("Only an immutable image from the private Gramly Forgejo registry is allowed")
+    if not re.fullmatch(r"(?:docker.io/)?pipka2219/gramly-welcome@sha256:[0-9a-f]{64}", args.image):
+        raise SystemExit("An immutable Gramly Docker Hub image is required")
+    if args.apply:
+        subprocess.run([sys.executable, str(ROOT / "infra/kubernetes/scripts/validate-welcome-storage-isolation.py"),
+                        "--deployed", "production", "--kubectl-command", shlex.join(K)], check=True)
     backup = json.loads(kubectl("-n", "gramly-crm", "get", "backup", args.backup, "-o", "json"))
     stopped = backup.get("status", {}).get("stoppedAt", "")
     if (backup.get("spec", {}).get("cluster", {}).get("name") != "gramly-crm-postgres"
