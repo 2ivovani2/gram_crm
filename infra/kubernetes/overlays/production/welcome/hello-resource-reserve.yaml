@@ -1,0 +1,63 @@
+# Reuse the removed Outline/Valkey/PostgreSQL requests for Hello/admin:
+# at two replicas each, +450m CPU and +1088Mi memory in total.
+# API CPU requests stay unchanged to preserve the CPU HPA trigger.
+# View receives +100m CPU/+128Mi from the removed Netbird reserve.
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: gramly-welcome-api, namespace: gramly-welcome}
+spec:
+  template:
+    spec:
+      containers:
+        - name: api
+          resources:
+            requests: {cpu: 100m, memory: 384Mi}
+            limits: {cpu: "1", memory: 768Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: gramly-welcome-worker-owner, namespace: gramly-welcome}
+spec:
+  template:
+    spec:
+      containers:
+        - name: worker
+          resources:
+            requests: {cpu: 200m, memory: 384Mi}
+            limits: {cpu: "1", memory: 1Gi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: gramly-welcome-worker-delivery, namespace: gramly-welcome}
+spec:
+  template:
+    spec:
+      containers:
+        - name: worker
+          resources:
+            requests: {cpu: 200m, memory: 384Mi}
+            limits: {cpu: "2", memory: 1Gi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: gramly-welcome-web, namespace: gramly-welcome}
+spec:
+  template:
+    spec:
+      containers:
+        - name: web
+          resources:
+            requests: {cpu: 75m, memory: 64Mi}
+            limits: {cpu: 500m, memory: 256Mi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: gramly-welcome-worker-view, namespace: gramly-welcome}
+spec:
+  template:
+    spec:
+      containers:
+        - name: worker
+          resources:
+            requests: {cpu: 200m, memory: 384Mi}
+            limits: {cpu: "1", memory: 1Gi}

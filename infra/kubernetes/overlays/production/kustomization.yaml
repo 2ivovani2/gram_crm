@@ -8,3 +8,6 @@ labels:
   - pairs:
       gramly.tech/environment: production
     includeSelectors: false
+
+patches:
+  - path: crm-resource-reserve.yaml

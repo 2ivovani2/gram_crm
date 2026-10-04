@@ -15,6 +15,7 @@ labels:
 # these pauses and adds both standalone Welcome webhook routes. CRM is not in
 # the Welcome runtime or control path.
 patches:
+  - path: hello-resource-reserve.yaml
   - target:
       group: apps
       version: v1
