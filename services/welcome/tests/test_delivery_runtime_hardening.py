@@ -143,6 +143,62 @@ async def test_refill_uses_slots_and_rotates_continuously_busy_urgent_queues(
     redis.aclose.assert_awaited_once()
 
 
+async def test_refill_credits_jobs_finished_while_another_queue_was_checked(monkeypatch: pytest.MonkeyPatch) -> None:
+    finished = asyncio.Event()
+    stop_callbacks: list[Any] = []
+    join_limits: list[int] = []
+
+    async def operation_claim(_session: Any, **_kwargs: Any) -> list[Any]:
+        return [SimpleNamespace(id=1)]
+
+    async def operation_handler(_id: int, **_kwargs: Any) -> None:
+        finished.set()
+
+    async def greeting_claim(_session: Any, **_kwargs: Any) -> list[Any]:
+        await finished.wait()
+        await asyncio.sleep(0)
+        return []
+
+    async def join_claim(_session: Any, **kwargs: Any) -> list[Any]:
+        join_limits.append(kwargs["limit"])
+        stop_callbacks[0]()
+        return []
+
+    async def empty(_session: Any, **_kwargs: Any) -> list[Any]:
+        return []
+
+    async def leased(operation: Any, *_args: Any) -> None:
+        await operation
+
+    settings = SimpleNamespace(
+        valkey_url="redis://invalid", bot_rate_limit_per_second=28, chat_rate_limit_per_second=1,
+        urgent_rate_reserve_per_second=8, token_encryption_keys="unused", delivery_lanes="urgent",
+        delivery_concurrency=2, worker_batch_size=100, lease_seconds=180, worker_poll_seconds=0.01,
+        separate_owner_worker=True,
+    )
+    monkeypatch.setattr(delivery, "get_settings", lambda: settings)
+    monkeypatch.setattr(Redis, "from_url", lambda *_args, **_kwargs: SimpleNamespace(aclose=AsyncMock()))
+    monkeypatch.setattr(delivery, "TelegramRateLimiter", lambda *_args, **_kwargs: object())
+    monkeypatch.setattr(delivery, "ObjectStorage", lambda *_args: object())
+    monkeypatch.setattr(TokenKeyring, "parse", lambda *_args: object())
+    monkeypatch.setattr(delivery, "WorkerHealth", lambda *_args: SimpleNamespace(
+        start=lambda: SimpleNamespace(shutdown=lambda: None), mark=lambda *_args, **_kwargs: None,
+    ))
+    monkeypatch.setattr(asyncio.get_running_loop(), "add_signal_handler", lambda _signal, callback: stop_callbacks.append(callback))
+    monkeypatch.setattr(delivery, "session_factory", Session)
+    monkeypatch.setattr(delivery, "finalize_due_albums", empty)
+    monkeypatch.setattr(delivery, "refresh_delivery_metrics", AsyncMock())
+    monkeypatch.setattr(delivery, "run_leased", leased)
+    monkeypatch.setattr(telegram_clients, "close", AsyncMock())
+    monkeypatch.setattr(delivery, "claim_operation_batch", operation_claim)
+    monkeypatch.setattr(delivery, "_process_operation", operation_handler)
+    monkeypatch.setattr(delivery, "claim_delivery_batch", greeting_claim)
+    monkeypatch.setattr(delivery, "claim_join_request_batch", join_claim)
+    monkeypatch.setattr(delivery, "claim_activation_batch", empty)
+    await asyncio.wait_for(delivery.serve(), timeout=1)
+    assert join_limits == [2]
+
+
 async def test_delivery_metrics_have_sql_and_wall_bounds_and_preserve_last_sample(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

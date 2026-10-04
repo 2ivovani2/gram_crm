@@ -1106,6 +1106,17 @@ async def album_notifications_loop(stopping: asyncio.Event, settings: Settings) 
             pass
 
 
+def _reap_completed_delivery(in_flight: set[asyncio.Task[None]], health: WorkerHealth) -> None:
+    completed = {task for task in in_flight if task.done()}
+    in_flight.difference_update(completed)
+    for task in completed:
+        try:
+            task.result()
+        except Exception as exc:
+            health.mark("delivery", healthy=False)
+            logger.warning("Delivery task retry class=%s", type(exc).__name__)
+
+
 async def serve() -> None:
     settings = get_settings()
     worker_id = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
@@ -1172,20 +1183,17 @@ async def serve() -> None:
     try:
         while not stopping.is_set():
             health.mark("delivery")
-            completed = {task for task in in_flight if task.done()}
-            in_flight.difference_update(completed)
-            for task in completed:
-                try:
-                    task.result()
-                except Exception as exc:
-                    health.mark("delivery", healthy=False)
-                    logger.warning("Delivery task retry class=%s", type(exc).__name__)
+            _reap_completed_delivery(in_flight, health)
             worked = bool(in_flight)
             DELIVERY_INFLIGHT.labels(",".join(sorted(enabled_lanes))).set(len(in_flight))
-            available = settings.delivery_concurrency - len(in_flight)
             for lane, model, claim, handler in _refill_order(queues, queue_cursors):
                 if stopping.is_set():
                     break
+                # Other handlers finish while a queue's SQL is awaited. Credit
+                # those slots now instead of carrying a stale count through
+                # the entire refill; running handlers still share the same cap.
+                _reap_completed_delivery(in_flight, health)
+                available = settings.delivery_concurrency - len(in_flight)
                 if available <= 0:
                     break
                 health.mark("delivery")
@@ -1210,7 +1218,6 @@ async def serve() -> None:
                                 run_leased(handler(item.id), model, item.id, worker_id)
                             )
                         )
-                        available -= 1
                     health.mark("delivery", healthy=True)
                 except Exception as exc:
                     health.mark("delivery", healthy=False)
