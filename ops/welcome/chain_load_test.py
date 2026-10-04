@@ -9,11 +9,13 @@ from __future__ import annotations
 import argparse
 import asyncio
 import hashlib
+import importlib.metadata
 import json
 import logging
 import math
 import multiprocessing
 import os
+import platform
 import time
 import uuid
 from collections import Counter
@@ -88,7 +90,8 @@ def worker_entry(role: str, endpoint: str, ready: Any) -> None:
 
         if role == "delivery":
             for name in ("claim_operation_batch", "claim_delivery_batch", "claim_join_request_batch", "claim_activation_batch",
-                         "finalize_due_albums", "load_operation_context", "send_delivery_operation", "finish_operation", "defer_operation"):
+                         "finalize_due_albums", "load_operation_context", "send_delivery_operation", "finish_operation", "defer_operation",
+                         "_process_operation", "_process_delivery", "_process_join_request", "_process_activation"):
                 setattr(delivery, name, timed(name, getattr(delivery, name)))
 
         server = TelegramAPIServer.from_base(endpoint)
@@ -143,7 +146,7 @@ def worker_entry(role: str, endpoint: str, ready: Any) -> None:
             await db.engine.dispose()
             await db.owner_engine().dispose()
     os.environ["WELCOME_DATABASE_POOL_SIZE"] = {"events":"3", "delivery":os.environ["GRAMLY_LOAD_DELIVERY_POOL_SIZE"],
-        "owner":"4", "view":"3"}[role]
+        "owner":"8", "view":"2"}[role]
     os.environ["WELCOME_DATABASE_MAX_OVERFLOW"] = "0"
     logging.basicConfig(level=logging.ERROR)
     asyncio.run(work())
@@ -164,6 +167,7 @@ async def run(args: argparse.Namespace) -> None:
     assert redis_url.host == "127.0.0.1" and redis_url.port == 15551, "Dedicated loopback Valkey required"
     os.environ.update({"WELCOME_DATABASE_URL": db_url, "WELCOME_OWNER_DATABASE_URL": db_url,
         "GRAMLY_LOAD_DELIVERY_POOL_SIZE": str(args.delivery_pool_size),
+        "WELCOME_DATABASE_POOL_SIZE": "4", "WELCOME_DATABASE_MAX_OVERFLOW": "0",
         "WELCOME_VALKEY_URL": args.valkey_url, "WELCOME_SEPARATE_OWNER_WORKER": "true",
         "WELCOME_INTERFACE_WEBHOOK_SECRET": "isolated-chain-load", "WELCOME_VIEW_WEBHOOK_SECRET": "isolated-view-load",
         "WELCOME_INTERFACE_BOT_TOKEN": "900000:isolated", "WELCOME_VIEW_BOT_TOKEN": "900001:isolated",
@@ -301,9 +305,10 @@ async def run(args: argparse.Namespace) -> None:
     app.include_router(api.router)
     headers = {"X-Telegram-Bot-Api-Secret-Token": "isolated-chain-load"}
     context = multiprocessing.get_context("spawn")
-    ready_signals = [context.Event() for _ in range(7)]
+    roles = ("events", "events", *("delivery",) * args.delivery_replicas, "owner", "owner", "view")
+    ready_signals = [context.Event() for _ in roles]
     processes = [context.Process(target=worker_entry,args=(role,endpoint,ready))
-                 for role, ready in zip(("events","events","delivery","delivery","owner","view","view"), ready_signals, strict=True)]
+                 for role, ready in zip(roles, ready_signals, strict=True)]
     for process in processes:
         process.start()
     tasks: list[asyncio.Task[None]] = []
@@ -446,7 +451,7 @@ async def run(args: argparse.Namespace) -> None:
                         approvals = await session.scalar(select(func.count(JoinRequest.id)).where(
                             JoinRequest.status.in_(("scheduled", "processing", "retry"))))
                         activations = await session.scalar(select(func.count(JoinRequestActivation.id)).where(
-                            JoinRequestActivation.status.in_(("scheduled", "processing", "retry"))))
+                            JoinRequestActivation.status.in_(("pending", "processing"))))
                         replies = await session.scalar(select(func.count(OwnerReply.update_id)).where(
                             OwnerReply.status.in_(("pending", "retry", "sending"))))
                     if incomplete == 0 and inbox == 0 and greeting == 0 and approvals == 0 and activations == 0 and replies == 0:
@@ -464,12 +469,19 @@ async def run(args: argparse.Namespace) -> None:
             owner_replies = int(await session.scalar(select(func.count(OwnerReply.update_id)).where(OwnerReply.status=="delivered")) or 0)
             owner_persisted = int(await session.scalar(select(func.count(InboxEvent.id)).where(InboxEvent.source_key=="interface")) or 0)
             owner_uncertain = int(await session.scalar(select(func.count(OwnerReply.update_id)).where(OwnerReply.status=="uncertain")) or 0)
+            legacy_sent = int(await session.scalar(select(func.count(GreetingDelivery.id)).where(GreetingDelivery.status=="sent")) or 0)
+            activation_sent = int(await session.scalar(select(func.count(JoinRequestActivation.id)).where(JoinRequestActivation.status=="sent")) or 0)
+            auxiliary_approved = int(await session.scalar(select(func.count(JoinRequest.id)).where(
+                JoinRequest.status=="approved", JoinRequest.telegram_update_id>=1_000_000_000,
+                JoinRequest.telegram_update_id % 2 == 0)) or 0)
+            main_approved = int(await session.scalar(select(func.count(JoinRequest.id)).where(
+                JoinRequest.status=="approved", JoinRequest.telegram_update_id<1_000_000_000)) or 0)
         result = {"profile":{"steady_seconds":args.seconds,"chains_per_second":43,"burst_seconds":args.burst_seconds,"burst_rate":86},
             "attempted":attempted,"accepted":accepted,"failed":failed,"persisted":persisted,"flows":flows,"operations_sent":sent,
             "lost_committed":max(0,accepted-persisted),"expired_greetings":expired,"owner_replies":owner_replies,"view_completed":view_completed,
             "owner_p95":percentile(owner_lags,.95),"greeting_p95":percentile(greeting_lags,.95),"greeting_p99":percentile(greeting_lags,.99),
             "webhook_p99":percentile(webhook_lags,.99),"generator_lag_p99":percentile(generator_lags,.99),
-            "faults":injected_faults,"external_work":"Telegram and View simulated","delivery_concurrency":settings.delivery_concurrency,"delivery_replicas":2,"channels":104}
+            "faults":injected_faults,"external_work":"Telegram and View simulated","delivery_concurrency":settings.delivery_concurrency,"delivery_replicas":args.delivery_replicas,"channels":104}
         result["duplicate_successful_sends"] = sum(count-1 for count in successful_sends.values())
         result["greetings_by_phase"] = {name: {"count": len(values), "p95": percentile(values,.95),
             "p99": percentile(values,.99)} for name, values in phase_greeting_lags.items()}
@@ -481,6 +493,13 @@ async def run(args: argparse.Namespace) -> None:
         result["owner_accepted"] = owner_accepted
         result["owner_lost_committed"] = max(0, owner_accepted-owner_persisted)
         result["owner_uncertain"] = owner_uncertain
+        result["urgent_auxiliaries"] = {"accepted": owner_accepted, "legacy_sent": legacy_sent,
+            "activation_sent": activation_sent, "approvals": auxiliary_approved}
+        result["main_approvals"] = main_approved
+        result["runtime"] = {"python": platform.python_version(), "machine": platform.machine(),
+            "packages": {name: importlib.metadata.version(name) for name in (
+                "aiogram", "aiohttp", "asyncpg", "SQLAlchemy", "fastapi", "redis", "cryptography")},
+            "worker_replicas": {role: roles.count(role) for role in set(roles)}}
         # Undelivered accepted owner updates occupy the tail; do not compute
         # a falsely good p95 from only the responses that arrived.
         if len(owner_lags) < math.ceil(owner_accepted*.95):
@@ -490,6 +509,8 @@ async def run(args: argparse.Namespace) -> None:
         result["passed"] = (failed==0 and persisted==accepted and flows==accepted and sent==operations and expired==0
             and result["duplicate_successful_sends"]==0
             and result["owner_lost_committed"]==0
+            and view_completed==owner_accepted and main_approved==accepted
+            and legacy_sent==owner_accepted and activation_sent==owner_accepted and auxiliary_approved==owner_accepted
             and (result["owner_p95"] or math.inf)<=5 and (result["greeting_p95"] or math.inf)<=5
             and (result["greeting_p99"] or math.inf)<=15 and (result["webhook_p99"] or math.inf)<=.25)
         print(json.dumps(result),flush=True)
@@ -533,6 +554,7 @@ if __name__ == "__main__":
     parser.add_argument("--no-faults",action="store_true",help="Separate healthy-capacity measurement; failure test remains required")
     parser.add_argument("--plan",choices=("business","free"),default="business",help="Free adds a sixth advertising operation")
     parser.add_argument("--delivery-pool-size",type=int,choices=(4,8,16),default=4,help="Isolated pool measurement; production pool is unchanged")
+    parser.add_argument("--delivery-replicas",type=int,choices=(2,4),default=2,help="Local measurement within existing KEDA limits; production replica settings are unchanged")
     parser.add_argument("--report",default="/private/tmp/gramly-chain-load-result.json")
     logging.basicConfig(level=logging.ERROR)
     source_digest = hashlib.sha256()
