@@ -32,6 +32,9 @@ spec:
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 10830
       securityContext:
+        # Pinned DinD creates its private socket with gid 2375; runner uid 1000
+        # gets access here. Docker job containers do not inherit Pod groups.
+        supplementalGroups: [2375]
         seccompProfile:
           type: RuntimeDefault
       containers:
@@ -56,6 +59,11 @@ spec:
             limits:
               cpu: "1"
               memory: 1Gi
+          readinessProbe:
+            exec:
+              command: [sh, -c, "test -S /run/gramly-docker/docker.sock"]
+            initialDelaySeconds: 10
+            periodSeconds: 5
           volumeMounts:
             - name: runner-config
               mountPath: /etc/forgejo-runner
