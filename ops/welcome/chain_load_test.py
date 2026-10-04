@@ -87,7 +87,8 @@ def worker_entry(role: str, endpoint: str, ready: Any) -> None:
             return call
 
         if role == "delivery":
-            for name in ("claim_operation_batch", "load_operation_context", "send_delivery_operation", "finish_operation", "defer_operation"):
+            for name in ("claim_operation_batch", "claim_delivery_batch", "claim_join_request_batch", "claim_activation_batch",
+                         "finalize_due_albums", "load_operation_context", "send_delivery_operation", "finish_operation", "defer_operation"):
                 setattr(delivery, name, timed(name, getattr(delivery, name)))
 
         server = TelegramAPIServer.from_base(endpoint)
@@ -141,7 +142,8 @@ def worker_entry(role: str, endpoint: str, ready: Any) -> None:
             await owner_bot.interface_bot().session.close()
             await db.engine.dispose()
             await db.owner_engine().dispose()
-    os.environ["WELCOME_DATABASE_POOL_SIZE"] = {"events":"3", "delivery":"4", "owner":"4", "view":"3"}[role]
+    os.environ["WELCOME_DATABASE_POOL_SIZE"] = {"events":"3", "delivery":os.environ["GRAMLY_LOAD_DELIVERY_POOL_SIZE"],
+        "owner":"4", "view":"3"}[role]
     os.environ["WELCOME_DATABASE_MAX_OVERFLOW"] = "0"
     logging.basicConfig(level=logging.ERROR)
     asyncio.run(work())
@@ -161,6 +163,7 @@ async def run(args: argparse.Namespace) -> None:
     redis_url = make_url(args.valkey_url)
     assert redis_url.host == "127.0.0.1" and redis_url.port == 15551, "Dedicated loopback Valkey required"
     os.environ.update({"WELCOME_DATABASE_URL": db_url, "WELCOME_OWNER_DATABASE_URL": db_url,
+        "GRAMLY_LOAD_DELIVERY_POOL_SIZE": str(args.delivery_pool_size),
         "WELCOME_VALKEY_URL": args.valkey_url, "WELCOME_SEPARATE_OWNER_WORKER": "true",
         "WELCOME_INTERFACE_WEBHOOK_SECRET": "isolated-chain-load", "WELCOME_VIEW_WEBHOOK_SECRET": "isolated-view-load",
         "WELCOME_INTERFACE_BOT_TOKEN": "900000:isolated", "WELCOME_VIEW_BOT_TOKEN": "900001:isolated",
@@ -188,6 +191,8 @@ async def run(args: argparse.Namespace) -> None:
         ManagedBot,
         Owner,
         OwnerReply,
+        Plan,
+        Subscription,
         WelcomeMessageVersion,
     )
     from redis.asyncio import Redis
@@ -259,10 +264,16 @@ async def run(args: argparse.Namespace) -> None:
         flag = await session.get(FeatureFlag, "join_request_greetings")
         assert flag is not None
         flag.enabled, flag.config = True, {}
+        business_plan = await session.scalar(select(Plan.id).where(Plan.slug == "business"))
+        assert business_plan
         for i in range(26):
             customer = Owner(telegram_id=100 + i)
             session.add(customer)
             await session.flush()
+            if args.plan == "business":
+                now = datetime.now(UTC)
+                session.add(Subscription(owner_id=customer.id, plan_id=business_plan, source="manual",
+                    status="active", starts_at=now, ends_at=now+timedelta(days=30)))
             bot = ManagedBot(owner_id=customer.id, public_id=uuid.uuid4(), telegram_id=10000 + i,
                 display_name="Isolated", username="isolated_load_bot", token_ciphertext=keyring.encrypt(f"{10000+i}:isolated"),
                 webhook_secret="isolated-chain-load", path_secret="isolated", auto_approve=True,
@@ -456,6 +467,9 @@ async def run(args: argparse.Namespace) -> None:
         result["greetings_by_phase"] = {name: {"count": len(values), "p95": percentile(values,.95),
             "p99": percentile(values,.99)} for name, values in phase_greeting_lags.items()}
         result["operations_per_chain"] = operations/accepted if accepted else None
+        result["plan"] = args.plan
+        result["delivery_pool_size"] = args.delivery_pool_size
+        result["full_duration_with_faults"] = args.seconds>=3600 and args.burst_seconds>=600 and not args.no_faults
         result["source_sha256"] = source_sha256
         result["passed"] = (failed==0 and persisted==accepted and flows==accepted and sent==operations and expired==0
             and result["duplicate_successful_sends"]==0
@@ -500,11 +514,13 @@ if __name__ == "__main__":
     parser.add_argument("--seconds",type=int,default=3600)
     parser.add_argument("--burst-seconds",type=int,default=600)
     parser.add_argument("--no-faults",action="store_true",help="Separate healthy-capacity measurement; failure test remains required")
+    parser.add_argument("--plan",choices=("business","free"),default="business",help="Free adds a sixth advertising operation")
+    parser.add_argument("--delivery-pool-size",type=int,choices=(4,8,16),default=4,help="Isolated pool measurement; production pool is unchanged")
     parser.add_argument("--report",default="/private/tmp/gramly-chain-load-result.json")
     logging.basicConfig(level=logging.ERROR)
     source_digest = hashlib.sha256()
     source_root = Path(__file__).resolve().parents[2]
-    for source in sorted((source_root/"services/welcome/src").rglob("*.py")) + [Path(__file__).resolve()]:
+    for source in sorted((source_root/"services/welcome/src").rglob("*.py")) + [source_root/"services/welcome/pyproject.toml", Path(__file__).resolve()]:
         source_digest.update(str(source.relative_to(source_root)).encode())
         source_digest.update(source.read_bytes())
     source_sha256 = source_digest.hexdigest()
