@@ -28,6 +28,7 @@ from aiogram import Bot
 from cryptography.fernet import Fernet
 from sqlalchemy import func, select
 from sqlalchemy.engine import make_url
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 
 async def admit_webhook(
@@ -81,7 +82,7 @@ def worker_entry(role: str, endpoint: str, ready: Any) -> None:
         def checkout(_connection: Any, _record: Any, _proxy: Any) -> None:
             begin = operation_started.get()
             if begin is not None:
-                sample("pool_checkout", time.monotonic()-begin)
+                sample("connection_since_operation_start", time.monotonic()-begin)
 
         def sql_begin(_connection: Any, _cursor: Any, _statement: str, _parameters: Any, context: Any, _many: Any) -> None:
             context.load_started = time.monotonic()
@@ -89,10 +90,20 @@ def worker_entry(role: str, endpoint: str, ready: Any) -> None:
         def sql_end(_connection: Any, _cursor: Any, _statement: str, _parameters: Any, context: Any, _many: Any) -> None:
             sample("sql", time.monotonic()-context.load_started)
 
-        if role == "delivery":
+        if role in {"delivery", "events"}:
             sql_event.listen(db.engine.sync_engine, "checkout", checkout)
             sql_event.listen(db.engine.sync_engine, "before_cursor_execute", sql_begin)
             sql_event.listen(db.engine.sync_engine, "after_cursor_execute", sql_end)
+            original_pool_get = db.engine.sync_engine.pool._do_get
+
+            def pool_get() -> Any:
+                begin = time.monotonic()
+                try:
+                    return original_pool_get()
+                finally:
+                    sample("pool_wait", time.monotonic() - begin)
+
+            db.engine.sync_engine.pool._do_get = pool_get
 
         def timed(name: str, function: Any) -> Any:
             async def call(*args: Any, **kwargs: Any) -> Any:
@@ -114,6 +125,9 @@ def worker_entry(role: str, endpoint: str, ready: Any) -> None:
                          "finalize_due_albums", "load_operation_context", "send_delivery_operation", "finish_operation", "defer_operation",
                          "_process_operation", "_process_delivery", "_process_join_request", "_process_activation"):
                 setattr(delivery, name, timed(name, getattr(delivery, name)))
+        elif role == "events":
+            for name in ("claim_inbox_batch", "process_claimed_batch", "process_claimed_event", "process_event"):
+                setattr(events, name, timed(name, getattr(events, name)))
 
         server = TelegramAPIServer.from_base(endpoint)
 
@@ -223,6 +237,11 @@ async def run(args: argparse.Namespace) -> None:
     from redis.asyncio import Redis
 
     settings = get_settings()
+    # Auxiliary queue fixtures model writes from other processes. Sharing the
+    # API's bounded pool lets admitted HTTP traffic starve the producer itself,
+    # aborting the workload instead of measuring overload through the full hour.
+    fixture_engine = db.build_engine(settings.model_copy(update={"database_pool_size": 1}))
+    fixture_sessions = async_sessionmaker(fixture_engine, expire_on_commit=False)
     keyring = TokenKeyring.parse(settings.token_encryption_keys)
     received: dict[int, float] = {}
     first_sent: set[int] = set()
@@ -363,7 +382,7 @@ async def run(args: argparse.Namespace) -> None:
         while not producer_stopping.is_set():
             now = datetime.now(UTC)
             bot_id, _public_id, channel_id, legacy_id = seeds[i % len(seeds)]
-            async with db.independent_session() as session, session.begin():
+            async with fixture_sessions() as session, session.begin():
                 contacts = [Contact(bot_id=bot_id, telegram_id=2_000_000_000 + i*3+j, first_name="Auxiliary", bot_started=True)
                             for j in range(3)]
                 session.add_all(contacts)
@@ -381,7 +400,9 @@ async def run(args: argparse.Namespace) -> None:
                     bot_id=bot_id, contact_id=contacts[2].id, token_digest="isolated", due_at=now, expires_at=now+timedelta(minutes=5)))
             auxiliary_attempted += 1
             actor = 100 + i % 26
-            owner_received[actor] = time.monotonic()
+            # Preserve the oldest unanswered interaction; repeated input must
+            # never make an already-late owner reply appear fresh.
+            owner_received.setdefault(actor, time.monotonic())
             owner_ok = await admit_webhook(client, "/welcome/webhook/", headers, {"update_id": 2_000_000_000+i,
                 "message": {"message_id": i+1, "date": int(time.time()), "from": {"id": actor, "is_bot": False, "first_name": "Owner"},
                             "chat": {"id": actor, "type": "private"}, "text": "/start"}}, admission_statuses["owner"])
@@ -568,6 +589,7 @@ async def run(args: argparse.Namespace) -> None:
         await redis.aclose()
         await db.engine.dispose()
         await db.owner_engine().dispose()
+        await fixture_engine.dispose()
 
 
 if __name__ == "__main__":
