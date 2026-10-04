@@ -32,16 +32,16 @@ async def bot_can(user, code: str) -> bool:
     return await sync_to_async(has_permission)(user, code)
 
 
-async def permitted_recipient_ids(telegram_ids, code: str) -> list[int]:
-    """Notification recipients need current authorization too, not only callback guards."""
+def resolve_recipient_ids(telegram_ids, code: str, workspace=None) -> list[int]:
+    """Resolve fresh recipient state at the last boundary before sending."""
     from apps.crm.access import has_permission
+    return [user.telegram_id for user in User.objects.filter(
+        telegram_id__in=telegram_ids, is_blocked_bot=False,
+    ).order_by("pk") if has_permission(user, code, workspace)]
 
-    def resolve():
-        return [user.telegram_id for user in User.objects.filter(
-            telegram_id__in=telegram_ids, is_blocked_bot=False,
-        ).order_by("pk") if has_permission(user, code)]
 
-    return await sync_to_async(resolve)()
+async def permitted_recipient_ids(telegram_ids, code: str, workspace=None) -> list[int]:
+    return await sync_to_async(resolve_recipient_ids)(telegram_ids, code, workspace)
 
 
 class CanOpenManagement(BaseFilter):

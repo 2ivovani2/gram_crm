@@ -7,6 +7,7 @@ import datetime as dt
 import html
 import logging
 import time
+from django.core.exceptions import PermissionDenied
 
 from aiogram import Router, F
 from aiogram.fsm.context import FSMContext
@@ -357,7 +358,7 @@ async def _create_and_notify_withdrawal(message: Message, db_user: User, wallet:
         f"💳 <b>Новая заявка на вывод</b>\n\n"
         f"Сотрудник: {username}\n"
         f"Сумма: <b>{withdrawal.amount:.2f} ₽</b>\n"
-        f"Кошелёк USDT TRC20:\n<code>{wallet}</code>\n\n"
+        f"Кошелёк USDT TRC20:\n<code>{html.escape(wallet)}</code>\n\n"
         f"ID заявки: #{withdrawal.pk}"
     )
     from apps.control.bot.keyboards import accountant_withdrawal_actions
@@ -381,7 +382,7 @@ async def _create_and_notify_withdrawal(message: Message, db_user: User, wallet:
     await message.answer(
         f"✅ <b>Заявка на вывод создана</b>\n\n"
         f"Сумма: <b>{withdrawal.amount:.2f} ₽</b>\n"
-        f"Кошелёк: <code>{wallet}</code>\n\n"
+        f"Кошелёк: <code>{html.escape(wallet)}</code>\n\n"
         f"Бухгалтер обработает заявку в ближайшее время.",
         reply_markup=worker_back_to_menu(),
     )
@@ -416,7 +417,7 @@ async def process_addr_name(message: Message, db_user: User, state: FSMContext):
     await state.update_data(addr_name=name)
     await state.set_state(CryptoAddressState.waiting_for_address)
     await message.answer(
-        f"✏️ Название: <b>{name}</b>\n\nТеперь введите адрес USDT TRC20-кошелька:",
+        f"✏️ Название: <b>{html.escape(name)}</b>\n\nТеперь введите адрес USDT TRC20-кошелька:",
         reply_markup=worker_cancel_withdrawal(),
     )
 
@@ -439,7 +440,7 @@ async def process_addr_address(message: Message, db_user: User, state: FSMContex
     await sync_to_async(ControlWithdrawalService.save_address)(db_user, name, address)
     await state.clear()
     await message.answer(
-        f"✅ Адрес <b>{name}</b> сохранён:\n<code>{address}</code>",
+        f"✅ Адрес <b>{html.escape(name)}</b> сохранён:\n<code>{html.escape(address)}</code>",
         reply_markup=worker_back_to_menu(),
     )
 
@@ -540,7 +541,7 @@ async def cb_my_penalties(callback: CallbackQuery, db_user: User):
     for p in penalties:
         emoji = status_emoji.get(p.status, "❓")
         text += f"{emoji} <b>#{p.pk}</b> — {p.amount:.2f} ₽\n"
-        text += f"   {p.reason}\n"
+        text += f"   {html.escape(p.reason)}\n"
         text += f"   Статус: {p.get_status_display()}\n"
         if p.status in ("created", "pending", "accepted"):
             b.button(
@@ -656,7 +657,7 @@ async def cb_worker_dynamic(callback: CallbackQuery, callback_data: CtrlWorkerCB
         from apps.control.models import ReportTemplate
 
         template = await sync_to_async(
-            lambda: ReportTemplate.objects.filter(pk=tmpl_id).first()
+            lambda: ReportTemplate.objects.filter(pk=tmpl_id, assigned_users=db_user).first()
         )()
         if not template:
             await callback.answer("Шаблон не найден", show_alert=True)
@@ -732,10 +733,12 @@ async def cb_worker_dynamic(callback: CallbackQuery, callback_data: CtrlWorkerCB
             return
 
         from asgiref.sync import sync_to_async
-        from apps.control.models import Penalty
+        from apps.control.models import Penalty, PenaltyStatus
 
         penalty = await sync_to_async(Penalty.objects.filter(pk=penalty_id).first)()
-        if not penalty or penalty.user_id != db_user.pk:
+        if not penalty or penalty.user_id != db_user.pk or penalty.status not in {
+            PenaltyStatus.CREATED, PenaltyStatus.PENDING, PenaltyStatus.ACCEPTED,
+        }:
             await callback.answer("Штраф не найден", show_alert=True)
             return
 
@@ -745,7 +748,7 @@ async def cb_worker_dynamic(callback: CallbackQuery, callback_data: CtrlWorkerCB
         await callback.answer()
         await callback.message.edit_text(
             f"✏️ <b>Оспаривание штрафа #{penalty_id}</b>\n\n"
-            f"Причина: {penalty.reason}\n"
+            f"Причина: {html.escape(penalty.reason)}\n"
             f"Сумма: {penalty.amount:.2f} ₽\n\n"
             f"Напишите ваш комментарий для администратора:",
             reply_markup=worker_cancel_report(),
@@ -842,7 +845,7 @@ async def _start_report_input(
     text = "📝 <b>Подача отчёта</b>\n\n"
     if template and template.instructions:
         name = template.name or f"Шаблон #{template.pk}"
-        text += f"<b>{name}</b>\n\n<b>Инструкции:</b>\n{template.instructions}\n\n"
+        text += f"<b>{html.escape(name)}</b>\n\n<b>Инструкции:</b>\n{html.escape(template.instructions)}\n\n"
     if report:
         text += f"Вы редактируете отчёт <b>#{report.pk}</b> за {report.report_date:%d.%m.%Y}.\n\n"
     text += (
@@ -874,6 +877,14 @@ async def process_report_submission(message: Message, db_user: User, state: FSMC
         template = await sync_to_async(
             lambda: ReportTemplate.objects.filter(pk=template_id).first()
         )()
+        assigned = template is not None and (
+            report_id is not None or active_report_id is not None
+            or await sync_to_async(template.assigned_users.filter(pk=db_user.pk).exists)()
+        )
+        if not assigned:
+            await state.clear()
+            await message.answer("Этот шаблон больше не назначен вам.", reply_markup=worker_back_to_menu())
+            return
 
     # Detect content type
     text_content = ""
@@ -932,7 +943,7 @@ async def process_report_submission(message: Message, db_user: User, state: FSMC
             explicit_report_date=explicit_report_date,
             active_report_id=active_report_id,
         )
-    except (ValueError, ReportMediaSaveError) as e:
+    except (ValueError, PermissionDenied, ReportMediaSaveError) as e:
         await state.clear()
         await message.answer(str(e), reply_markup=worker_back_to_menu())
         return
@@ -976,7 +987,12 @@ async def process_dispute_comment(message: Message, db_user: User, state: FSMCon
         await message.answer("Штраф не найден.", reply_markup=worker_back_to_menu())
         return
 
-    await sync_to_async(PenaltyService.dispute)(penalty, message.text or "")
+    try:
+        penalty = await sync_to_async(PenaltyService.dispute)(penalty, message.text or "", actor=db_user)
+    except (ValueError, PermissionDenied):
+        await state.clear()
+        await message.answer("Этот штраф больше нельзя оспорить.", reply_markup=worker_back_to_menu())
+        return
     await state.clear()
 
     from apps.users.models import UserRole, UserStatus
@@ -994,8 +1010,8 @@ async def process_dispute_comment(message: Message, db_user: User, state: FSMCon
     admin_text = (
         f"🔄 <b>Оспаривание штрафа #{penalty_id}</b>\n\n"
         f"Сотрудник: {username}\n"
-        f"Штраф: {penalty.amount:.2f} ₽ — {penalty.reason}\n\n"
-        f"<b>Комментарий сотрудника:</b>\n{message.text}"
+        f"Штраф: {penalty.amount:.2f} ₽ — {html.escape(penalty.reason)}\n\n"
+        f"<b>Комментарий сотрудника:</b>\n{html.escape(message.text or '')}"
     )
     from apps.control.bot.keyboards import admin_penalty_actions
     for admin_id in admin_ids:

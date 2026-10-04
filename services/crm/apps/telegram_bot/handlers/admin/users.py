@@ -5,6 +5,7 @@ Admin: user management.
   - status change, role change
   - free-text search
 """
+import html
 from aiogram import Router, F
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
@@ -45,7 +46,7 @@ def _user_card_text(user: User, referral_count: int = 0, breakdown: dict | None 
         "👤 <b>Карточка пользователя</b>",
         "",
         f"🆔 Telegram ID: <code>{user.telegram_id}</code>",
-        f"👤 Имя: <b>{user.display_name}</b>",
+        f"👤 Имя: <b>{html.escape(user.display_name)}</b>",
     ]
     if user.telegram_username:
         lines.append(f"📱 Username: @{user.telegram_username}")
@@ -104,7 +105,7 @@ def _user_card_text(user: User, referral_count: int = 0, breakdown: dict | None 
         lines.append(f"👤 Привлечено подписчиков: <b>{user.attracted_count}</b>")
 
     if user.work_url:
-        lines.append(f"🔗 Активная ссылка: {user.work_url}")
+        lines.append(f"🔗 Активная ссылка: {html.escape(user.work_url)}")
 
     lines += [
         "",
@@ -174,7 +175,7 @@ async def cb_change_status_menu(callback: CallbackQuery, callback_data: AdminUse
     user = await sync_to_async(User.objects.get)(pk=callback_data.user_id)
     await safe_edit_text(
         callback,
-        f"🔄 Изменить статус для <b>{user.display_name}</b>\n\nТекущий: {user.get_status_display()}",
+        f"🔄 Изменить статус для <b>{html.escape(user.display_name)}</b>\n\nТекущий: {user.get_status_display()}",
         get_user_status_keyboard(user),
     )
 

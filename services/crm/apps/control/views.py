@@ -18,7 +18,7 @@ from django.db import transaction
 
 from apps.common.redirects import local_return_url
 from apps.crm.views import CRMPermissionMixin
-from apps.crm.access import has_permission
+from apps.control.access import has_control_permission as has_permission
 from apps.users.models import User, UserRole, UserStatus
 
 logger = logging.getLogger(__name__)
@@ -29,6 +29,11 @@ def _is_control_admin(request) -> bool:
 
 
 class ControlAccessMixin(CRMPermissionMixin):
+
+    def check_crm_permissions(self, request):
+        if not has_permission(request.crm_user, self.get_required_permission(request), request.crm_workspace):
+            return render(request, "crm/403.html", self.get_crm_context(request), status=403)
+        return None
 
     def ctx(self, request, extra: dict) -> dict:
         """Merge CRM base context (sidebar data) with view-specific data."""

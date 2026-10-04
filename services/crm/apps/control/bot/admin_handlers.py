@@ -2,6 +2,7 @@
 Admin-facing handlers for the Gramly Control bot.
 Report review (with rejection comment FSM), penalty management, broadcasts.
 """
+import html
 from aiogram import Router, F
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
@@ -62,7 +63,7 @@ async def _show_reports_list(callback: CallbackQuery, db_user: User, only_mine: 
     b = InlineKeyboardBuilder()
     for r in pending:
         username = f"@{r.user.telegram_username}" if r.user.telegram_username else str(r.user.telegram_id)
-        tmpl_label = f" [{r.template.name}]" if r.template and r.template.name else ""
+        tmpl_label = f" [{html.escape(r.template.name)}]" if r.template and r.template.name else ""
         status_icon = {"on_moderation": "🔵", "resubmitted": "🔄", "updated": "🔄", "pending": "⏳"}.get(r.status, "📋")
         text += f"{status_icon} #{r.pk} {username}{tmpl_label} — {r.period_label}\n"
         b.button(
@@ -109,7 +110,7 @@ async def cb_report_view(callback: CallbackQuery, callback_data: CtrlAdminCB, db
     markup = admin_report_actions(report.pk, can_moderate=can_moderate)
 
     username = f"@{report.user.telegram_username}" if report.user.telegram_username else str(report.user.telegram_id)
-    tmpl_label = f"\nШаблон: {report.template.name}" if report.template and report.template.name else ""
+    tmpl_label = f"\nШаблон: {html.escape(report.template.name)}" if report.template and report.template.name else ""
     status_icon = {
         "on_moderation": "🔵", "resubmitted": "🔄", "updated": "🔄", "pending": "⏳",
         "accepted": "✅", "rejected": "❌", "overdue": "🚨",
@@ -123,11 +124,11 @@ async def cb_report_view(callback: CallbackQuery, callback_data: CtrlAdminCB, db
         f"Статус: {status_icon} {report.get_status_display()}\n"
     )
     if report.review_comment:
-        text += f"Предыдущий комментарий: {report.review_comment}\n"
+        text += f"Предыдущий комментарий: {html.escape(report.review_comment)}\n"
     if report.correction_deadline:
         text += f"Срок исправления: {report.correction_deadline.strftime('%d.%m %H:%M')}\n"
     if report.text_content:
-        text += f"\n<b>Текст:</b>\n{report.text_content[:800]}"
+        text += f"\n<b>Текст:</b>\n{html.escape(report.text_content[:800])}"
 
     await callback.answer()
     if report.telegram_file_id and report.file_type == "document":
@@ -266,7 +267,7 @@ async def cb_penalties_list(callback: CallbackQuery, db_user: User):
     for p in penalties:
         username = f"@{p.user.telegram_username}" if p.user.telegram_username else str(p.user.telegram_id)
         status_icon = "⏳" if p.status == "pending" else "🔄"
-        text += f"{status_icon} #{p.pk} {username} — {p.amount:.2f} ₽ — {p.reason[:40]}\n"
+        text += f"{status_icon} #{p.pk} {username} — {p.amount:.2f} ₽ — {html.escape(p.reason[:40])}\n"
         b.button(
             text=f"#{p.pk} {username}",
             callback_data=CtrlAdminCB(action="pen_view", obj_id=p.pk),
@@ -299,16 +300,16 @@ async def cb_penalty_view(callback: CallbackQuery, callback_data: CtrlAdminCB, d
         f"Сотрудник: {username}\n"
         f"Тип: {penalty.get_type_display()}\n"
         f"Сумма: <b>{penalty.amount:.2f} ₽</b>\n"
-        f"Причина: {penalty.reason}\n"
+        f"Причина: {html.escape(penalty.reason)}\n"
         f"Статус: {penalty.get_status_display()}\n"
         f"Назначил: {created_by}\n"
     )
     if penalty.report_id:
         text += f"Отчёт: #{penalty.report_id}\n"
     if penalty.comment:
-        text += f"Комментарий: {penalty.comment}\n"
+        text += f"Комментарий: {html.escape(penalty.comment)}\n"
     if penalty.dispute_comment:
-        text += f"\n💬 <b>Оспаривание:</b>\n{penalty.dispute_comment}"
+        text += f"\n💬 <b>Оспаривание:</b>\n{html.escape(penalty.dispute_comment)}"
 
     await callback.answer()
     await callback.message.edit_text(text, reply_markup=admin_penalty_actions(
@@ -437,7 +438,7 @@ async def penalty_got_reason(message: Message, db_user: User, state: FSMContext)
         f"✅ Предложение штрафа #{penalty.pk} передано на проверку:\n"
         f"Сотрудник: {data['worker_name']}\n"
         f"Сумма: {amount:.2f} ₽\n"
-        f"Причина: {reason}",
+        f"Причина: {html.escape(reason)}",
         reply_markup=admin_back(),
     )
 
@@ -666,7 +667,7 @@ async def _admin_create_and_notify(message: Message, db_user: User, wallet: str,
         f"💳 <b>Новая заявка на вывод</b>\n\n"
         f"От: {username}\n"
         f"Сумма: <b>{withdrawal.amount:.2f} ₽</b>\n"
-        f"Кошелёк USDT TRC20:\n<code>{wallet}</code>\n\n"
+        f"Кошелёк USDT TRC20:\n<code>{html.escape(wallet)}</code>\n\n"
         f"ID заявки: #{withdrawal.pk}"
     )
     from apps.control.bot.keyboards import accountant_withdrawal_actions
@@ -692,7 +693,7 @@ async def _admin_create_and_notify(message: Message, db_user: User, wallet: str,
     await message.answer(
         f"✅ <b>Заявка на вывод создана</b>\n\n"
         f"Сумма: <b>{withdrawal.amount:.2f} ₽</b>\n"
-        f"Кошелёк: <code>{wallet}</code>\n\n"
+        f"Кошелёк: <code>{html.escape(wallet)}</code>\n\n"
         f"Заявка будет обработана бухгалтером.",
         reply_markup=admin_back(),
     )
@@ -747,7 +748,7 @@ async def process_admin_addr_name(message: Message, state: FSMContext):
     await state.update_data(addr_name=name)
     await state.set_state(AdminCryptoAddressState.waiting_for_address)
     await message.answer(
-        f"✏️ Название: <b>{name}</b>\n\nТеперь введите адрес USDT TRC20-кошелька:",
+        f"✏️ Название: <b>{html.escape(name)}</b>\n\nТеперь введите адрес USDT TRC20-кошелька:",
         reply_markup=admin_cancel_withdrawal(),
     )
 
@@ -767,6 +768,6 @@ async def process_admin_addr_address(message: Message, db_user: User, state: FSM
     await sync_to_async(ControlWithdrawalService.save_address)(db_user, name, address)
     await state.clear()
     await message.answer(
-        f"✅ Адрес <b>{name}</b> сохранён:\n<code>{address}</code>",
+        f"✅ Адрес <b>{html.escape(name)}</b> сохранён:\n<code>{html.escape(address)}</code>",
         reply_markup=admin_back(),
     )

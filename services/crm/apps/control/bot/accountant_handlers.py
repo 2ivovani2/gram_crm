@@ -1,4 +1,5 @@
 """Accountant-facing handlers for withdrawal processing."""
+import html
 from aiogram import Router, F
 from aiogram.types import CallbackQuery, Message
 from aiogram.filters import Command
@@ -82,7 +83,7 @@ async def cb_withdrawal_view(callback: CallbackQuery, callback_data: CtrlAccount
         f"💳 <b>Заявка #{w.pk}</b>\n\n"
         f"Сотрудник: {username}\n"
         f"Сумма: <b>{w.amount:.2f} ₽</b>\n"
-        f"Кошелёк TRC20:\n<code>{w.details}</code>\n"
+        f"Кошелёк TRC20:\n<code>{html.escape(w.details)}</code>\n"
         f"Статус: {w.get_status_display()}\n"
         f"Создана: {w.created_at.strftime('%d.%m.%Y %H:%M')}"
     )

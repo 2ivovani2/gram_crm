@@ -7,6 +7,7 @@ Celery tasks for client/link/assignment management.
 """
 import asyncio
 import logging
+import html
 
 from celery import shared_task
 
@@ -67,16 +68,20 @@ def check_worker_inactivity_task(self) -> None:
 
     async def _notify():
         from apps.users.models import User, UserRole
+        from asgiref.sync import sync_to_async
+        from apps.telegram_bot.permissions import permitted_recipient_ids
         bot = _make_bot()
         try:
             # Notify each unassigned worker
             for item in unassigned:
+                if not await permitted_recipient_ids([item["worker_tg_id"]], "personal.use"):
+                    continue
                 try:
                     await bot.send_message(
                         item["worker_tg_id"],
                         f"⚠️ <b>Ссылка снята из-за неактивности</b>\n\n"
-                        f"Клиент: <b>{item['client_nick']}</b>\n"
-                        f"URL: <code>{item['link_url']}</code>\n\n"
+                        f"Клиент: <b>{html.escape(item['client_nick'])}</b>\n"
+                        f"URL: <code>{html.escape(item['link_url'])}</code>\n\n"
                         "Вы не обновляли количество заявок более 3 дней.\n"
                         "Свяжитесь с администратором для получения новой ссылки.",
                     )
@@ -85,16 +90,18 @@ def check_worker_inactivity_task(self) -> None:
                                    item["worker_tg_id"], exc)
 
             # Notify admins with summary
-            admin_ids = list(
+            admin_ids = await sync_to_async(lambda: list(
                 User.objects.filter(role=UserRole.ADMIN, is_blocked_bot=False)
                 .values_list("telegram_id", flat=True)
-            )
+            ))()
             if admin_ids:
                 lines = [f"⚠️ <b>Неактивные воркеры — снято {len(unassigned)} назначений</b>\n"]
                 for item in unassigned:
-                    lines.append(f"• {item['worker_name']} → {item['client_nick']}")
+                    lines.append(f"• {html.escape(item['worker_name'])} → {html.escape(item['client_nick'])}")
                 text = "\n".join(lines)
                 for tg_id in admin_ids:
+                    if not await permitted_recipient_ids([tg_id], "employees.view"):
+                        continue
                     try:
                         await bot.send_message(tg_id, text)
                     except Exception as exc:
@@ -119,8 +126,8 @@ def notify_worker_unassigned_sync(worker_tg_id: int, link_url: str, client_nick:
             await bot.send_message(
                 worker_tg_id,
                 f"🔄 <b>Ссылка переназначена другому исполнителю</b>\n\n"
-                f"Клиент: <b>{client_nick}</b>\n"
-                f"URL: <code>{link_url}</code>\n\n"
+                f"Клиент: <b>{html.escape(client_nick)}</b>\n"
+                f"URL: <code>{html.escape(link_url)}</code>\n\n"
                 "Ваша текущая ссылка была передана другому воркеру. "
                 "Обратитесь к администратору за новым заданием.",
             )
@@ -150,7 +157,7 @@ def notify_worker_assigned_sync(worker_tg_id: int, link_url: str, client_nick: s
             await bot.send_message(
                 worker_tg_id,
                 f"🔗 <b>Вам назначена новая ссылка для работы</b>\n\n"
-                f"URL: <code>{link_url}</code>\n\n"
+                f"URL: <code>{html.escape(link_url)}</code>\n\n"
                 "Начинайте работу с этой ссылкой!",
             )
             logger.info(

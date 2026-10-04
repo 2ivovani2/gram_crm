@@ -38,12 +38,14 @@ def _user(tg_id, role=UserRole.WORKER, username=None):
     return user
 
 
-def _template(deadline_time=datetime.time(23, 0), correction_hours=24):
-    return ReportTemplate.objects.create(
+def _template(user, deadline_time=datetime.time(23, 0), correction_hours=24):
+    template = ReportTemplate.objects.create(
         name="Test Template",
         deadline_time=deadline_time,
         correction_deadline_hours=correction_hours,
     )
+    template.assigned_users.add(user)
+    return template
 
 
 def _deadline_at(template, report_date):
@@ -55,7 +57,7 @@ def _deadline_at(template, report_date):
 
 def test_first_submit_creates_record(monkeypatch):
     worker = _user(1001)
-    tmpl = _template()
+    tmpl = _template(worker)
     now = datetime.datetime(2026, 8, 16, 20, 0, tzinfo=_MSK)
     monkeypatch.setattr("apps.control.services.timezone.now", lambda: now)
     report = ReportService.submit_report(worker, template=tmpl, text="Report text")
@@ -81,7 +83,7 @@ def test_first_submit_no_template():
 
 def test_first_submit_creates_history():
     worker = _user(1003)
-    tmpl = _template()
+    tmpl = _template(worker)
     report = ReportService.submit_report(worker, template=tmpl, text="x")
     history = list(report.history.all())
     assert len(history) == 1
@@ -95,7 +97,7 @@ def test_first_submit_creates_history():
 
 def test_repeat_submit_before_deadline_updates_same_report(monkeypatch):
     worker = _user(1004)
-    tmpl = _template()
+    tmpl = _template(worker)
     now = datetime.datetime(2026, 8, 16, 20, 0, tzinfo=_MSK)
     monkeypatch.setattr("apps.control.services.timezone.now", lambda: now)
     first = ReportService.submit_report(worker, template=tmpl, text="first")
@@ -109,7 +111,7 @@ def test_repeat_submit_before_deadline_updates_same_report(monkeypatch):
 def test_resubmit_after_rejection_updates_record():
     admin = _user(9001, UserRole.ADMIN)
     worker = _user(1005)
-    tmpl = _template()
+    tmpl = _template(worker)
     report = ReportService.submit_report(worker, template=tmpl, text="original")
     ReportService.reject_report(report, admin, "Fix it")
 
@@ -124,7 +126,7 @@ def test_resubmit_after_rejection_updates_record():
 def test_resubmit_increments_cycle():
     admin = _user(9002, UserRole.ADMIN)
     worker = _user(1006)
-    tmpl = _template()
+    tmpl = _template(worker)
     report = ReportService.submit_report(worker, template=tmpl, text="v1")
     ReportService.reject_report(report, admin, "bad")
     ReportService.submit_report(worker, template=tmpl, text="v2")
@@ -144,7 +146,7 @@ def test_resubmit_increments_cycle():
 def test_resubmit_updates_last_submission_at():
     admin = _user(9003, UserRole.ADMIN)
     worker = _user(1007)
-    tmpl = _template()
+    tmpl = _template(worker)
     report = ReportService.submit_report(worker, template=tmpl, text="v1")
     first_ts = report.first_submission_at
     ReportService.reject_report(report, admin, "redo")
@@ -159,7 +161,7 @@ def test_resubmit_updates_last_submission_at():
 def test_accept_sets_accepted():
     admin = _user(9004, UserRole.ADMIN)
     worker = _user(1008)
-    tmpl = _template()
+    tmpl = _template(worker)
     report = ReportService.submit_report(worker, template=tmpl, text="good")
     ReportService.accept_report(report, admin, "Looks good")
     report.refresh_from_db()
@@ -177,7 +179,7 @@ def test_accept_sets_accepted():
 def test_reject_sets_rejected():
     admin = _user(9005, UserRole.ADMIN)
     worker = _user(1009)
-    tmpl = _template()
+    tmpl = _template(worker)
     report = ReportService.submit_report(worker, template=tmpl, text="bad")
     ReportService.reject_report(report, admin, "Wrong format")
     report.refresh_from_db()
@@ -193,7 +195,7 @@ def test_reject_sets_rejected():
 def test_deadline_met_true_when_on_time():
     admin = _user(9006, UserRole.ADMIN)
     worker = _user(1010)
-    tmpl = _template(deadline_time=datetime.time(23, 0))
+    tmpl = _template(worker, deadline_time=datetime.time(23, 0))
     report = ReportService.submit_report(worker, template=tmpl, text="on time")
 
     # Manually set submission before deadline
@@ -212,7 +214,7 @@ def test_deadline_met_true_when_on_time():
 def test_deadline_met_false_when_late():
     admin = _user(9007, UserRole.ADMIN)
     worker = _user(1011)
-    tmpl = _template(deadline_time=datetime.time(23, 0))
+    tmpl = _template(worker, deadline_time=datetime.time(23, 0))
     report = ReportService.submit_report(worker, template=tmpl, text="late")
 
     deadline = report.deadline_at
@@ -240,7 +242,7 @@ def test_deadline_met_none_without_deadline():
 
 def test_editing_locked_at_is_main_deadline_before_rejection(monkeypatch):
     worker = _user(1013)
-    tmpl = _template(deadline_time=datetime.time(22, 30))
+    tmpl = _template(worker, deadline_time=datetime.time(22, 30))
     now = datetime.datetime(2026, 8, 16, 20, 0, tzinfo=_MSK)
     monkeypatch.setattr("apps.control.services.timezone.now", lambda: now)
     report = ReportService.submit_report(worker, template=tmpl, text="x")
@@ -252,7 +254,7 @@ def test_editing_locked_at_is_main_deadline_before_rejection(monkeypatch):
 def test_can_user_edit_before_lock():
     admin = _user(9009, UserRole.ADMIN)
     worker = _user(1014)
-    tmpl = _template()
+    tmpl = _template(worker)
     report = ReportService.submit_report(worker, template=tmpl, text="x")
     ReportService.reject_report(report, admin, "bad")
     report.refresh_from_db()
@@ -269,7 +271,7 @@ def test_can_user_edit_before_lock():
 def test_can_user_edit_after_lock():
     admin = _user(9010, UserRole.ADMIN)
     worker = _user(1015)
-    tmpl = _template()
+    tmpl = _template(worker)
     report = ReportService.submit_report(worker, template=tmpl, text="x")
     ReportService.reject_report(report, admin, "bad")
     report.refresh_from_db()
@@ -284,7 +286,7 @@ def test_can_user_edit_after_lock():
 def test_resubmit_after_lock_raises():
     admin = _user(9011, UserRole.ADMIN)
     worker = _user(1016)
-    tmpl = _template()
+    tmpl = _template(worker)
     report = ReportService.submit_report(worker, template=tmpl, text="x")
     ReportService.reject_report(report, admin, "bad")
 
@@ -300,7 +302,7 @@ def test_resubmit_after_lock_raises():
 def test_can_moderate_admin_worker():
     admin = _user(9012, UserRole.ADMIN)
     worker = _user(1017)
-    tmpl = _template()
+    tmpl = _template(worker)
     report = ReportService.submit_report(worker, template=tmpl, text="x")
     assert ReportService.can_moderate(admin, report) is True
 
@@ -309,7 +311,7 @@ def test_can_moderate_admin_worker():
 
 def test_can_moderate_admin_own_report():
     admin = _user(9013, UserRole.ADMIN)
-    tmpl = _template()
+    tmpl = _template(admin)
     report = ReportService.submit_report(admin, template=tmpl, text="x")
     assert ReportService.can_moderate(admin, report) is False
 
@@ -319,7 +321,7 @@ def test_can_moderate_admin_own_report():
 def test_can_moderate_curator_worker():
     curator = _user(9014, UserRole.CURATOR)
     worker = _user(1018)
-    tmpl = _template()
+    tmpl = _template(worker)
     report = ReportService.submit_report(worker, template=tmpl, text="x")
     assert ReportService.can_moderate(curator, report) is True
 
@@ -329,7 +331,7 @@ def test_can_moderate_curator_worker():
 def test_can_moderate_curator_accountant():
     curator = _user(9015, UserRole.CURATOR)
     accountant = _user(1019, UserRole.ACCOUNTANT)
-    tmpl = _template()
+    tmpl = _template(accountant)
     report = ReportService.submit_report(accountant, template=tmpl, text="x")
     assert ReportService.can_moderate(curator, report) is True
 
@@ -339,7 +341,7 @@ def test_can_moderate_curator_accountant():
 def test_can_moderate_curator_cannot_moderate_curator():
     curator1 = _user(9016, UserRole.CURATOR)
     curator2 = _user(9017, UserRole.CURATOR)
-    tmpl = _template()
+    tmpl = _template(curator2)
     report = ReportService.submit_report(curator2, template=tmpl, text="x")
     assert ReportService.can_moderate(curator1, report) is False
 
@@ -349,7 +351,7 @@ def test_can_moderate_curator_cannot_moderate_curator():
 def test_can_moderate_curator_cannot_moderate_admin():
     curator = _user(9018, UserRole.CURATOR)
     admin = _user(9019, UserRole.ADMIN)
-    tmpl = _template()
+    tmpl = _template(admin)
     report = ReportService.submit_report(admin, template=tmpl, text="x")
     assert ReportService.can_moderate(curator, report) is False
 
@@ -359,7 +361,7 @@ def test_can_moderate_curator_cannot_moderate_admin():
 def test_can_moderate_worker_cannot():
     worker1 = _user(1020)
     worker2 = _user(1021)
-    tmpl = _template()
+    tmpl = _template(worker2)
     report = ReportService.submit_report(worker2, template=tmpl, text="x")
     assert ReportService.can_moderate(worker1, report) is False
 
@@ -375,7 +377,7 @@ def test_updated_status_is_blocking():
 def test_accept_after_resubmit_correct_cycle():
     admin = _user(9020, UserRole.ADMIN)
     worker = _user(1022)
-    tmpl = _template()
+    tmpl = _template(worker)
 
     report = ReportService.submit_report(worker, template=tmpl, text="v1")
     ReportService.reject_report(report, admin, "redo")
@@ -393,7 +395,7 @@ def test_accept_after_resubmit_correct_cycle():
 
 def test_period_label_set():
     worker = _user(1023)
-    tmpl = _template()
+    tmpl = _template(worker)
     report = ReportService.submit_report(worker, template=tmpl, text="x")
     assert report.period_label != ""
     assert str(report.report_date.year) in report.period_label
@@ -404,7 +406,7 @@ def test_period_label_set():
 def test_accepted_report_cannot_be_resubmitted():
     admin = _user(9021, UserRole.ADMIN)
     worker = _user(1024)
-    tmpl = _template()
+    tmpl = _template(worker)
     report = ReportService.submit_report(worker, template=tmpl, text="x")
     ReportService.accept_report(report, admin)
     with pytest.raises(ValueError):
@@ -416,7 +418,7 @@ def test_accepted_report_cannot_be_resubmitted():
 def test_mark_overdue():
     admin = _user(9022, UserRole.ADMIN)
     worker = _user(1025)
-    tmpl = _template()
+    tmpl = _template(worker)
     report = ReportService.submit_report(worker, template=tmpl, text="x")
     ReportService.reject_report(report, admin, "bad")
     report.refresh_from_db()
@@ -435,7 +437,7 @@ def test_mark_overdue():
 
 def test_deadline_at_calculation():
     worker = _user(1026)
-    tmpl = _template(deadline_time=datetime.time(22, 30))
+    tmpl = _template(worker, deadline_time=datetime.time(22, 30))
     report = ReportService.submit_report(worker, template=tmpl, text="x")
     expected_naive = datetime.datetime.combine(report.report_date, datetime.time(22, 30))
     expected = expected_naive.replace(tzinfo=_MSK)
@@ -446,8 +448,10 @@ def test_deadline_at_calculation():
 
 def test_two_templates_different_records():
     worker = _user(1027)
-    tmpl1 = _template()
+    tmpl1 = _template(worker)
     tmpl2 = ReportTemplate.objects.create(name="Template 2", deadline_time=datetime.time(20, 0))
+
+    tmpl2.assigned_users.add(worker)
 
     r1 = ReportService.submit_report(worker, template=tmpl1, text="report1")
     r2 = ReportService.submit_report(worker, template=tmpl2, text="report2")

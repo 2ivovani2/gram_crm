@@ -76,8 +76,8 @@ def test_denied_capability_cannot_be_bypassed_by_business_or_workspace_owner(rol
     request.crm_is_owner = True
     view = control.ReportDetailView()
     view.get_crm_context = Mock(return_value={})
-    with patch("apps.crm.access.has_permission", return_value=False) as check, patch(
-        "apps.crm.views.render", return_value=HttpResponse(status=403)
+    with patch("apps.control.views.has_permission", return_value=False) as check, patch(
+        "apps.control.views.render", return_value=HttpResponse(status=403)
     ):
         assert view.check_crm_permissions(request).status_code == 403
     check.assert_called_once_with(user, "reports.moderate", request.crm_workspace)
@@ -153,8 +153,8 @@ def test_permission_is_rechecked_after_revocation_not_cached_in_view():
     request.crm_workspace = SimpleNamespace(pk=1)
     view = control.PenaltiesListView()
     view.get_crm_context = Mock(return_value={})
-    with patch("apps.crm.access.has_permission", side_effect=[True, False]) as check, patch(
-        "apps.crm.views.render", return_value=HttpResponse(status=403)
+    with patch("apps.control.views.has_permission", side_effect=[True, False]) as check, patch(
+        "apps.control.views.render", return_value=HttpResponse(status=403)
     ):
         assert view.check_crm_permissions(request) is None
         assert view.check_crm_permissions(request).status_code == 403

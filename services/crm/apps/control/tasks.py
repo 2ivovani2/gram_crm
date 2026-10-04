@@ -143,7 +143,10 @@ def notify_auto_penalty_created_task(penalty_id: int) -> dict:
         f"Сумма: <b>{penalty.amount:.2f} ₽</b>\n"
         f"Причина: {html.escape(penalty.reason)}"
     )
-    sent = _send_message_sync(penalty.user.telegram_id, text, reply_markup=keyboard)
+    from apps.telegram_bot.permissions import resolve_recipient_ids
+    sent = False
+    if resolve_recipient_ids([penalty.user.telegram_id], "personal.use"):
+        sent = _send_message_sync(penalty.user.telegram_id, text, reply_markup=keyboard)
 
     admin_text = (
         "📋 <b>Автоштраф создан</b>\n\n"
@@ -157,6 +160,8 @@ def notify_auto_penalty_created_task(penalty_id: int) -> dict:
         status=UserStatus.ACTIVE,
         is_blocked_bot=False,
     ).values_list("telegram_id", flat=True):
+        if not resolve_recipient_ids([admin_id], "penalties.view"):
+            continue
         _send_message_sync(admin_id, admin_text)
     return {"sent": sent, "penalty_id": penalty.pk}
 

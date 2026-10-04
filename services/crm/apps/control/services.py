@@ -169,7 +169,7 @@ class ReportService:
         - Other non-admin roles require an explicit permission grant.
         """
         from apps.control.models import REPORT_MODERATION_STATUSES
-        from apps.crm.access import has_permission
+        from apps.control.access import has_control_permission as has_permission
 
         # Accepted/rejected reports are terminal until the employee submits an
         # allowed edit. This also protects the POST endpoint from stale pages.
@@ -226,6 +226,10 @@ class ReportService:
             template = explicit.template
             report_date = explicit.report_date
         elif template is not None:
+            from apps.control.models import ReportTemplate
+            template = ReportTemplate.objects.select_for_update().get(pk=template.pk)
+            if not template.assigned_users.filter(pk=user.pk).exists():
+                raise PermissionDenied("Этот шаблон больше не назначен вам.")
             if explicit_report_date is not None:
                 today = now.astimezone(_MSK).date()
                 if explicit_report_date not in {today, today - _dt.timedelta(days=1)}:
@@ -509,6 +513,7 @@ class ReportService:
         """
         return ReportService.submit_report(
             user=original_report.user,
+            report_id=original_report.pk,
             template=original_report.template,
             text=text,
             file_id=file_id,
@@ -706,7 +711,7 @@ class PenaltyService:
     def create_manual(admin: User, worker: User, amount: Decimal,
                       reason: str, comment: str = "", *, workspace=None) -> "Penalty":
         from apps.control.models import Penalty, PenaltyType, PenaltyStatus
-        from apps.crm.access import has_permission
+        from apps.control.access import has_control_permission as has_permission
         from apps.control.tasks import queue_penalty_notification
         if not has_permission(admin, "penalties.create", workspace=workspace):
             raise PermissionDenied("Нет права предложить штраф.")
@@ -739,7 +744,7 @@ class PenaltyService:
         subtract from the employee's stored balance a second time.
         """
         from apps.control.models import Penalty, PenaltyStatus
-        from apps.crm.access import has_permission
+        from apps.control.access import has_control_permission as has_permission
         from apps.control.tasks import queue_penalty_notification
 
         locked = Penalty.objects.select_for_update().get(pk=penalty.pk)
@@ -786,11 +791,20 @@ class PenaltyService:
         ).exclude(status=PenaltyStatus.DELETED).order_by("-created_at")
 
     @staticmethod
-    def dispute(penalty, dispute_comment: str) -> None:
-        from apps.control.models import PenaltyStatus
+    @transaction.atomic
+    def dispute(penalty, dispute_comment: str, *, actor: User):
+        from apps.control.models import Penalty, PenaltyStatus
+        from apps.control.access import has_control_permission
+        user = User.objects.select_for_update().get(pk=actor.pk)
+        penalty = Penalty.objects.select_for_update().get(pk=penalty.pk)
+        if penalty.user_id != user.pk or not has_control_permission(user, "personal.use"):
+            raise PermissionDenied("Нет доступа к этому штрафу.")
+        if penalty.status not in {PenaltyStatus.CREATED, PenaltyStatus.PENDING, PenaltyStatus.ACCEPTED}:
+            raise ValueError("Этот штраф больше нельзя оспорить.")
         penalty.status = PenaltyStatus.DISPUTED
         penalty.dispute_comment = dispute_comment
         penalty.save(update_fields=["status", "dispute_comment", "updated_at"])
+        return penalty
 
     @staticmethod
     def get_pending_penalties():
@@ -841,7 +855,7 @@ class ControlWithdrawalService:
         # Serialize requests per employee so two simultaneous bot callbacks cannot
         # create duplicate pending withdrawals against the same balance.
         locked_user = User.objects.select_for_update().get(pk=user.pk)
-        from apps.crm.access import has_permission
+        from apps.control.access import has_control_permission as has_permission
         if not has_permission(locked_user, "personal.use"):
             raise PermissionDenied("Личные операции недоступны.")
         if WithdrawalRequest.objects.filter(user=locked_user, status__in=ACTIVE_WITHDRAWAL_STATUSES).exists():
@@ -871,7 +885,7 @@ class ControlWithdrawalService:
         """Return telegram_ids of all users who should receive withdrawal notifications."""
         from apps.users.models import UserRole, UserStatus
         from apps.control.models import ControlSettings
-        from apps.crm.access import has_permission
+        from apps.control.access import has_control_permission as has_permission
         accountants = list(
             User.objects.filter(
                 role=UserRole.ACCOUNTANT,
@@ -903,7 +917,7 @@ class ControlWithdrawalService:
     @transaction.atomic
     def save_address(user: User, name: str, address: str) -> "CryptoAddress":
         from apps.withdrawals.models import CryptoAddress
-        from apps.crm.access import has_permission
+        from apps.control.access import has_control_permission as has_permission
         user = User.objects.select_for_update().get(pk=user.pk)
         if not has_permission(user, "personal.use"):
             raise PermissionDenied("Личные операции недоступны.")
@@ -913,7 +927,7 @@ class ControlWithdrawalService:
     @transaction.atomic
     def delete_address(user: User, address_id: int) -> bool:
         from apps.withdrawals.models import CryptoAddress
-        from apps.crm.access import has_permission
+        from apps.control.access import has_control_permission as has_permission
         user = User.objects.select_for_update().get(pk=user.pk)
         if not has_permission(user, "personal.use"):
             raise PermissionDenied("Личные операции недоступны.")
@@ -949,7 +963,7 @@ class ControlWithdrawalService:
     @transaction.atomic
     def _transition(withdrawal, actor: User, target: str, *, workspace=None):
         from apps.withdrawals.models import WithdrawalRequest, WithdrawalStatus
-        from apps.crm.access import has_permission
+        from apps.control.access import has_control_permission as has_permission
 
         user_id = WithdrawalRequest.objects.values_list("user_id", flat=True).get(pk=withdrawal.pk)
         # Match create/balance edits and serialize transitions of every request
@@ -1156,7 +1170,7 @@ class FinancialConditionService:
         from apps.control.models import FinancialConditionChange
 
         worker = User.objects.select_for_update().get(pk=worker_id)
-        from apps.crm.access import has_permission
+        from apps.control.access import has_control_permission as has_permission
         if not has_permission(admin, "employees.finance", workspace=workspace):
             raise PermissionDenied("Нет права изменять финансовые условия.")
         old_rate = (worker.daily_rate or Decimal("0")).quantize(Decimal("0.01"))

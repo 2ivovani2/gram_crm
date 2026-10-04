@@ -16,6 +16,7 @@ from __future__ import annotations
 import asyncio
 import datetime
 import logging
+import html
 from zoneinfo import ZoneInfo
 
 from celery import shared_task
@@ -38,21 +39,25 @@ def _make_bot():
 def _get_workspace_owner_ids(workspace) -> list:
     """Sync: return list of telegram_ids for active, non-blocked workspace owners."""
     from apps.crm.models import WorkspaceMembership, CRMRole
-    return list(
+    from apps.telegram_bot.permissions import resolve_recipient_ids
+    return resolve_recipient_ids(list(
         WorkspaceMembership.objects.filter(
             workspace=workspace,
             role=CRMRole.OWNER,
             is_active=True,
             user__is_blocked_bot=False,
         ).values_list("user__telegram_id", flat=True)
-    )
+    ), "analytics.view", workspace)
 
 
-async def _send_to_ids(telegram_ids: list, text: str) -> None:
+async def _send_to_ids(telegram_ids: list, text: str, *, workspace=None) -> None:
     """Async: send `text` to each telegram_id in the list."""
     bot = _make_bot()
+    from apps.telegram_bot.permissions import permitted_recipient_ids
     try:
         for tg_id in telegram_ids:
+            if not await permitted_recipient_ids([tg_id], "analytics.view", workspace):
+                continue
             try:
                 await bot.send_message(tg_id, text)
             except Exception as exc:
@@ -98,12 +103,12 @@ def send_crm_report_notification_task(self, report_id: int) -> None:
         return
 
     text = (
-        f"✅ <b>[{report.workspace.name} CRM] Отчёт готов</b>\n\n"
+        f"✅ <b>[{html.escape(report.workspace.name)} CRM] Отчёт готов</b>\n\n"
         + report.report_text
     )
 
     owner_ids = _get_workspace_owner_ids(report.workspace)
-    asyncio.run(_send_to_ids(owner_ids, text))
+    asyncio.run(_send_to_ids(owner_ids, text, workspace=report.workspace))
     DailySummaryReport.objects.filter(pk=report_id).update(telegram_sent=True)
     logger.info("CRM: report %s sent to workspace owners", report_id)
 
@@ -149,7 +154,7 @@ def crm_weekly_report_task(self) -> None:
         sign     = "+" if balance >= 0 else ""
 
         text = (
-            f"📅 <b>[{workspace.name}] Итоги недели</b>\n"
+            f"📅 <b>[{html.escape(workspace.name)}] Итоги недели</b>\n"
             f"<b>{last_mon.strftime('%d.%m')} – {last_sun.strftime('%d.%m.%Y')}</b>\n\n"
             f"💳 Заработок с ПП: <b>{pp:.2f} $</b>\n"
             f"🏦 Заработок с Привата: <b>{privat:.2f} $</b>\n"
@@ -162,5 +167,5 @@ def crm_weekly_report_task(self) -> None:
         )
 
         owner_ids = _get_workspace_owner_ids(workspace)
-        asyncio.run(_send_to_ids(owner_ids, text))
+        asyncio.run(_send_to_ids(owner_ids, text, workspace=workspace))
         logger.info("CRM weekly report sent for workspace %s (week %s)", workspace.slug, last_mon)
