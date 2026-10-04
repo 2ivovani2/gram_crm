@@ -40,6 +40,7 @@ from .content_service import (
     delete_step,
     draft_snapshot,
     flow_timeline_seconds,
+    lock_content_bot,
     open_draft,
     publish_draft,
     set_chain_button_style,
@@ -1213,7 +1214,7 @@ async def reorder_draft(
         )
         if stored is not None:
             return stored.body
-        snapshot = await draft_snapshot(session, user.auth.owner.id, version_id)
+        snapshot = await draft_snapshot(session, user.auth.owner.id, version_id, lock=True)
         current_ids = [step.id for step in snapshot.steps]
         if len(set(payload.step_ids)) != len(payload.step_ids) or set(payload.step_ids) != set(current_ids):
             raise ContentValidationError("Step list must contain every draft step exactly once")
@@ -1306,6 +1307,10 @@ async def update_step_content(
     session: SessionDep,
     _idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
 ) -> dict[str, object]:
+    try:
+        await lock_content_bot(session, user.auth.owner.id, step_id=step_id)
+    except ContentValidationError as exc:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Editable step not found") from exc
     step = await session.scalar(
         select(ContentStep)
         .where(

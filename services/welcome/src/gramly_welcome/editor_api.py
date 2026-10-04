@@ -14,6 +14,8 @@ from .app_api import CsrfUserDep, CurrentUserDep, SessionDep, flow_draft
 from .channel_approval import approval_settings, channel_approval_enabled
 from .content_compiler import AttachmentSpec, compile_step
 from .content_service import (
+    ContentValidationError,
+    lock_content_bot,
     owner_flow_attachment_limit,
     owner_flow_step_limit,
     publish_draft,
@@ -72,6 +74,10 @@ def legacy_step(payload: dict[str, Any], media: list[dict[str, Any]]) -> bool:
 
 
 async def owned_version(session: Any, owner_id: int, version_id: int, expected: int) -> ContentFlowVersion:
+    try:
+        await lock_content_bot(session, owner_id, version_id=version_id)
+    except ContentValidationError as exc:
+        raise HTTPException(404, "Черновик недоступен") from exc
     await session.scalar(
         select(ContentFlow)
         .join(ContentFlowVersion)
@@ -102,6 +108,10 @@ async def owned_version(session: Any, owner_id: int, version_id: int, expected: 
 
 
 async def editor_document(flow_id: int, user: Any, session: Any) -> dict[str, Any]:
+    try:
+        await lock_content_bot(session, user.auth.owner.id, flow_id=flow_id)
+    except ContentValidationError as exc:
+        raise HTTPException(404, "Цепочка недоступна") from exc
     # Serialize all draft writers while assembling the document.
     owned_flow = await session.scalar(
         select(ContentFlow)

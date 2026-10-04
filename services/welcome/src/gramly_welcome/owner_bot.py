@@ -54,6 +54,7 @@ from .channel_approval import (
     set_channel_approval,
 )
 from .commercial import (
+    BotLimitError,
     access_for_owner,
     ensure_free_access,
     feature_flag_enabled,
@@ -877,6 +878,13 @@ async def receive_token(message: Message, owner: Owner, state: FSMContext) -> No
             await ensure_free_access(session, owner.id)
             owned, _ = await list_owned_bots(session, owner.id, 0, 100)
             template_bots = [item for item in owned if item.id != managed.id]
+    except BotLimitError:
+        await owner_answer(
+            message,
+            "⚠️ Достигнут лимит подключённых ботов вашего тарифа.",
+            reply_markup=InlineKeyboardMarkup(inline_keyboard=[_home_row()]),
+        )
+        return
     except IntegrityError:
         await owner_answer(
             message,

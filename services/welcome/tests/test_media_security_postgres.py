@@ -47,7 +47,7 @@ async def store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[async_sessionm
     monkeypatch.setattr(media_quota, "independent_session", sessions)
     monkeypatch.setattr(media_cleanup, "independent_session", sessions)
     monkeypatch.setattr(media_quota, "access_for_owner", AsyncMock(return_value=SimpleNamespace(media_storage_bytes=100)))
-    monkeypatch.setattr(bot_transfer, "access_for_owner", AsyncMock(return_value=SimpleNamespace(entitled=True, max_bots=10, media_storage_bytes=1000)))
+    monkeypatch.setattr("gramly_welcome.commercial.access_for_owner", AsyncMock(return_value=SimpleNamespace(entitled=True, max_bots=10, media_storage_bytes=1000)))
     try:
         async with engine.begin() as conn:
             await conn.execute(text(f'CREATE SCHEMA "{schema}"'))

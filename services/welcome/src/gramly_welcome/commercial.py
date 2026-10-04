@@ -5,11 +5,15 @@ from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .models import FeatureFlag, Plan, Subscription
+from .models import FeatureFlag, ManagedBot, Owner, Plan, Subscription
+
+
+class BotLimitError(ValueError):
+    pass
 
 
 @dataclass(frozen=True)
@@ -120,6 +124,23 @@ async def ensure_free_access(
     )
     await session.commit()
     return await access_for_owner(session, owner_id, now=current)
+
+
+async def lock_bot_admission(
+    session: AsyncSession, owner_id: int, *, now: datetime | None = None,
+) -> AccessSnapshot:
+    # Held through insertion/transfer commit, shared with native owner actions.
+    # NO KEY UPDATE permits the FK checks of concurrent durable webhook writes.
+    owner = await session.scalar(select(Owner.id).where(Owner.id == owner_id)
+                                 .with_for_update(key_share=True))
+    if owner is None:
+        raise BotLimitError("Owner not found")
+    access = await access_for_owner(session, owner_id, now=now)
+    count = int(await session.scalar(select(func.count(ManagedBot.id))
+                                    .where(ManagedBot.owner_id == owner_id)) or 0)
+    if not access.entitled or count >= access.max_bots:
+        raise BotLimitError("Owner has reached the bot limit")
+    return access
 
 
 async def feature_flag_enabled(session: AsyncSession, key: str) -> bool:

@@ -10,6 +10,7 @@ from sqlalchemy import delete, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .commercial import lock_bot_admission
 from .config import Settings
 from .crypto import TokenKeyring
 from .models import (
@@ -117,6 +118,7 @@ async def create_managed_bot(
     telegram_user: User,
     settings: Settings,
 ) -> ManagedBot:
+    await lock_bot_admission(session, owner_id)
     keyring = TokenKeyring.parse(settings.token_encryption_keys)
     bot = ManagedBot(
         owner_id=owner_id,

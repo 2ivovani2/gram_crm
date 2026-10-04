@@ -11,7 +11,7 @@ from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .broadcasts import verify_broadcast_media
-from .commercial import access_for_owner
+from .commercial import BotLimitError, lock_bot_admission
 from .media_quota import OWNER_USAGE_SQL
 from .models import (
     AdImpression,
@@ -63,41 +63,42 @@ async def transfer_bot(
 ) -> BotTransferResult:
     """Move one bot and its bot-scoped product data in the caller's transaction."""
     current = now or datetime.now(UTC)
-    bot = await session.scalar(
-        select(ManagedBot).where(ManagedBot.id == bot_id).with_for_update()
-    )
-    if bot is None:
+    source_owner_id = await session.scalar(select(ManagedBot.owner_id).where(ManagedBot.id == bot_id))
+    if source_owner_id is None:
         raise BotTransferError("Bot not found")
-    if bot.deletion_requested_at is not None:
-        raise BotTransferError("Bot deletion is in progress")
-    if bot.owner_id == target_owner_id:
+    if source_owner_id == target_owner_id:
         raise BotTransferError("Bot already belongs to this owner")
 
     owners = list(
         (
             await session.scalars(
                 select(Owner)
-                .where(Owner.id.in_((bot.owner_id, target_owner_id)))
+                .where(Owner.id.in_((source_owner_id, target_owner_id)))
                 .order_by(Owner.id)
                 .with_for_update(key_share=True)
             )
         ).all()
     )
+    # Native owner actions already hold Owner before touching a bot. Use that
+    # order here too; web content holds Bot before Flow/Version through commit.
+    bot = await session.scalar(select(ManagedBot).where(ManagedBot.id == bot_id)
+        .with_for_update(key_share=True).execution_options(populate_existing=True))
+    if bot is None:
+        raise BotTransferError("Bot not found")
+    if bot.owner_id != source_owner_id:
+        raise BotTransferError("Bot ownership changed; retry the transfer")
+    if bot.deletion_requested_at is not None:
+        raise BotTransferError("Bot deletion is in progress")
     owner_by_id = {owner.id: owner for owner in owners}
     source_owner = owner_by_id.get(bot.owner_id)
     target_owner = owner_by_id.get(target_owner_id)
     if source_owner is None or target_owner is None:
         raise BotTransferError("Source or target owner not found")
 
-    access = await access_for_owner(session, target_owner_id, now=current)
-    target_bot_count = int(
-        await session.scalar(
-            select(func.count(ManagedBot.id)).where(ManagedBot.owner_id == target_owner_id)
-        )
-        or 0
-    )
-    if not access.entitled or target_bot_count >= access.max_bots:
-        raise BotTransferError("Target owner has reached the bot limit")
+    try:
+        access = await lock_bot_admission(session, target_owner_id, now=current)
+    except BotLimitError as exc:
+        raise BotTransferError("Target owner has reached the bot limit") from exc
 
     for owner_id in sorted((bot.owner_id, target_owner_id)):
         await session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended("

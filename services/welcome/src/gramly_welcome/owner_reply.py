@@ -56,7 +56,7 @@ async def deliver_next_reply(bot: Bot) -> bool:
                     candidates = (
                         await session.scalars(
                             select(OwnerReply)
-                            .where(OwnerReply.update_id.in_(first_per_actor))
+                            .where(due, OwnerReply.update_id.in_(first_per_actor))
                             .order_by(OwnerReply.available_at, OwnerReply.update_id)
                             .with_for_update(skip_locked=True)
                             .limit(16)

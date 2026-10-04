@@ -254,7 +254,8 @@ async def clone_bot_configuration(
                     ManagedBot.owner_id == owner_id,
                     ManagedBot.is_active.is_(True),
                 )
-                .with_for_update()
+                .order_by(ManagedBot.id)
+                .with_for_update(key_share=True)
             )
         ).all()
     )
@@ -379,9 +380,38 @@ async def clone_bot_configuration(
     return BotTemplateCopyResult(len(source_flows), version_count, step_count)
 
 
+async def lock_content_bot(
+    session: AsyncSession, owner_id: int, *, bot_id: int | None = None,
+    flow_id: int | None = None, version_id: int | None = None, step_id: int | None = None,
+) -> None:
+    """Serialize current ownership with transfer before locking content rows."""
+    statement = select(ManagedBot.id).where(
+        ManagedBot.owner_id == owner_id, ManagedBot.is_active.is_(True),
+    )
+    if bot_id is not None:
+        statement = statement.where(ManagedBot.id == bot_id)
+    else:
+        statement = statement.join(ContentFlow, ContentFlow.bot_id == ManagedBot.id)
+        if flow_id is not None:
+            statement = statement.where(ContentFlow.id == flow_id)
+        else:
+            statement = statement.join(ContentFlowVersion, ContentFlowVersion.flow_id == ContentFlow.id)
+            if version_id is not None:
+                statement = statement.where(ContentFlowVersion.id == version_id)
+            elif step_id is not None:
+                statement = statement.join(ContentStep, ContentStep.version_id == ContentFlowVersion.id)
+                statement = statement.where(ContentStep.id == step_id)
+            else:
+                raise ValueError("A content resource is required")
+    if await session.scalar(statement.with_for_update(of=ManagedBot, key_share=True)) is None:
+        raise ContentValidationError("Content bot was not found")
+
+
 async def _owned_flow(
     session: AsyncSession, owner_id: int, flow_id: int, *, lock: bool = False
 ) -> ContentFlow:
+    if lock:
+        await lock_content_bot(session, owner_id, flow_id=flow_id)
     statement = (
         select(ContentFlow)
         .join(ManagedBot, ManagedBot.id == ContentFlow.bot_id)
@@ -402,6 +432,7 @@ async def _owned_flow(
 async def ensure_default_content_flow(
     session: AsyncSession, bot_id: int, owner_id: int, *, kind: str
 ) -> ContentFlow:
+    await lock_content_bot(session, owner_id, bot_id=bot_id)
     if kind not in {"welcome", "farewell"}:
         raise ContentValidationError("Unsupported content flow kind")
     owned = await session.scalar(
@@ -576,7 +607,11 @@ async def open_draft(
     return draft
 
 
-async def draft_snapshot(session: AsyncSession, owner_id: int, version_id: int) -> DraftSnapshot:
+async def draft_snapshot(
+    session: AsyncSession, owner_id: int, version_id: int, *, lock: bool = False,
+) -> DraftSnapshot:
+    if lock:
+        await lock_content_bot(session, owner_id, version_id=version_id)
     row = (
         await session.execute(
             select(ContentFlowVersion, ContentFlow)
@@ -613,6 +648,7 @@ async def add_draft_step(
     *,
     delay_after_seconds: int = 1,
 ) -> ContentStep:
+    await lock_content_bot(session, owner_id, version_id=version_id)
     version = await session.scalar(
         select(ContentFlowVersion)
         .join(ContentFlow, ContentFlow.id == ContentFlowVersion.flow_id)
@@ -658,6 +694,7 @@ async def add_draft_step(
 
 
 async def set_step_delay(session: AsyncSession, owner_id: int, step_id: int, delay_seconds: int) -> None:
+    await lock_content_bot(session, owner_id, step_id=step_id)
     if not 0 <= delay_seconds <= MAX_DELAY_SECONDS:
         raise ContentValidationError("Step delay must be between 0 and 180 days")
     await session.scalar(select(ContentFlowVersion).join(ContentStep)
@@ -690,6 +727,7 @@ async def set_step_link_preview(
     session: AsyncSession, owner_id: int, step_id: int, enabled: bool
 ) -> None:
     """Set the preview preference on an editable step without changing its content."""
+    await lock_content_bot(session, owner_id, step_id=step_id)
     step = await session.scalar(
         select(ContentStep)
         .join(ContentFlowVersion, ContentFlowVersion.id == ContentStep.version_id)
@@ -722,6 +760,7 @@ async def set_step_link_preview(
 
 
 async def move_step(session: AsyncSession, owner_id: int, step_id: int, direction: int) -> None:
+    await lock_content_bot(session, owner_id, step_id=step_id)
     if direction not in {-1, 1}:
         raise ContentValidationError("Direction must be -1 or 1")
     step = await session.scalar(
@@ -756,6 +795,7 @@ async def move_step(session: AsyncSession, owner_id: int, step_id: int, directio
 
 
 async def copy_step(session: AsyncSession, owner_id: int, step_id: int) -> ContentStep:
+    await lock_content_bot(session, owner_id, step_id=step_id)
     step = await session.scalar(
         select(ContentStep)
         .join(ContentFlowVersion, ContentFlowVersion.id == ContentStep.version_id)
@@ -814,6 +854,7 @@ async def replace_draft_step(
 ) -> list[str]:
     """Atomically replace a draft step while preserving position, delay and keyboard."""
 
+    await lock_content_bot(session, owner_id, step_id=step_id)
     step = await session.scalar(
         select(ContentStep)
         .join(ContentFlowVersion, ContentFlowVersion.id == ContentStep.version_id)
@@ -880,6 +921,7 @@ async def replace_draft_step(
 
 
 async def set_first_delay(session: AsyncSession, owner_id: int, version_id: int, delay_seconds: int) -> None:
+    await lock_content_bot(session, owner_id, version_id=version_id)
     if not 0 <= delay_seconds <= MAX_DELAY_SECONDS:
         raise ContentValidationError("Initial delay must be between 0 and 180 days")
     result = await session.execute(
@@ -904,6 +946,7 @@ BUTTON_STYLES = {"default", "primary", "success", "danger"}
 
 
 async def set_chain_button_style(session: AsyncSession, owner_id: int, version_id: int, style: str) -> None:
+    await lock_content_bot(session, owner_id, version_id=version_id)
     if style not in BUTTON_STYLES:
         raise ContentValidationError("Неизвестный цвет кнопок")
     version = await session.scalar(
@@ -937,6 +980,7 @@ async def replace_step_keyboard(
     step_id: int,
     keyboard: dict[str, Any] | None,
 ) -> None:
+    await lock_content_bot(session, owner_id, step_id=step_id)
     step = await session.scalar(
         select(ContentStep)
         .join(ContentFlowVersion, ContentFlowVersion.id == ContentStep.version_id)
@@ -993,6 +1037,7 @@ async def replace_step_keyboard(
 
 
 async def delete_step(session: AsyncSession, owner_id: int, step_id: int) -> list[str]:
+    await lock_content_bot(session, owner_id, step_id=step_id)
     step = await session.scalar(
         select(ContentStep)
         .join(ContentFlowVersion, ContentFlowVersion.id == ContentStep.version_id)
@@ -1042,6 +1087,7 @@ async def delete_step(session: AsyncSession, owner_id: int, step_id: int) -> lis
 
 
 async def publish_draft(session: AsyncSession, owner_id: int, version_id: int) -> ContentFlowVersion:
+    await lock_content_bot(session, owner_id, version_id=version_id)
     version = await session.scalar(
         select(ContentFlowVersion)
         .join(ContentFlow, ContentFlow.id == ContentFlowVersion.flow_id)
