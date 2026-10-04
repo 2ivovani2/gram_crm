@@ -14,6 +14,11 @@ class WithdrawalStatus(models.TextChoices):
     REJECTED     = "rejected",     "Отклонена"
 
 
+ACTIVE_WITHDRAWAL_STATUSES = (
+    WithdrawalStatus.PENDING, WithdrawalStatus.PROCESSING, WithdrawalStatus.RECEIPT_SENT,
+)
+
+
 class WithdrawalRequest(models.Model):
     """A worker's request to withdraw their balance."""
 

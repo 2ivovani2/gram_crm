@@ -1,8 +1,9 @@
 from __future__ import annotations
 import logging
 from decimal import Decimal
+from django.db import transaction
 from django.utils import timezone
-from .models import WithdrawalRequest, WithdrawalStatus
+from .models import ACTIVE_WITHDRAWAL_STATUSES, WithdrawalRequest, WithdrawalStatus
 
 logger = logging.getLogger(__name__)
 
@@ -12,26 +13,32 @@ MIN_WITHDRAWAL_AMOUNT = Decimal("700")
 class WithdrawalService:
 
     @staticmethod
+    @transaction.atomic
     def create(user, amount: Decimal, method: str, details: str) -> WithdrawalRequest:
         """
         Create a withdrawal request.
 
         Guards:
           - amount ≥ MIN_WITHDRAWAL_AMOUNT
-          - amount ≤ user.balance (prevents requesting more than available)
-          - no other PENDING request for this user (prevents double-submit race)
+          - amount ≤ current available balance
+          - no other active request for this user
         """
+        from apps.users.models import User
+        from apps.control.services import ControlBalanceService
+
+        user = User.objects.select_for_update().get(pk=user.pk)
         if amount < MIN_WITHDRAWAL_AMOUNT:
             raise ValueError(f"Минимальная сумма вывода {MIN_WITHDRAWAL_AMOUNT:.0f} ₽")
 
-        if amount > user.balance:
+        available = ControlBalanceService.get_available_balance(user)
+        if amount > available:
             raise ValueError(
-                f"Запрошенная сумма {amount:.2f} ₽ превышает доступный баланс {user.balance:.2f} ₽"
+                f"Запрошенная сумма {amount:.2f} ₽ превышает доступный баланс {available:.2f} ₽"
             )
 
         # Block if there is already a pending request — prevents double-pay
         existing_pending = WithdrawalRequest.objects.filter(
-            user=user, status=WithdrawalStatus.PENDING
+            user=user, status__in=ACTIVE_WITHDRAWAL_STATUSES
         ).exists()
         if existing_pending:
             raise ValueError(
@@ -53,22 +60,36 @@ class WithdrawalService:
         withdrawal.save(update_fields=["admin_notifications", "updated_at"])
 
     @staticmethod
+    @transaction.atomic
     def approve(withdrawal: WithdrawalRequest, admin_user) -> WithdrawalRequest:
+        from apps.users.models import User
+        from apps.control.services import ControlBalanceService
+
+        user_id = WithdrawalRequest.objects.values_list("user_id", flat=True).get(pk=withdrawal.pk)
+        user = User.objects.select_for_update().get(pk=user_id)
+        withdrawal = WithdrawalRequest.objects.select_for_update().get(pk=withdrawal.pk)
         if withdrawal.status != WithdrawalStatus.PENDING:
             raise ValueError("Заявка уже обработана")
+        balance = ControlBalanceService.get_balance_snapshot(user)
+        if balance["gross"] - balance["withdrawn"] - balance["penalties"] < balance["reserved"]:
+            raise ValueError("Средств недостаточно для активных заявок на вывод.")
         withdrawal.status = WithdrawalStatus.APPROVED
         withdrawal.processed_by = admin_user
         withdrawal.processed_at = timezone.now()
         withdrawal.save(update_fields=["status", "processed_by", "processed_at", "updated_at"])
         # Recalculate balance — withdrawal is now subtracted from earned
         from apps.users.services import UserService
-        from apps.users.models import User
-        user = User.objects.get(pk=withdrawal.user_id)
         UserService.recalculate_balance(user)
         return withdrawal
 
     @staticmethod
+    @transaction.atomic
     def reject(withdrawal: WithdrawalRequest, admin_user) -> WithdrawalRequest:
+        from apps.users.models import User
+
+        user_id = WithdrawalRequest.objects.values_list("user_id", flat=True).get(pk=withdrawal.pk)
+        User.objects.select_for_update().get(pk=user_id)
+        withdrawal = WithdrawalRequest.objects.select_for_update().get(pk=withdrawal.pk)
         if withdrawal.status != WithdrawalStatus.PENDING:
             raise ValueError("Заявка уже обработана")
         withdrawal.status = WithdrawalStatus.REJECTED

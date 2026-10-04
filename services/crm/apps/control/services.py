@@ -836,7 +836,7 @@ class ControlWithdrawalService:
     @staticmethod
     @transaction.atomic
     def create(user: User, wallet_address: str, amount: "Decimal | None" = None) -> "WithdrawalRequest":
-        from apps.withdrawals.models import WithdrawalRequest, WithdrawalMethod, WithdrawalStatus
+        from apps.withdrawals.models import ACTIVE_WITHDRAWAL_STATUSES, WithdrawalRequest, WithdrawalMethod, WithdrawalStatus
         from apps.control.models import ControlSettings
         # Serialize requests per employee so two simultaneous bot callbacks cannot
         # create duplicate pending withdrawals against the same balance.
@@ -844,6 +844,8 @@ class ControlWithdrawalService:
         from apps.crm.access import has_permission
         if not has_permission(locked_user, "personal.use"):
             raise PermissionDenied("Личные операции недоступны.")
+        if WithdrawalRequest.objects.filter(user=locked_user, status__in=ACTIVE_WITHDRAWAL_STATUSES).exists():
+            raise ValueError("У вас уже есть активная заявка на вывод")
         available = ControlBalanceService.get_available_balance(locked_user)
         if amount is None:
             amount = available
@@ -856,11 +858,6 @@ class ControlWithdrawalService:
             raise ValueError(f"Минимальная сумма вывода — {settings.min_withdrawal_amount:.0f} ₽")
         if ReportService.has_blocking_report(locked_user):
             raise ValueError("Вывод заблокирован: отчёт ожидает проверки")
-        existing = WithdrawalRequest.objects.filter(
-            user=locked_user, status=WithdrawalStatus.PENDING
-        ).first()
-        if existing:
-            raise ValueError("У вас уже есть активная заявка на вывод")
         return WithdrawalRequest.objects.create(
             user=locked_user,
             amount=amount,
@@ -954,7 +951,12 @@ class ControlWithdrawalService:
         from apps.withdrawals.models import WithdrawalRequest, WithdrawalStatus
         from apps.crm.access import has_permission
 
-        locked = WithdrawalRequest.objects.select_for_update().select_related("user").get(pk=withdrawal.pk)
+        user_id = WithdrawalRequest.objects.values_list("user_id", flat=True).get(pk=withdrawal.pk)
+        # Match create/balance edits and serialize transitions of every request
+        # spending the same employee's funds, including older duplicate rows.
+        locked_user = User.objects.select_for_update().get(pk=user_id)
+        locked = WithdrawalRequest.objects.select_for_update().get(pk=withdrawal.pk)
+        locked.user = locked_user
         if not has_permission(actor, "withdrawals.manage", workspace=workspace):
             raise PermissionDenied("Нет права обрабатывать выводы.")
         role = User.objects.filter(pk=actor.pk).values_list("role", flat=True).first()
@@ -966,6 +968,10 @@ class ControlWithdrawalService:
             raise ValueError("Заявка уже завершена.")
         if target == WithdrawalStatus.PROCESSING and locked.status != WithdrawalStatus.PENDING:
             raise ValueError("Нельзя вернуть заявку на предыдущий этап.")
+        if target != WithdrawalStatus.REJECTED:
+            balance = ControlBalanceService.get_balance_snapshot(locked_user)
+            if balance["gross"] - balance["withdrawn"] - balance["penalties"] < balance["reserved"]:
+                raise ValueError("Средств недостаточно для активных заявок на вывод.")
         locked.status = target
         locked.processed_by = actor
         fields = ["status", "processed_by", "updated_at"]
@@ -1065,6 +1071,7 @@ class ControlBalanceService:
         daily = user.daily_accrued or Decimal("0")
         adjustment = user.manual_balance_adjustment or Decimal("0")
         withdrawn = user.compute_withdrawn()
+        reserved = user.compute_reserved_withdrawals()
         penalties = PenaltyService.total_accepted_penalty(user)
         gross = personal + referral + daily + adjustment
 
@@ -1075,8 +1082,9 @@ class ControlBalanceService:
             "adjustment": adjustment,
             "gross": gross,
             "withdrawn": withdrawn,
+            "reserved": reserved,
             "penalties": penalties,
-            "available": max(Decimal("0"), gross - withdrawn - penalties),
+            "available": max(Decimal("0"), gross - withdrawn - penalties - reserved),
         }
 
     @staticmethod
@@ -1104,8 +1112,9 @@ class ControlBalanceService:
             + (user.daily_accrued or Decimal("0"))
         )
         withdrawn = user.compute_withdrawn()
+        reserved = user.compute_reserved_withdrawals()
         penalties = PenaltyService.total_accepted_penalty(user)
-        user.manual_balance_adjustment = amount + withdrawn + penalties - base_gross
+        user.manual_balance_adjustment = amount + withdrawn + penalties + reserved - base_gross
         user.save(update_fields=["manual_balance_adjustment", "updated_at"])
         return amount
 

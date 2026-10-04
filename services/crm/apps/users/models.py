@@ -251,7 +251,17 @@ class User(AbstractUser):
     def compute_balance(self) -> "Decimal":
         from decimal import Decimal
         earned = self.compute_personal_earned() + self.compute_referral_earned()
-        return max(Decimal("0"), earned - self.compute_withdrawn())
+        return max(Decimal("0"), earned - self.compute_withdrawn() - self.compute_reserved_withdrawals())
+
+    def compute_reserved_withdrawals(self) -> "Decimal":
+        from decimal import Decimal
+        from django.db.models import Sum
+        from apps.withdrawals.models import ACTIVE_WITHDRAWAL_STATUSES, WithdrawalRequest
+
+        total = WithdrawalRequest.objects.filter(
+            user=self, status__in=ACTIVE_WITHDRAWAL_STATUSES,
+        ).aggregate(total=Sum("amount"))["total"]
+        return (total or Decimal("0")).quantize(Decimal("0.01"))
 
     # ── Role helpers ──────────────────────────────────────────────────────────
 

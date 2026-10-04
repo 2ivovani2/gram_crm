@@ -93,7 +93,8 @@ def test_balance_can_be_set_again_after_another_withdrawal():
     assert ControlBalanceService.get_available_balance(worker) == Decimal("400")
 
 
-def test_deadline_balance_uses_control_ledger_and_reserves_pending_withdrawal():
+@pytest.mark.parametrize("status", [WithdrawalStatus.PENDING, WithdrawalStatus.PROCESSING, WithdrawalStatus.RECEIPT_SENT])
+def test_deadline_balance_uses_control_ledger_and_reserves_active_withdrawal_once(status):
     worker = _user(2003, daily_accrued=Decimal("1000"))
     ControlBalanceService.set_available_balance(worker, Decimal("1000"))
     WithdrawalRequest.objects.create(
@@ -101,7 +102,7 @@ def test_deadline_balance_uses_control_ledger_and_reserves_pending_withdrawal():
         amount=Decimal("300"),
         method=WithdrawalMethod.USDT_TRC20,
         details="test-wallet",
-        status=WithdrawalStatus.PENDING,
+        status=status,
     )
 
     gross, available = _get_available_balance(worker)

@@ -685,18 +685,10 @@ def _get_missing_items_for_worker(worker, deadline_date) -> list[str]:
 
 def _get_available_balance(worker) -> tuple:
     """Return (balance, available_for_withdrawal) for the worker, fresh from DB."""
-    from apps.withdrawals.models import WithdrawalRequest, WithdrawalStatus
     from apps.control.services import ControlBalanceService
-    from django.db.models import Sum
 
     balance = ControlBalanceService.get_total_balance(worker)
-    pending = (
-        WithdrawalRequest.objects.filter(
-            user=worker, status=WithdrawalStatus.PENDING
-        ).aggregate(s=Sum("amount"))["s"] or 0
-    )
-    available = max(ControlBalanceService.get_available_balance(worker) - pending, 0)
-    return balance, available
+    return balance, ControlBalanceService.get_available_balance(worker)
 
 
 def _send_deadline_notification(worker, slot: str, deadline_date, settings) -> None:

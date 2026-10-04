@@ -268,6 +268,78 @@ def test_withdrawal_rollback_silent_and_cannot_regress_receipt(user_factory, mon
         ControlWithdrawalService.mark_processing(withdrawal, accountant)
 
 
+@pytest.mark.parametrize("stage", ["pending", "processing", "receipt_sent"])
+@pytest.mark.parametrize("outcome", ["mark_completed", "reject"])
+def test_active_withdrawal_reserves_funds_until_terminal_transition(user_factory, stage, outcome):
+    worker, accountant = user_factory(), user_factory(UserRole.ACCOUNTANT)
+    withdrawal = ControlWithdrawalService.create(worker, "test-wallet", Decimal("1000"))
+    if stage != "pending":
+        ControlWithdrawalService.mark_processing(withdrawal, accountant)
+    if stage == "receipt_sent":
+        ControlWithdrawalService.mark_receipt_sent(withdrawal, accountant)
+    snapshot = ControlBalanceService.get_balance_snapshot(worker)
+    assert snapshot["reserved"] == Decimal("1000")
+    assert snapshot["available"] == Decimal("0")
+    with pytest.raises(ValueError, match="активная заявка"):
+        ControlWithdrawalService.create(worker, "another-wallet", Decimal("1000"))
+    getattr(ControlWithdrawalService, outcome)(withdrawal, accountant)
+    snapshot = ControlBalanceService.get_balance_snapshot(worker)
+    assert snapshot["reserved"] == Decimal("0")
+    assert snapshot["available"] == (Decimal("0") if outcome == "mark_completed" else Decimal("1000"))
+
+
+@pytest.mark.parametrize("legacy", [False, True])
+def test_old_overcommitted_withdrawals_cannot_be_paid_until_duplicate_rejected(user_factory, legacy):
+    from apps.withdrawals.models import WithdrawalMethod, WithdrawalRequest
+    from apps.withdrawals.services import WithdrawalService
+
+    worker, accountant = user_factory(), user_factory(UserRole.ACCOUNTANT)
+    first, second = [WithdrawalRequest.objects.create(user=worker, amount=Decimal("1000"),
+        method=WithdrawalMethod.USDT_TRC20, details="test-wallet") for _ in range(2)]
+    service = WithdrawalService if legacy else ControlWithdrawalService
+    complete = service.approve if legacy else service.mark_completed
+    with pytest.raises(ValueError, match="Средств недостаточно"):
+        complete(first, accountant)
+    service.reject(second, accountant)
+    complete(first, accountant)
+    assert worker.compute_withdrawn() == Decimal("1000")
+    assert worker.compute_reserved_withdrawals() == Decimal("0")
+    assert ControlBalanceService.get_available_balance(worker) == Decimal("0")
+
+
+@pytest.mark.django_db(transaction=True)
+def test_concurrent_control_and_admin_withdrawal_paths_share_user_lock(user_factory):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+    from django.db import close_old_connections, connection
+    from apps.withdrawals.models import WithdrawalMethod, WithdrawalRequest
+    from apps.withdrawals.services import WithdrawalService
+
+    if connection.vendor != "postgresql":
+        pytest.skip("PostgreSQL row locks required")
+    worker = user_factory()
+    barrier = Barrier(2)
+
+    def create(legacy):
+        close_old_connections()
+        try:
+            barrier.wait(timeout=5)
+            if legacy:
+                WithdrawalService.create(worker, Decimal("1000"), WithdrawalMethod.USDT_TRC20, "test-wallet")
+            else:
+                ControlWithdrawalService.create(worker, "test-wallet", Decimal("1000"))
+            return True
+        except ValueError:
+            return False
+        finally:
+            close_old_connections()
+
+    with ThreadPoolExecutor(max_workers=2) as executor:
+        assert sorted(executor.map(create, [False, True])) == [False, True]
+    assert WithdrawalRequest.objects.filter(user=worker).count() == 1
+    assert worker.compute_reserved_withdrawals() == Decimal("1000")
+
+
 @pytest.mark.parametrize("operation", ["create", "save_address", "delete_address"])
 def test_personal_withdrawal_operations_check_revocation(user_factory, operation):
     worker = user_factory()
