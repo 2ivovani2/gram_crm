@@ -206,6 +206,7 @@ async def run(args: argparse.Namespace) -> None:
     greeting_lags: list[float] = []
     owner_received: dict[int, float] = {}
     owner_lags: list[float] = []
+    owner_accepted = 0
     webhook_lags: list[float] = []
     generator_lags: list[float] = []
     accepted = 0
@@ -332,6 +333,7 @@ async def run(args: argparse.Namespace) -> None:
         webhook_lags.append(time.monotonic() - begin)
 
     async def auxiliaries(client: httpx.AsyncClient) -> None:
+        nonlocal owner_accepted
         i = 0
         while not producer_stopping.is_set():
             now = datetime.now(UTC)
@@ -358,6 +360,7 @@ async def run(args: argparse.Namespace) -> None:
                 "message": {"message_id": i+1, "date": int(time.time()), "from": {"id": actor, "is_bot": False, "first_name": "Owner"},
                             "chat": {"id": actor, "type": "private"}, "text": "/start"}})
             assert response.status_code == 200
+            owner_accepted += 1
             response = await client.post("/welcome/view/webhook/", headers={"X-Telegram-Bot-Api-Secret-Token": "isolated-view-load"},
                                          json={"update_id": 3_000_000_000+i, "message": {"from": {"id": actor}}})
             assert response.status_code == 200
@@ -444,7 +447,9 @@ async def run(args: argparse.Namespace) -> None:
                             JoinRequest.status.in_(("scheduled", "processing", "retry"))))
                         activations = await session.scalar(select(func.count(JoinRequestActivation.id)).where(
                             JoinRequestActivation.status.in_(("scheduled", "processing", "retry"))))
-                    if incomplete == 0 and inbox == 0 and greeting == 0 and approvals == 0 and activations == 0:
+                        replies = await session.scalar(select(func.count(OwnerReply.update_id)).where(
+                            OwnerReply.status.in_(("pending", "retry", "sending"))))
+                    if incomplete == 0 and inbox == 0 and greeting == 0 and approvals == 0 and activations == 0 and replies == 0:
                         break
                     await asyncio.sleep(1)
         async with db.independent_session() as session:
@@ -457,6 +462,8 @@ async def run(args: argparse.Namespace) -> None:
                 InboxEvent.source_key=="view", InboxEvent.status=="completed")) or 0)
             operations = int(await session.scalar(select(func.count(DeliveryOperation.id))) or 0)
             owner_replies = int(await session.scalar(select(func.count(OwnerReply.update_id)).where(OwnerReply.status=="delivered")) or 0)
+            owner_persisted = int(await session.scalar(select(func.count(InboxEvent.id)).where(InboxEvent.source_key=="interface")) or 0)
+            owner_uncertain = int(await session.scalar(select(func.count(OwnerReply.update_id)).where(OwnerReply.status=="uncertain")) or 0)
         result = {"profile":{"steady_seconds":args.seconds,"chains_per_second":43,"burst_seconds":args.burst_seconds,"burst_rate":86},
             "attempted":attempted,"accepted":accepted,"failed":failed,"persisted":persisted,"flows":flows,"operations_sent":sent,
             "lost_committed":max(0,accepted-persisted),"expired_greetings":expired,"owner_replies":owner_replies,"view_completed":view_completed,
@@ -471,8 +478,18 @@ async def run(args: argparse.Namespace) -> None:
         result["delivery_pool_size"] = args.delivery_pool_size
         result["full_duration_with_faults"] = args.seconds>=3600 and args.burst_seconds>=600 and not args.no_faults
         result["source_sha256"] = source_sha256
+        result["owner_accepted"] = owner_accepted
+        result["owner_lost_committed"] = max(0, owner_accepted-owner_persisted)
+        result["owner_uncertain"] = owner_uncertain
+        # Undelivered accepted owner updates occupy the tail; do not compute
+        # a falsely good p95 from only the responses that arrived.
+        if len(owner_lags) < math.ceil(owner_accepted*.95):
+            result["owner_p95"] = None
+        elif owner_accepted:
+            result["owner_p95"] = round(sorted(owner_lags)[math.ceil(owner_accepted*.95)-1],6)
         result["passed"] = (failed==0 and persisted==accepted and flows==accepted and sent==operations and expired==0
             and result["duplicate_successful_sends"]==0
+            and result["owner_lost_committed"]==0
             and (result["owner_p95"] or math.inf)<=5 and (result["greeting_p95"] or math.inf)<=5
             and (result["greeting_p99"] or math.inf)<=15 and (result["webhook_p99"] or math.inf)<=.25)
         print(json.dumps(result),flush=True)
