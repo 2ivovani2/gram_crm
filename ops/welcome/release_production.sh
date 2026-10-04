@@ -19,6 +19,7 @@ current_context="$(kubectl config current-context)"
 kubectl get cluster gramly-crm-postgres -n gramly-crm \
   -o jsonpath='{.status.phase}' | grep -qx 'Cluster in healthy state'
 kubectl -n gramly-welcome get secret gramly-welcome-runtime gramly-welcome-registry >/dev/null
+python3 "${infra_dir}/scripts/validate-welcome-storage-isolation.py" --deployed production
 if [[ "${WELCOME_IMAGE}" == git.gramly.tech/* || "${WELCOME_WEB_IMAGE}" == git.gramly.tech/* ]]; then
   kubectl -n gramly-welcome get secret gramly-forgejo-registry >/dev/null
 fi

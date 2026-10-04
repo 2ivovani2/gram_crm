@@ -88,6 +88,18 @@ isolated file storage for staging exercises. Load and dependency-failure tests
 must use a separate PostgreSQL/Valkey stand, outside the production database
 and shared managed services.
 
+S3 preparation rejects shared bucket names, access-key ids and secret keys in
+both directions, even across different endpoint names. Release checks the
+deployed Secrets again and requires both contours. These configuration checks
+do not prove ACL isolation: verify that the stage identity can read/write/delete
+its own test object and cannot list/read/write/delete production objects before
+using staging. Keep production backup credentials unchanged while isolating
+stage storage; CNPG backup preparation retains an existing backup Secret by
+default and never accepts the stage namespace as its source. For first bootstrap,
+provision a production or dedicated backup runtime Secret with access to
+`gramly-backups` first. Pass its namespace and Secret explicitly when replacing
+backup credentials, only after verifying that bucket access.
+
 Welcome uses a dedicated database and login in the existing HA CloudNativePG
 cluster. Both `Database` resources use the `retain` reclaim policy. Create the
 role/runtime and backup secrets before applying `apps/crm/postgres.yaml`; never

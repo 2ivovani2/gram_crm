@@ -57,6 +57,8 @@ else
 fi
 kubectl -n "${peer_namespace}" get secret gramly-welcome-runtime \
   --ignore-not-found -o json | python3 "$(dirname "${BASH_SOURCE[0]}")/validate-welcome-valkey-isolation.py" "${environment}"
+kubectl -n "${peer_namespace}" get secret gramly-welcome-runtime \
+  --ignore-not-found -o json | python3 "$(dirname "${BASH_SOURCE[0]}")/validate-welcome-storage-isolation.py"
 
 kubectl get namespace "${target_namespace}" >/dev/null 2>&1 \
   || kubectl create namespace "${target_namespace}" >/dev/null
