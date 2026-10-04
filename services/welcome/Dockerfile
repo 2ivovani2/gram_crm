@@ -16,7 +16,7 @@ COPY services/welcome/src ./src
 COPY services/welcome/assets ./assets
 COPY services/welcome/alembic.ini ./
 COPY services/welcome/alembic ./alembic
-RUN python -m pip install --upgrade "pip>=26.2.1,<27" \
+RUN python -m pip install --upgrade "pip>=26.2.1,<27" "setuptools>=83,<84" \
     && python -m pip install .
 
 USER 10001:10001
