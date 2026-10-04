@@ -122,32 +122,33 @@ def should_reuse_recent_welcome_delivery(*, kind: str, target_chat_id: int | Non
 
 
 async def keyboard_payload(session: AsyncSession, step_id: int) -> dict[str, Any] | None:
-    record = (await session.execute(select(
-        ContentKeyboard, ContentFlowVersion.button_style, ManagedBot.username, ManagedBot.path_secret
+    return (await keyboard_payloads(session, [step_id])).get(step_id)
+
+
+async def keyboard_payloads(
+    session: AsyncSession, step_ids: list[int],
+) -> dict[int, dict[str, Any]]:
+    if not step_ids:
+        return {}
+    records = await session.execute(select(
+        ContentKeyboard, ContentKeyboardButton, ManagedBot.username, ManagedBot.path_secret
     )
         .join(ContentStep, ContentStep.id == ContentKeyboard.step_id)
         .join(ContentFlowVersion, ContentFlowVersion.id == ContentStep.version_id)
         .join(ContentFlow, ContentFlow.id == ContentFlowVersion.flow_id)
         .join(ManagedBot, ManagedBot.id == ContentFlow.bot_id)
-        .where(ContentKeyboard.step_id == step_id))).one_or_none()
-    if record is None:
-        return None
-    keyboard, _chain_style, bot_username, path_secret = record
-    buttons = list(
-        (
-            await session.scalars(
-                select(ContentKeyboardButton)
-                .where(ContentKeyboardButton.keyboard_id == keyboard.id)
-                .order_by(
-                    ContentKeyboardButton.row,
-                    ContentKeyboardButton.position,
-                    ContentKeyboardButton.id,
-                )
-            )
-        ).all()
-    )
-    rows: list[list[dict[str, str]]] = []
-    for button in buttons:
+        .outerjoin(ContentKeyboardButton, ContentKeyboardButton.keyboard_id == ContentKeyboard.id)
+        .where(ContentKeyboard.step_id.in_(step_ids))
+        .order_by(ContentKeyboard.step_id, ContentKeyboardButton.row,
+                  ContentKeyboardButton.position, ContentKeyboardButton.id))
+    result: dict[int, dict[str, Any]] = {}
+    for keyboard, button, bot_username, path_secret in records:
+        payload = result.setdefault(keyboard.step_id, {
+            "kind": keyboard.kind, "settings": keyboard.settings, "rows": [],
+        })
+        if button is None:
+            continue
+        rows = payload["rows"]
         while len(rows) <= button.row:
             rows.append([])
         rows[button.row].append(
@@ -155,48 +156,42 @@ async def keyboard_payload(session: AsyncSession, step_id: int) -> dict[str, Any
                 "text": button.text,
                 "action_type": "url" if button.action_type == "subscribe" else button.action_type,
                 "value": (
-                    f"https://t.me/{bot_username}?start={build_subscribe_token(step_id, 0, path_secret)}"
+                    f"https://t.me/{bot_username}?start={build_subscribe_token(keyboard.step_id, 0, path_secret)}"
                     if button.action_type == "subscribe" else button.value
                 ),
                 "style": button.style,
             }
         )
-    return {"kind": keyboard.kind, "settings": keyboard.settings, "rows": rows}
+    return result
+
+
+async def compile_step_operations(
+    session: AsyncSession, steps: list[ContentStep],
+) -> dict[int, list[CompiledOperation]]:
+    """Read versioned media and buttons once for the whole delivery snapshot."""
+    if not steps:
+        return {}
+    step_ids = [step.id for step in steps]
+    attachments: dict[int, list[AttachmentSpec]] = {step_id: [] for step_id in step_ids}
+    for item in await session.scalars(select(ContentAttachment)
+        .where(ContentAttachment.step_id.in_(step_ids))
+        .order_by(ContentAttachment.step_id, ContentAttachment.position, ContentAttachment.id)):
+        attachments[item.step_id].append(AttachmentSpec(
+            media_type=item.media_type, storage_key=item.storage_key,
+            original_name=item.original_name, mime_type=item.mime_type,
+            size=item.size, payload=item.payload,
+        ))
+    keyboards = await keyboard_payloads(session, step_ids)
+    return {step.id: compile_step(step.payload, attachments[step.id], keyboards.get(step.id))
+            for step in steps}
 
 
 async def compile_preview_operations(
     session: AsyncSession, steps: list[ContentStep]
 ) -> list[CompiledOperation]:
     """Compile a draft through the exact same path used by production delivery."""
-    result: list[CompiledOperation] = []
-    for step in steps:
-        attachments = list(
-            (
-                await session.scalars(
-                    select(ContentAttachment)
-                    .where(ContentAttachment.step_id == step.id)
-                    .order_by(ContentAttachment.position, ContentAttachment.id)
-                )
-            ).all()
-        )
-        result.extend(
-            compile_step(
-                step.payload,
-                [
-                    AttachmentSpec(
-                        media_type=item.media_type,
-                        storage_key=item.storage_key,
-                        original_name=item.original_name,
-                        mime_type=item.mime_type,
-                        size=item.size,
-                        payload=item.payload,
-                    )
-                    for item in attachments
-                ],
-                await keyboard_payload(session, step.id),
-            )
-        )
-    return result
+    compiled = await compile_step_operations(session, steps)
+    return [operation for step in steps for operation in compiled[step.id]]
 
 
 async def schedule_content_flow(
@@ -314,31 +309,9 @@ async def schedule_content_flow(
     due_at = datetime.now(UTC) + timedelta(seconds=version.first_delay_seconds)
     previous_operation_id: int | None = None
     operation_position = 0
+    compiled_steps = await compile_step_operations(session, steps)
     for step_index, step in enumerate(steps):
-        attachments = list(
-            (
-                await session.scalars(
-                    select(ContentAttachment)
-                    .where(ContentAttachment.step_id == step.id)
-                    .order_by(ContentAttachment.position, ContentAttachment.id)
-                )
-            ).all()
-        )
-        compiled = compile_step(
-            step.payload,
-            [
-                AttachmentSpec(
-                    media_type=item.media_type,
-                    storage_key=item.storage_key,
-                    original_name=item.original_name,
-                    mime_type=item.mime_type,
-                    size=item.size,
-                    payload=item.payload,
-                )
-                for item in attachments
-            ],
-            await keyboard_payload(session, step.id),
-        )
+        compiled = compiled_steps[step.id]
         compiled, remaining_media = limit_delivery_media(compiled, remaining_media)
         for item in compiled:
             operation = DeliveryOperation(
