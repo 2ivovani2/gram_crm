@@ -33,8 +33,6 @@ helm upgrade --install traefik-collaboration traefik/traefik \
 
 kubectl apply --filename \
   "${infra_dir}/platform/gateway/private-access-gateways.yaml"
-kubectl apply --filename \
-  "${infra_dir}/platform/gateway/private-access-network-resources.yaml"
 
 kubectl wait gateway/gramly-business \
   --namespace traefik-business \
@@ -44,13 +42,4 @@ kubectl wait gateway/gramly-collaboration \
   --namespace traefik-collaboration \
   --for=condition=Programmed \
   --timeout=5m
-kubectl wait networkresource/business-gateway \
-  --namespace traefik-business \
-  --for=condition=Ready \
-  --timeout=5m
-kubectl wait networkresource/collaboration-gateway \
-  --namespace traefik-collaboration \
-  --for=condition=Ready \
-  --timeout=5m
-
 echo "Business and collaboration private access gateways are ready."

@@ -27,7 +27,6 @@ application_groups = {
     'crm': ('gramly-employees', 'gramly-product', 'gramly-devops', 'gramly-owners'),
     'forgejo': ('gramly-product', 'gramly-engineering', 'gramly-devops', 'gramly-owners'),
     'vikunja': group_names,
-    'outline': group_names,
     'observability': ('gramly-devops', 'gramly-owners'),
     'welcome-admin': ('gramly-owners',),
 }

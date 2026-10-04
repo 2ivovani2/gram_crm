@@ -35,7 +35,6 @@ done <<'ROUTES'
 gramly-crm gramly-crm-private crm-https
 devtools forgejo git-https
 devtools vikunja tasks-https
-devtools outline docs-https
 observability grafana grafana-https
 observability headlamp cluster-https
 gramly-welcome gramly-welcome-admin hello-admin-https
@@ -43,4 +42,4 @@ ROUTES
 
 kubectl -n gramly-hello delete httproute gramly-private-access-gate --ignore-not-found
 kubectl -n traefik-public wait gateway/gramly-public-access --for=condition=Programmed --timeout=5m
-echo "Public service routes applied. Verify SSO and application permissions before retiring NetBird."
+echo "Public service routes applied. Verify SSO and application permissions."

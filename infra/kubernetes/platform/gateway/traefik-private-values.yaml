@@ -46,7 +46,7 @@ gatewayClass:
 service:
   spec:
     type: ClusterIP
-    # This address is published only through the NetBird private resource.
+    # This is a reserved internal ClusterIP address.
     # Pinning it keeps internal DNS stable across Helm reconciliations.
     clusterIP: 10.99.132.82
 

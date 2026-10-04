@@ -1,51 +1,66 @@
-# Gramly Moscow L4 edge
+# Gramly edge recovery
 
-The Moscow edge at `45.146.131.207` is a data-free compatibility proxy for
-networks that cannot reliably reach the VKE LoadBalancer at `45.77.149.91`.
+Repository configuration makes `45.146.131.207` an L4 proxy to Kubernetes public
+LoadBalancer `45.77.149.91`, forwarding TCP 80 and 443. TLS terminates in Kubernetes;
+Authentik, applications, secrets and backups remain there. The replacement host was restored on 2026-10-04 using this configuration. The
+old server's live configuration was unavailable before the user reinstalled it.
 
-It provides only:
+Before reinstalling, retain the existing IP and inspect the old server through the
+provider console if possible: `nginx -T`, `ss -lntup`, `systemctl list-unit-files`,
+`ufw status verbose` and SSH authorized keys. Preserve any live differences and any
+custom applications or TLS files before wiping. Do not reinstall Kubernetes nodes.
 
-- TCP/80 to the public ingress;
-- TCP/443 to the public ingress without terminating TLS;
-- UDP/3478 as a local STUN-only endpoint for NetBird clients.
-
-TLS certificates, application routing, authentication, workloads, secrets,
-databases, and persistent data remain in Kubernetes. The edge must never host
-an application workload or an application backup.
-
-Public DNS records point to `45.146.131.207`. NetBird split-DNS also sends
-public/bootstrap names through the Moscow edge so Authentik remains reachable
-from Russian networks during an SSO redirect. Private service names continue to
-resolve to their private ingress addresses.
-
-## Installed files
-
-- `nginx.conf` -> `/etc/nginx/nginx.conf`
-- `99-gramly-edge.conf` -> `/etc/sysctl.d/99-gramly-edge.conf`
-- `99-gramly-edge-ssh.conf` -> `/etc/ssh/sshd_config.d/99-gramly-edge.conf`
-- `turnserver.conf` -> `/etc/turnserver.conf`
-- `gramly-edge-healthcheck` -> `/usr/local/sbin/gramly-edge-healthcheck`
-- `gramly-edge-health.service` and `.timer` -> `/etc/systemd/system/`
-
-Inbound firewall access is limited to SSH, HTTP, HTTPS, and NetBird STUN.
-Password and keyboard-interactive SSH authentication are disabled.
-
-STUN is intentionally local rather than UDP-proxied to VKE. A proxied STUN
-request would expose the edge address to the backend instead of the client's
-real public address and would degrade NetBird peer-to-peer path discovery.
-
-## Verification
+On the replacement Ubuntu host, install an operator public SSH key through the
+provider console. Private keys stay on the operator computer. Copy this directory
+and the public key to the server, then run:
 
 ```bash
-nginx -t
-systemctl is-active nginx coturn gramly-edge-health.timer
-ufw status verbose
-ss -lntup | grep -E ':(22|80|443|3478) '
+sudo bash install.sh gramly-edge /tmp/operator.pub
 ```
 
-TLS remains end-to-end to Kubernetes, so a hostname can be tested before DNS
-cutover with:
+The installer restores nginx stream forwarding, sysctl, a health timer and firewall
+rules for SSH/HTTP/HTTPS, and creates a key-authenticated operator with sudo access
+limited to nginx maintenance, SSH validation and the root-owned hardening script. It installs
+no Netbird, coturn, STUN, application databases or certificate service. It leaves SSH
+authentication unchanged until the new operator login works.
+
+Log in with the operator key in a second session and verify `sudo -n nginx -t`.
+Then run `sudo -n /usr/local/sbin/gramly-edge-harden-ssh` there.
+Verify `sudo -n sshd -T` disables passwords/root login; keep the first session open.
+OS upgrades and other root administration require the provider console.
 
 ```bash
+sudo nginx -t
+systemctl is-active nginx gramly-edge-health.timer
+sudo ufw status verbose
+sudo ss -lntup
 curl --resolve gramly.tech:443:45.146.131.207 https://gramly.tech/
+curl --resolve auth.gramly.tech:443:45.146.131.207 https://auth.gramly.tech/
 ```
+
+Check Hello, View, CRM and each remaining application through its usual hostname,
+including allowed and denied SSO access. Confirm UDP/3478 is absent. If the edge IP
+changes, update authoritative DNS only after these checks pass.
+
+Local shell syntax checks do not prove installation or SSO availability. Run the
+checks on the replacement host before reporting recovery complete.
+
+## Verified replacement access
+
+The replacement runs Ubuntu 24.04 at the original IP. Key login as `gramly-edge`,
+nginx validation, upstream health and the health timer passed. Password login,
+keyboard-interactive authentication and root SSH login are disabled. Public site
+and Hello return HTTP 200; Authentik and protected application routes require login
+or return 401 without credentials. An authenticated SSO session still needs checking.
+`view.gramly.tech` has no listener in the repository; the View Telegram bot does not
+require that hostname.
+
+The accepted replacement host key is retained locally in `data/ops/edge-known_hosts`
+(outside this directory). Use the same private key that the provider installed:
+
+```bash
+ssh -i ~/.ssh/id_ed25519 -o UserKnownHostsFile=data/ops/edge-known_hosts gramly-edge@45.146.131.207
+```
+
+Run that command from the repository root. The old entry in the user's default
+known_hosts was preserved. Future OS reinstalls require a fresh host-key check.

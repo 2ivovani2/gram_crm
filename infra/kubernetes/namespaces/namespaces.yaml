@@ -38,13 +38,6 @@ metadata:
 apiVersion: v1
 kind: Namespace
 metadata:
-  name: vpn
-  labels:
-    gramly.tech/contour: public
----
-apiVersion: v1
-kind: Namespace
-metadata:
   name: gramly-hello
   labels:
     gramly.tech/contour: public

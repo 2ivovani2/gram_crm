@@ -16,7 +16,6 @@ expected = {
     "crm.gramly.tech": ("gramly-crm", "gramly-crm-web", "base/crm-web/app.yaml"),
     "git.gramly.tech": ("devtools", "forgejo", "apps/devtools/forgejo.yaml"),
     "tasks.gramly.tech": ("devtools", "vikunja", "apps/devtools/vikunja.yaml"),
-    "docs.gramly.tech": ("devtools", "outline", "apps/devtools/outline.yaml"),
     "grafana.gramly.tech": ("observability", "kube-prometheus-stack-grafana", "apps/observability/routes.yaml"),
     "cluster.gramly.tech": ("observability", "observability-oauth2-proxy", "apps/observability/routes.yaml"),
     "hello-admin.gramly.tech": ("gramly-welcome", "gramly-welcome-admin-auth", "base/welcome-web/routes.yaml"),
@@ -49,7 +48,7 @@ forgejo_env = {v["name"]: v.get("value") for v in forgejo["spec"]["template"]["s
 assert forgejo_env["FORGEJO__service__REQUIRE_SIGNIN_VIEW"] == "true"
 assert forgejo_env["FORGEJO__service__DISABLE_REGISTRATION"] == "true"
 for path in (ROOT / "ops/welcome/release_production.sh",
-             INFRA / "scripts/deploy-outline.sh", INFRA / "scripts/deploy-observability.sh"):
+             INFRA / "scripts/deploy-observability.sh"):
     text = path.read_text()
     assert "ensure-private-app-records" not in text, path
     assert "deploy-private-admin-gateway" not in text, path

@@ -34,21 +34,6 @@ spec:
           selector:
             matchLabels:
               gramly.tech/contour: public
-    - name: vpn-https
-      hostname: vpn.gramly.tech
-      protocol: HTTPS
-      port: 8443
-      tls:
-        mode: Terminate
-        certificateRefs:
-          - kind: Secret
-            name: vpn-gramly-tech-tls
-      allowedRoutes:
-        namespaces:
-          from: Selector
-          selector:
-            matchLabels:
-              gramly.tech/contour: public
     - name: gramly-https
       hostname: gramly.tech
       protocol: HTTPS
@@ -164,14 +149,6 @@ spec:
       tls:
         mode: Terminate
         certificateRefs: [{kind: Secret, name: tasks-gramly-tech-tls}]
-      allowedRoutes: *collaboration-routes
-    - name: docs-https
-      hostname: docs.gramly.tech
-      protocol: HTTPS
-      port: 8443
-      tls:
-        mode: Terminate
-        certificateRefs: [{kind: Secret, name: docs-gramly-tech-tls}]
       allowedRoutes: *collaboration-routes
     - name: grafana-https
       hostname: grafana.gramly.tech

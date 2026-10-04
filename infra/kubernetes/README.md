@@ -8,18 +8,10 @@ database passwords, or DNS API keys.
 
 ## Access model
 
-There are two independent traffic planes:
-
-- `public`: a Vultr Load Balancer serving identity/VPN, the Gramly landing and
-  Telegram webhooks, and the signed-media S3 endpoint;
-- `private`: separate ClusterIP-only business, collaboration, and infrastructure
-  gateways. CRM and employee tools use the first two; Grafana and Headlamp use
-  the infrastructure plane and are reachable only by DevOps/owners via NetBird.
-
-Authentik is the shared OIDC identity provider. NetBird provides the WireGuard
-VPN and uses the same Authentik identities. Application authorization remains
-role-based: a successful SSO login does not automatically grant administrator
-permissions.
+Public web routes use application authentication and Authentik SSO. Internal
+ClusterIP gateways remain separate. Netbird and Docs are retired; bootstrap
+must not recreate their workloads, databases, SSO applications or volumes.
+Application permissions still apply after SSO authentication.
 
 ## Pinned platform versions
 
@@ -33,10 +25,10 @@ a separate pull request after reading upstream release notes.
 3. Install Gateway API CRDs.
 4. Install metrics-server and verify `kubectl top nodes`.
 5. Install cert-manager with Gateway API integration.
-6. Install the public and private Traefik controllers.
+6. Install the public Traefik controller.
 7. Install CloudNativePG and the dedicated Authentik database.
 8. Record the public LoadBalancer address, but do not change production DNS yet.
-9. Deploy Authentik and NetBird and verify VPN-only access.
+9. Deploy Authentik and verify allowed and denied SSO access.
 10. Deploy application staging routes and rehearse all migrations.
 11. Lower DNS TTL and perform the production cutover in a maintenance window.
 
@@ -85,164 +77,6 @@ infra/kubernetes/apps/identity/mark-temporary-password.sh <username>
 On first login the employee must replace that password, enroll TOTP, and verify
 the generated code before Authentik creates the application session. The flag
 is cleared only after the password write stage succeeds.
-
-Create the confidential Authentik OIDC application used by NetBird with:
-
-```bash
-infra/kubernetes/apps/identity/configure-netbird-oidc.sh
-```
-
-The script is idempotent and stores generated client credentials only in the
-`identity/netbird-authentik-oidc` Kubernetes Secret. Connect that provider to
-NetBird through its supported management API with:
-
-```bash
-infra/kubernetes/apps/vpn/connect-authentik.sh
-```
-
-The external callback is pinned to `https://vpn.gramly.tech/oauth2/callback`.
-The connection script also approves and grants the NetBird admin role only to
-the configured bootstrap owner's matching SSO identity. Other new employees
-remain subject to explicit administrator approval until group-based onboarding
-is enabled below.
-Local NetBird authentication deliberately remains available until an
-administrator has completed a real SSO login; disable it only after that test.
-
-After the administrator confirms a successful SSO login, retire local NetBird
-authentication and its reusable bootstrap credential with:
-
-```bash
-infra/kubernetes/apps/vpn/harden-authentication.sh
-```
-
-Private application access uses the official NetBird Kubernetes Operator and
-one `NetworkResource` per service. This keeps employee-facing and DevOps-only
-resources in separate NetBird destination groups instead of granting both
-through one shared ingress IP. Install the operator after storing its service
-user PAT in the `vpn/netbird-mgmt-api-key` Secret:
-
-```bash
-infra/kubernetes/scripts/deploy-netbird-operator.sh
-```
-
-The operator is configured for the self-hosted management endpoint and is not
-allowed to read arbitrary workload Secrets.
-
-If an operator PAT is disclosed, rotate it without printing the replacement:
-
-```bash
-infra/kubernetes/apps/vpn/rotate-operator-token.sh
-```
-
-The replacement defaults to a 90-day lifetime, restarts the operator, verifies
-the rollout, and revokes the previous service-user PATs.
-
-Create the empty identity and destination groups before attaching users,
-devices, resources, or policies:
-
-```bash
-infra/kubernetes/apps/vpn/ensure-access-groups.sh
-```
-
-Legacy identity groups are retained for audit and JWT group propagation.
-Destination services are split between `gramly-business-services`,
-`gramly-collaboration-services`, and `gramly-devops-services`. Application
-authorization is owned exclusively by Authentik; NetBird only transports an
-approved device to the corresponding private ingress.
-
-Reconcile the corresponding least-privilege HTTPS policies with:
-
-```bash
-infra/kubernetes/apps/vpn/ensure-access-policies.sh
-```
-
-Every approved NetBird peer can reach the three private ingress addresses.
-Authentik application bindings independently decide whether that user may open
-CRM, Forgejo, Vikunja, Outline, Grafana, or Headlamp. The script does not assign
-users, devices, or application permissions.
-It keeps the permissive bootstrap `Default` policy unless an approved
-maintenance run explicitly sets `REMOVE_DEFAULT_POLICY=true`; even then, it
-removes the policy only when it matches NetBird's exact All-to-All shape.
-
-Make Authentik the source of truth for application and VPN access with:
-
-```bash
-infra/kubernetes/apps/identity/configure-access-control.sh
-infra/kubernetes/apps/vpn/enable-authentik-group-sync.sh
-```
-
-The first script reconciles application bindings for the protected services.
-The NetBird application intentionally has no group binding: every active
-Authentik user may request enrollment, but cannot join the network until a
-NetBird administrator approves the user once.
-
-The second script enables JWT group propagation for audit and removes the
-redundant NetBird JWT group allowlist. By default, a NetBird admin still
-approves each new person once; the employee does not need approval for each
-device. After an explicit security decision, run the second command as
-`AUTO_APPROVE_AUTHENTIK_USERS=true .../enable-authentik-group-sync.sh` to make
-the Authentik account itself the admission step.
-Computers and phones belonging to the same user inherit the same current group
-membership at SSO login.
-Application permission changes take effect in Authentik without duplicating
-the same role map in NetBird.
-
-The same reconciliation pins device SSO reauthentication to seven days
-(`604800` seconds). Do not treat the NetBird UI label `Connected` as sufficient
-proof of access: a healthy device must also have `login_expired=false`, belong
-to `All`, and resolve private application names through the system resolver.
-On macOS, use `dscacheutil -q host -a name crm.gramly.tech`; a direct `dig`
-query can bypass NetBird split DNS and is not an acceptance test.
-
-Run the read-only end-to-end identity audit with:
-
-```bash
-KUBECONFIG=/absolute/path/to/kubeconfig \
-  infra/kubernetes/apps/vpn/audit-user-access.sh <authentik-username>
-```
-
-The command correlates the Authentik identity with its NetBird identity and
-peers, reports login expiration and group membership, and verifies the account
-expiration setting, private DNS zone, transport policies, and private resource
-groups. It does not approve, delete, or modify users, peers, or policies.
-
-Create or reconcile the exact split-DNS zones used by private application
-resources:
-
-```bash
-infra/kubernetes/apps/vpn/ensure-primary-dns.sh
-infra/kubernetes/apps/vpn/ensure-private-dns-zone.sh
-```
-
-The primary nameserver group makes NetBird's local managed resolver active
-immediately on macOS, Windows and Linux. Without it, desktop system resolvers
-can race the exact split-DNS scopes and return the public access-gate address
-until a later network-interface change reconnects NetBird. Public lookups use
-the pinned upstream pair while each closed hostname has its own local custom
-zone, distributed to `All`, pointing to its access-plane ClusterIP. The former
-parent `gramly.tech` zone remains disabled for rollback. NetBird supplies
-transport only; Authentik remains the sole source of application permissions.
-
-The complete request path, OS-specific acceptance commands, browser DoH caveat,
-Hello Admin authorization checks and rollback are documented in
-`docs/vpn-connectivity.md`.
-
-Deploy the operator-managed, three-node private router after the zone exists:
-
-```bash
-infra/kubernetes/scripts/deploy-private-network.sh
-```
-
-Deploy separate business and collaboration gateways so a user who can reach
-CRM cannot reuse the same ingress address to reach an infrastructure hostname:
-
-```bash
-infra/kubernetes/scripts/deploy-private-access-gateways.sh
-```
-
-Each access plane has its own Traefik controller, ClusterIP, NetBird
-`NetworkResource`, and destination group. The existing private controller is
-retained as the bootstrap/DevOps plane until its application routes are moved.
 
 ## Gramly Welcome staging plane
 
@@ -341,13 +175,6 @@ The script refuses a non-empty target, always restarts the source through an
 exit trap, runs Forgejo's default doctor checks plus strict Git object checks
 against the copied data, and leaves the target deployment stopped.
 
-After application and HTTPS smoke tests pass, reconcile exact NetBird DNS
-zones and their records with:
-
-```bash
-infra/kubernetes/apps/vpn/ensure-private-app-records.sh
-```
-
 Vikunja provides the internal task and Kanban service because its open edition
 supports Authentik OIDC and disabling local authentication. Deploy it with:
 
@@ -362,7 +189,6 @@ export KUBECONFIG="/absolute/path/to/downloaded-vke-kubeconfig.yaml"
 infra/kubernetes/scripts/preflight.sh
 infra/kubernetes/scripts/bootstrap-platform.sh
 infra/kubernetes/scripts/bootstrap-identity.sh
-infra/kubernetes/scripts/bootstrap-vpn.sh
 ```
 
 The old VPS remains untouched throughout bootstrap. After cutover its CRM web,
@@ -399,67 +225,22 @@ export WELCOME_WEB_IMAGE=pipka2219/gramly-welcome-web@sha256:<digest>
 ops/welcome/release_production.sh
 ```
 
-Both variables reject mutable tags. `hello-admin.gramly.tech` must already
-resolve publicly to the Moscow edge so Let's Encrypt can issue its certificate;
-NetBird split DNS then maps it to the DevOps gateway. The console is reachable
-only through VPN. Authentik grants a Control session to `gramly-owners`,
-`authentik Admins`, `Business`, or `Product`; the same list is enforced by
-oauth2-proxy and the Welcome admin API.
-
-During authoritative DNS propagation, `gramly-cutover-bridge` on the old VPS
-forwards TCP 80/443 to the VKE public Load Balancer. Keep it until recursive DNS
-caches no longer return the old IP; removing it does not authorize deleting the
-old database, MinIO volume, or final dump.
-
-Once the authoritative `auth` and `vpn` records both point to `45.77.149.91`,
-enable the public Gateway and certificates:
-
-```bash
-infra/kubernetes/scripts/enable-public-tls.sh
-```
-
-The script refuses to contact ACME while authoritative DNS is missing or points
-at another server. This avoids serving a certificate on the wrong endpoint and
-unnecessary Let's Encrypt failures.
-
-NetBird uses its own PostgreSQL database and role in the highly available
-CloudNativePG cluster. Its dashboard has two replicas; the combined control
-server uses a retained PVC for embedded-identity bootstrap state and PostgreSQL
-for management data and activity events. TCP 80/443 and UDP 3478 share the
-public Vultr Load Balancer. UDP is routed with Traefik's stable
-`IngressRouteUDP`, while HTTP and HTTPS use Gateway API.
-
-The embedded NetBird identity is bootstrap-only. After the first Authentik
-administrator has set a private password and enrolled MFA, add Authentik as the
-external NetBird IdP, verify a fresh login, and disable NetBird local auth.
+Both variables reject mutable tags. `hello-admin.gramly.tech` resolves to the
+Moscow edge and reaches the checking SSO proxy. Authentik grants Control access to
+`gramly-owners`, `authentik Admins`, `Business`, or `Product`; oauth2-proxy and the
+Welcome admin API enforce the allowed groups.
 
 ## DNS policy
 
-Public DNS records are changed only after the public gateway, TLS, Authentik,
-NetBird, and Hello staging endpoint have passed smoke tests.
+Public names use the data-free L4 edge at `45.146.131.207`, which forwards TCP 80
+and 443 to Kubernetes LoadBalancer `45.77.149.91`. TLS terminates in Kubernetes.
+The edge runs no VPN or STUN services. Recovery instructions are in `infra/edge/`.
 
-Publicly served records resolve to the data-free Moscow L4 edge at
-`45.146.131.207`. The edge forwards TCP/80 and TCP/443 to the VKE public
-LoadBalancer without terminating TLS and provides a local STUN-only endpoint
-on UDP/3478 for NetBird. Its reproducible configuration lives in `infra/edge/`.
-
-Publicly served records:
-
-- `gramly.tech`
-- `www.gramly.tech`
-- `hello.gramly.tech`
-- `media.gramly.tech`
-- `auth.gramly.tech`
-- `vpn.gramly.tech`
-- `hello-admin.gramly.tech` (publicly only the VPN gate; the application is private)
-
-Private application names (`crm`, `git`, `tasks`, `docs`, `grafana`, `cluster`,
-`hello-admin`)
-also have public A
-records pointing at the Load Balancer for DNS ownership and certificate flows,
-but the public Gateway has no application routes for them. NetBird split DNS
-overrides those records with private business, collaboration, or infrastructure
-Gateway IPs.
+Verify HTTPS and allowed/denied SSO access before changing authoritative DNS.
+CRM, Git, Tasks, Grafana, Cluster and Hello Control are publicly reachable through
+their authenticated routes. Docs and VPN listeners and applications are retired.
+The separate internal ClusterIP gateways remain reserved for internal traffic.
+See `docs/dns-cutover.md` for current names and rollback guidance.
 
 ## Observability
 
@@ -488,6 +269,5 @@ are included in metrics or dashboards.
   workloads, events, metrics, and pod logs, but cannot mutate resources or read
   Secrets.
 
-Both names resolve to `10.99.132.82` through NetBird and are attached to the
-`gramly-devops-services` destination group. Public A records point to the public
-load balancer only for ACME HTTP-01; no public application routes exist.
+Both names resolve publicly to the Moscow edge. Their public Gateway routes
+preserve the application or checking-proxy authentication boundary.
