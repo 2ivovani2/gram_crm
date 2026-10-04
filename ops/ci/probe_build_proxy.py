@@ -18,7 +18,12 @@ def probe(base: str) -> dict:
         raise ValueError("Explicit isolated CI build proxy required")
 
     def request(method: str, path: str, data: bytes | None = None) -> tuple[int, bytes]:
-        req = urllib.request.Request(base + path, method=method, data=data)
+        headers = {}
+        if data is not None:
+            headers["Content-Type"] = (
+                "application/x-tar" if path.startswith("/v1.47/build?") else "application/json"
+            )
+        req = urllib.request.Request(base + path, method=method, data=data, headers=headers)
         try:
             with urllib.request.urlopen(req, timeout=120) as response:
                 return response.status, response.read()
