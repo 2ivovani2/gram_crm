@@ -86,6 +86,9 @@ spec:
             - --host=unix:///run/gramly-docker/docker.sock
             - --tls=false
             - --storage-driver=overlay2
+            # Classic CI builds require the graphdriver image store. Docker29
+            # defaults a fresh data directory to containerd snapshotters.
+            - --feature=containerd-snapshotter=false
             - --mtu=1380
             - --default-network-opt=bridge=com.docker.network.driver.mtu=1380
           env:

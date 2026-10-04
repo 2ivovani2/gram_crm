@@ -163,8 +163,10 @@ TCP listener. The image check explicitly uses port 2377, whose proxy permits
 only version negotiation and classic image builds with fixed bridge networking;
 container creation, exec, mounts, remote contexts and image tagging are denied.
 Production publishing uses a separate operator path. This CI compatibility path
-is pinned to Docker 27 and requires replacing the classic builder before a daemon
-upgrade removes it. Do not restore unrestricted job Docker access during upgrades.
+is pinned to Docker 29.8.2 with its patched runc runtime. Its deprecated classic
+builder uses the explicitly selected overlay2 store; every daemon upgrade must
+pass service-DNS and image-build gates. Do not restore unrestricted job Docker
+access during upgrades.
 
 Deploy or reconcile it explicitly after Forgejo is healthy:
 
