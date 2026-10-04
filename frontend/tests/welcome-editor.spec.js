@@ -18,17 +18,22 @@ test("Business editor saves ten welcome messages and prevents an eleventh", asyn
 });
 
 test("Business editor keeps ten files and rejects the eleventh", async ({ page }) => {
-  const { saves } = await ownerSetup(page, { maxSteps: 10, maxFiles: 10 });
+  test.setTimeout(60_000);
+  const { saves, mutations } = await ownerSetup(page, { maxSteps: 10, maxFiles: 10 });
   const files = Array.from({ length: 10 }, (_, index) => ({
     name: `photo-${index + 1}.png`, mimeType: "image/png", buffer: png,
   }));
   await page.getByLabel("Добавить файлы", { exact: true }).setInputFiles(files);
-  // The ten uploads complete sequentially; allow the CI runner to finish the batch.
-  await expect(page.locator(".media-item")).toHaveCount(10, { timeout: 15_000 });
+  // This checks the file limit, not upload latency. The UI inserts the entire
+  // sequential batch at once; allow a busy runner to finish all ten requests.
+  await expect(page.locator(".media-item")).toHaveCount(10, { timeout: 45_000 });
+  expect(mutations.filter(({ path }) => path === "/editor/media")).toHaveLength(10);
+  expect(mutations.every(({ token, expected }) => token === expected)).toBe(true);
   await page.getByLabel("Добавить файлы", { exact: true }).setInputFiles({
     name: "extra.png", mimeType: "image/png", buffer: png,
   });
   await expect(page.getByRole("alert")).toContainText("осталось мест для 0 файлов");
+  expect(mutations.filter(({ path }) => path === "/editor/media")).toHaveLength(10);
   await page.getByRole("button", { name: "Сохранить черновик", exact: true }).click();
   expect(saves[0].data.steps[0].attachments).toHaveLength(10);
 });
