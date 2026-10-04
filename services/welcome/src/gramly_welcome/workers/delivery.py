@@ -1069,6 +1069,43 @@ async def _process_rotation(
         ROTATION_RECOMMENDATIONS.labels("sent").inc()
 
 
+async def album_notifications_loop(stopping: asyncio.Event, settings: Settings) -> None:
+    while not stopping.is_set():
+        try:
+            async with asyncio.timeout(2.5), session_factory() as session:
+                await session.execute(text("SET LOCAL statement_timeout = '2s'"))
+                # Five bounded notification attempts finish before the existing
+                # 30s draft lease can expire while a later item waits its turn.
+                finalized = await finalize_due_albums(session, limit=5)
+        except Exception as exc:
+            logger.warning("owner album finalization failed class=%s", type(exc).__name__)
+        else:
+            for draft_id, owner_telegram_id, bot_id, version in finalized:
+                if stopping.is_set():
+                    break
+                try:
+                    async with asyncio.timeout(2.5):
+                        if not settings.separate_owner_worker:
+                            context = interface_dispatcher().fsm.get_context(
+                                bot=interface_bot(), chat_id=owner_telegram_id, user_id=owner_telegram_id,
+                            )
+                            # Do not erase a newer PostgreSQL-backed owner composer.
+                            await context.clear()
+                        await interface_bot().send_message(
+                            owner_telegram_id, f"✅ Альбом сохранён · версия {version}",
+                            reply_markup=_one_button("⏱ Настроить задержку", f"show-wdelay:{bot_id}"),
+                        )
+                        async with session_factory() as session:
+                            await complete_album_notification(session, draft_id)
+                except Exception as exc:
+                    # The draft/version remains durable until delivery is acknowledged.
+                    logger.warning("owner album notification failed draft_id=%s class=%s", draft_id, type(exc).__name__)
+        try:
+            await asyncio.wait_for(stopping.wait(), timeout=settings.worker_poll_seconds)
+        except TimeoutError:
+            pass
+
+
 async def serve() -> None:
     settings = get_settings()
     worker_id = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
@@ -1131,41 +1168,10 @@ async def serve() -> None:
     in_flight: set[asyncio.Task[None]] = set()
     queue_cursors: dict[str, int] = {}
     sampling = asyncio.create_task(delivery_metrics_loop(stopping)) if "urgent" in enabled_lanes else None
+    albums = asyncio.create_task(album_notifications_loop(stopping, settings)) if "urgent" in enabled_lanes else None
     try:
         while not stopping.is_set():
             health.mark("delivery")
-            finalized_albums: list[tuple[int, int, int, int]] = []
-            if "urgent" in enabled_lanes:
-                try:
-                    async with session_factory() as session:
-                        finalized_albums = await finalize_due_albums(session)
-                except Exception as exc:
-                    health.mark("delivery", healthy=False)
-                    logger.warning("Delivery dependency unavailable class=%s", type(exc).__name__)
-                    await asyncio.sleep(2)
-                    continue
-            for draft_id, owner_telegram_id, bot_id, version in finalized_albums:
-                health.mark("delivery")
-                try:
-                    context = interface_dispatcher().fsm.get_context(
-                        bot=interface_bot(),
-                        chat_id=owner_telegram_id,
-                        user_id=owner_telegram_id,
-                    )
-                    # The old album notification must not erase a newer,
-                    # PostgreSQL-backed composer session in the owner worker.
-                    if not settings.separate_owner_worker:
-                        await context.clear()
-                    await interface_bot().send_message(
-                        owner_telegram_id,
-                        f"✅ Альбом сохранён · версия {version}",
-                        reply_markup=_one_button("⏱ Настроить задержку", f"show-wdelay:{bot_id}"),
-                    )
-                    async with session_factory() as session:
-                        await complete_album_notification(session, draft_id)
-                except Exception as exc:
-                    logger.warning("owner album notification failed draft_id=%s class=%s", draft_id, type(exc).__name__)
-                    continue
             completed = {task for task in in_flight if task.done()}
             in_flight.difference_update(completed)
             for task in completed:
@@ -1220,9 +1226,10 @@ async def serve() -> None:
                 except TimeoutError:
                     pass
     finally:
-        if sampling is not None:
-            sampling.cancel()
-            await asyncio.gather(sampling, return_exceptions=True)
+        background = [task for task in (sampling, albums) if task is not None]
+        for task in background:
+            task.cancel()
+        await asyncio.gather(*background, return_exceptions=True)
         if in_flight:
             await asyncio.gather(*in_flight, return_exceptions=True)
         DELIVERY_INFLIGHT.labels(",".join(sorted(enabled_lanes))).set(0)

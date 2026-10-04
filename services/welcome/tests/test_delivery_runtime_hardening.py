@@ -34,14 +34,19 @@ class Session:
     def begin(self) -> Transaction:
         return Transaction()
 
+    async def execute(self, _statement: Any) -> None:
+        return None
+
 
 @pytest.mark.parametrize("metrics_fail", [False, True])
 @pytest.mark.parametrize("concurrency", [1, 16])
 @pytest.mark.parametrize("busy_queues", ["all", "operation"])
+@pytest.mark.parametrize("album_block", [None, "sql", "telegram"])
 async def test_refill_uses_slots_and_rotates_continuously_busy_urgent_queues(
-    monkeypatch: pytest.MonkeyPatch, metrics_fail: bool, concurrency: int, busy_queues: str,
+    monkeypatch: pytest.MonkeyPatch, metrics_fail: bool, concurrency: int, busy_queues: str, album_block: str | None,
 ) -> None:
     sampled, cancelled = asyncio.Event(), asyncio.Event()
+    album_started = asyncio.Event()
     processed: list[str] = []
     claims: list[tuple[str, int]] = []
     stop_callbacks: list[Any] = []
@@ -59,6 +64,8 @@ async def test_refill_uses_slots_and_rotates_continuously_busy_urgent_queues(
     def make_claim(name: str) -> Any:
         async def claim(_session: Any, **kwargs: Any) -> list[Any]:
             await sampled.wait()
+            if album_block is not None:
+                await album_started.wait()
             claims.append((name, kwargs["limit"]))
             if busy_queues != "all" and name != busy_queues:
                 return []
@@ -80,11 +87,22 @@ async def test_refill_uses_slots_and_rotates_continuously_busy_urgent_queues(
     async def leased(operation: Any, *_args: Any) -> None:
         await operation
 
+    async def albums(_session: Any, **_kwargs: Any) -> list[tuple[int, int, int, int]]:
+        if album_block == "sql":
+            album_started.set()
+            await asyncio.Event().wait()
+        return [(1, 100, 1, 1)] if album_block == "telegram" else []
+
+    async def notify_album(*_args: Any, **_kwargs: Any) -> None:
+        album_started.set()
+        await asyncio.Event().wait()
+
     settings = SimpleNamespace(
         valkey_url="redis://invalid", bot_rate_limit_per_second=28,
         chat_rate_limit_per_second=1, urgent_rate_reserve_per_second=8,
         token_encryption_keys="unused", delivery_lanes="urgent", delivery_concurrency=concurrency,
         worker_batch_size=100, lease_seconds=180, worker_poll_seconds=0.01,
+        separate_owner_worker=True,
     )
     redis = SimpleNamespace(aclose=AsyncMock())
     monkeypatch.setattr(delivery, "get_settings", lambda: settings)
@@ -97,7 +115,12 @@ async def test_refill_uses_slots_and_rotates_continuously_busy_urgent_queues(
     ))
     monkeypatch.setattr(asyncio.get_running_loop(), "add_signal_handler", lambda _signal, callback: stop_callbacks.append(callback))
     monkeypatch.setattr(delivery, "session_factory", Session)
-    monkeypatch.setattr(delivery, "finalize_due_albums", AsyncMock(return_value=[]))
+    monkeypatch.setattr(delivery, "finalize_due_albums", albums)
+    monkeypatch.setattr(delivery, "interface_bot", lambda: SimpleNamespace(send_message=notify_album))
+    monkeypatch.setattr(delivery, "_one_button", lambda *_args: None)
+    monkeypatch.setattr(delivery, "interface_dispatcher", lambda: SimpleNamespace(
+        fsm=SimpleNamespace(get_context=lambda **_kwargs: SimpleNamespace(clear=AsyncMock())),
+    ))
     monkeypatch.setattr(delivery, "refresh_delivery_metrics", sample)
     monkeypatch.setattr(delivery, "run_leased", leased)
     monkeypatch.setattr(telegram_clients, "close", AsyncMock())
