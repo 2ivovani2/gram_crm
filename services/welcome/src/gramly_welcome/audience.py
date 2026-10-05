@@ -8,8 +8,9 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, or_, select, update
+from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.sql.elements import ColumnElement
 
 from .metrics import AUDIENCE_CONSENTS
 from .models import (
@@ -21,6 +22,37 @@ from .models import (
 
 CONSENT_VERSION = "2026-09"
 CAPTCHA_EMOJI = ("🍋", "🦖", "👋", "⭐", "🚀", "💚")
+
+
+def reachable_contacts() -> tuple[ColumnElement[bool], ...]:
+    """Personal-dialog access, with durable opt-outs checked at every send."""
+    return (
+        ManagedBot.is_active.is_(True),
+        Contact.bot_started.is_(True),
+        Contact.personal_dialog_started_at.is_not(None),
+        Contact.delivery_status != "dead",
+        Contact.consent_status.notin_(("unsubscribed", "blocked")),
+        Contact.unsubscribed_at.is_(None),
+    )
+
+
+def contact_reachable(bot: ManagedBot, contact: Contact) -> bool:
+    return bool(
+        bot.is_active and contact.bot_started and contact.personal_dialog_started_at is not None
+        and contact.delivery_status != "dead"
+        and contact.consent_status not in {"unsubscribed", "blocked"}
+        and contact.unsubscribed_at is None
+    )
+
+
+async def resubscribe(session: AsyncSession, *, bot_id: int, contact_id: int) -> None:
+    # Only the explicit /subscribe command resumes a stopped personal dialog.
+    await session.execute(update(Contact).where(
+        Contact.id == contact_id, Contact.bot_id == bot_id, Contact.bot_started.is_(True),
+        Contact.delivery_status != "dead",
+    ).values(consent_status="none", unsubscribed_at=None))
+    session.add(ClientMessage(bot_id=bot_id, contact_id=contact_id,
+                              payload={"kind": "consent_confirmed"}))
 
 
 def build_subscribe_token(step_id: int, channel_id: int, secret: str) -> str:
@@ -109,6 +141,11 @@ async def answer_challenge(
     if challenge is None or challenge.status != "pending":
         AUDIENCE_CONSENTS.labels("invalid").inc()
         return "invalid"
+    contact = await session.get(Contact, contact_id)
+    if contact is None or (
+        contact.unsubscribed_at is not None and contact.unsubscribed_at >= challenge.created_at
+    ):
+        return "invalid"
     if challenge.expires_at <= now:
         challenge.status = "expired"
         AUDIENCE_CONSENTS.labels("expired").inc()
@@ -119,11 +156,12 @@ async def answer_challenge(
             challenge.status = "failed"
         AUDIENCE_CONSENTS.labels("wrong").inc()
         return "wrong"
-    challenge.status = "passed"
-    challenge.completed_at = now
-    await session.execute(
+    updated = await session.scalar(
         update(Contact)
-        .where(Contact.id == contact_id, Contact.bot_id == bot_id)
+        .where(
+            Contact.id == contact_id, Contact.bot_id == bot_id,
+            or_(Contact.unsubscribed_at.is_(None), Contact.unsubscribed_at < challenge.created_at),
+        )
         .values(
             consent_status="active",
             consented_at=now,
@@ -133,8 +171,13 @@ async def answer_challenge(
             unsubscribed_at=None,
             delivery_status="live",
             bot_started=True,
-        )
+            personal_dialog_started_at=func.coalesce(Contact.personal_dialog_started_at, challenge.created_at),
+        ).returning(Contact.id)
     )
+    if updated is None:
+        return "invalid"
+    challenge.status = "passed"
+    challenge.completed_at = now
     session.add(
         ClientMessage(
             bot_id=bot_id,
@@ -166,7 +209,7 @@ def captcha_callback(token: str, answer: str) -> str:
 def client_message_text(payload: dict[str, Any]) -> str:
     return {
         "consent_confirmed": "✅ Готово. Вы будете получать полезные сообщения от этого бота. Отписаться можно командой /stop.",
-        "unsubscribed": "Вы отписались от рассылок. Вернуться можно через кнопку подписки в приветствии.",
+        "unsubscribed": "Вы отписались от рассылок. Вернуться можно командой /subscribe.",
         "challenge_wrong": "Не совпало. Откройте кнопку подписки ещё раз и выберите указанный символ.",
         "challenge_expired": "Проверка устарела. Нажмите кнопку подписки в приветствии ещё раз.",
     }.get(str(payload.get("kind")), "")

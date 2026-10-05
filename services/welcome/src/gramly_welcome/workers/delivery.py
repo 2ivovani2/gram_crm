@@ -24,9 +24,11 @@ from sqlalchemy import and_, func, or_, select, text, update
 
 from ..audience import (
     claim_client_messages,
+    contact_reachable,
     defer_client_message,
     finish_client_message,
     load_client_message,
+    reachable_contacts,
 )
 from ..bot_diagnostics import record_incident
 from ..broadcasts import (
@@ -36,7 +38,7 @@ from ..broadcasts import (
     load_broadcast_context,
 )
 from ..channel_approval import approval_settings, channel_approval_enabled
-from ..commercial import access_for_owner
+from ..commercial import access_for_owner, feature_flag_enabled
 from ..config import Settings, get_settings
 from ..content_service import ContentValidationError
 from ..crypto import TokenDecryptionError, TokenKeyring
@@ -77,6 +79,7 @@ from ..models import (
     GreetingDelivery,
     JoinRequest,
     JoinRequestActivation,
+    ManagedBot,
     RotationRecommendation,
 )
 from ..owner_bot import _one_button, interface_bot, interface_dispatcher
@@ -284,7 +287,7 @@ async def _process_broadcast_recipient(
                 session, recipient_id, worker_id, status="failed", error="context_missing"
             )
         return
-    if context.contact.consent_status != "active":
+    if not contact_reachable(context.bot, context.contact):
         async with session_factory() as session:
             await finish_broadcast_recipient(
                 session, recipient_id, worker_id, status="unsubscribed"
@@ -304,6 +307,17 @@ async def _process_broadcast_recipient(
         token = keyring.decrypt(context.bot.token_ciphertext)
         async with bot_client(token) as bot:
             for operation in context.operations:
+                # Recheck after the limiter wait; keep DB locks out of Telegram IO.
+                async with session_factory() as session:
+                    reachable = await session.scalar(select(Contact.id).join(
+                        ManagedBot, ManagedBot.id == Contact.bot_id,
+                    ).where(Contact.id == context.contact.id,
+                            ManagedBot.id == context.bot.id,
+                            ManagedBot.owner_id == context.bot.owner_id,
+                            *reachable_contacts()))
+                    if reachable is None:
+                        await finish_broadcast_recipient(session, recipient_id, worker_id, status="unsubscribed")
+                        return
                 await send_compiled_operation(
                     bot,
                     context.contact.telegram_id,
@@ -952,16 +966,22 @@ async def _process_rotation(
 ) -> None:
     async with session_factory() as session:
         context = await load_rotation_context(session, recommendation_id)
+        rotation_enabled = await feature_flag_enabled(session, "rotation_sending")
         access = (
             await access_for_owner(session, context.departure.owner_id) if context is not None else None
         )
         destinations = (
             await eligible_rotation_destinations(session, context)
-            if context is not None and access is not None and access.entitlements.get("rotation", False)
+            if rotation_enabled and context is not None and access is not None and access.entitlements.get("rotation", False)
             else []
         )
     if context is None:
         ROTATION_RECOMMENDATIONS.labels("context_missing").inc()
+        return
+    if not rotation_enabled:
+        async with session_factory() as session:
+            await finish_rotation(session, context, worker_id, status="ineligible", error="rotation_paused")
+        ROTATION_RECOMMENDATIONS.labels("paused").inc()
         return
     if not context.source_bot.is_active or not context.contact.bot_started:
         async with session_factory() as session:

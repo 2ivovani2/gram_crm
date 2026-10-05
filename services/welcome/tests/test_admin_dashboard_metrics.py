@@ -17,7 +17,7 @@ def test_weekly_threshold_deduplicates_owner_and_telegram_user() -> None:
     sql = str(high_activity_owner_ids(datetime.now(UTC)).compile(dialect=postgresql.dialect()))  # type: ignore[no-untyped-call]
     assert "DISTINCT" in sql
     assert "managed_bot.owner_id" in sql
-    assert "consented_at" in sql
+    assert "personal_dialog_started_at" in sql
     assert "bot_started" in sql
 
 
@@ -48,24 +48,24 @@ async def test_weekly_owner_threshold_and_reachable_audience_after_transfer() ->
             contacts = [
                 Contact(
                     bot_id=bots[0].id, telegram_id=-(nonce + 1000 + i), bot_started=True,
-                    consent_status="active", consented_at=now - timedelta(hours=1), delivery_status="live",
+                    consent_status="active", consented_at=now - timedelta(hours=1), personal_dialog_started_at=now - timedelta(hours=1), delivery_status="live",
                 ) for i in range(100)
             ]
             contacts += [
                 Contact(
                     bot_id=bots[1].id, telegram_id=-(nonce + 1000 + i), bot_started=True,
-                    consent_status="active", consented_at=now - timedelta(hours=1), delivery_status="live",
+                    consent_status="active", consented_at=now - timedelta(hours=1), personal_dialog_started_at=now - timedelta(hours=1), delivery_status="live",
                 ) for i in range(20)
             ]
             contacts += [
                 Contact(bot_id=bots[1].id, telegram_id=-(nonce + 2000), bot_started=True,
-                        consent_status="unsubscribed", consented_at=now, delivery_status="live"),
+                        consent_status="unsubscribed", consented_at=now, personal_dialog_started_at=now, delivery_status="live"),
                 Contact(bot_id=bots[1].id, telegram_id=-(nonce + 2001), bot_started=True,
-                        consent_status="active", consented_at=now, delivery_status="dead"),
+                        consent_status="active", consented_at=now, personal_dialog_started_at=now, delivery_status="dead"),
                 Contact(bot_id=bots[1].id, telegram_id=-(nonce + 2002), bot_started=False,
-                        consent_status="active", consented_at=now, delivery_status="live"),
+                        consent_status="active", consented_at=now, personal_dialog_started_at=now, delivery_status="live"),
                 Contact(bot_id=bots[1].id, telegram_id=-(nonce + 2003), bot_started=True,
-                        consent_status="active", consented_at=now - timedelta(days=8), delivery_status="live"),
+                        consent_status="active", consented_at=now - timedelta(days=8), personal_dialog_started_at=now - timedelta(days=8), delivery_status="live"),
             ]
             session.add_all(contacts)
             await session.flush()

@@ -4,11 +4,11 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import select, text, update
+from sqlalchemy import case, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .audience import answer_challenge, create_challenge, unsubscribe, verify_subscribe_token
+from .audience import answer_challenge, resubscribe, unsubscribe, verify_subscribe_token
 from .bot_diagnostics import record_incident
 from .channel_approval import approval_not_before, approval_settings, channel_approval_enabled
 from .flow_delivery import assigned_content_flow_timeline, close_temporary_delivery, schedule_content_flow
@@ -182,6 +182,8 @@ async def _upsert_contact(
             last_name=str(user.get("last_name") or ""),
             language_code=str(user.get("language_code") or "unknown"),
             bot_started=bot_started,
+            delivery_status="live" if bot_started else "unknown",
+            personal_dialog_started_at=datetime.now(UTC) if bot_started else None,
         )
         .on_conflict_do_update(
             constraint="uq_contact_bot_telegram",
@@ -191,6 +193,16 @@ async def _upsert_contact(
                 "last_name": str(user.get("last_name") or ""),
                 "language_code": str(user.get("language_code") or "unknown"),
                 "bot_started": True if bot_started else Contact.bot_started,
+                "personal_dialog_started_at": (
+                    func.coalesce(Contact.personal_dialog_started_at, datetime.now(UTC))
+                    if bot_started else Contact.personal_dialog_started_at
+                ),
+                "delivery_status": "live" if bot_started else Contact.delivery_status,
+                "last_error": "" if bot_started else Contact.last_error,
+                "consent_status": (
+                    case((Contact.consent_status == "blocked", "none"), else_=Contact.consent_status)
+                    if bot_started else Contact.consent_status
+                ),
                 "last_seen_at": datetime.now(UTC),
             },
         )
@@ -289,7 +301,7 @@ async def _process_bot_membership(session: AsyncSession, bot: ManagedBot, event:
             .where(Contact.bot_id == bot.id, Contact.telegram_id == int(chat["id"]))
             .values(
                 delivery_status="live" if active else "dead",
-                bot_started=active,
+                bot_started=Contact.bot_started if active else False,
                 last_delivery_at=datetime.now(UTC),
                 last_error="" if active else "user_blocked_bot",
             )
@@ -436,7 +448,7 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
 
     callback = payload.get("callback_query")
     if isinstance(callback, dict):
-        contact_id = await _upsert_contact(session, bot.id, user, bot_started=True)
+        contact_id = await _upsert_contact(session, bot.id, user)
         data = str(callback.get("data") or "")
         if data == "consent:stop":
             await unsubscribe(session, bot_id=bot.id, contact_id=contact_id)
@@ -472,6 +484,9 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
             if parts and parts[0].split("@", 1)[0].lower() == "/stop":
                 await unsubscribe(session, bot_id=bot.id, contact_id=contact_id)
                 return
+            if parts and parts[0].split("@", 1)[0].lower() == "/subscribe":
+                await resubscribe(session, bot_id=bot.id, contact_id=contact_id)
+                return
             if len(parts) == 2 and parts[0].split("@", 1)[0] == "/start" and parts[1].startswith("sub_"):
                 subscribe_context = verify_subscribe_token(parts[1], bot.path_secret)
                 if subscribe_context is None:
@@ -490,13 +505,9 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
                     )
                 )
                 if owned_step is not None:
-                    await create_challenge(
-                        session,
-                        bot_id=bot.id,
-                        contact_id=contact_id,
-                        step_id=step_id,
-                        channel_id=channel_id,
-                    )
+                    await session.execute(update(Contact).where(
+                        Contact.id == contact_id, Contact.bot_id == bot.id,
+                    ).values(source_channel_id=channel_id))
                 return
             if len(parts) == 2 and parts[0].split("@", 1)[0] == "/start" and parts[1].startswith("gramly_"):
                 token = parts[1][len("gramly_") :]

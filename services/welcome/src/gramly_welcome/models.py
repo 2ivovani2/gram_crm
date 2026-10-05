@@ -1364,6 +1364,7 @@ class Contact(Base):
     gender: Mapped[str] = mapped_column(String(16), default="unknown", index=True)
     delivery_status: Mapped[str] = mapped_column(String(16), default="unknown", index=True)
     bot_started: Mapped[bool] = mapped_column(Boolean, default=False)
+    personal_dialog_started_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     consent_status: Mapped[str] = mapped_column(String(16), default="none", index=True)
     consented_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     consent_version: Mapped[str] = mapped_column(String(32), default="")

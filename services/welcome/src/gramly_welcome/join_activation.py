@@ -251,6 +251,9 @@ async def grant_activation(
         activation.error = "activation_expired"
         return None
     context.contact.bot_started = True
+    # Activation is granted after a verified persistent-write probe or private /start.
+    if context.contact.personal_dialog_started_at is None:
+        context.contact.personal_dialog_started_at = current
     delivery_id = await schedule_content_flow(
         session,
         bot=context.bot,

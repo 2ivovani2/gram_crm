@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import os
 import uuid
+from datetime import UTC, datetime
 from typing import Any
 
 import pytest
@@ -20,7 +21,7 @@ from gramly_welcome.models import (
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(not os.getenv("WELCOME_TEST_DATABASE_URL"), reason="PostgreSQL required")
-async def test_broadcast_launch_is_idempotent_and_snapshots_only_active_consent() -> None:
+async def test_broadcast_launch_is_idempotent_and_snapshots_only_reachable_contacts() -> None:
     engine = create_async_engine(os.environ["WELCOME_TEST_DATABASE_URL"])
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     owner_id: int | None = None
@@ -52,7 +53,8 @@ async def test_broadcast_launch_is_idempotent_and_snapshots_only_active_consent(
                         telegram_id=owner.telegram_id - 1,
                         first_name="Active",
                         bot_started=True,
-                        consent_status="active",
+                        personal_dialog_started_at=datetime.now(UTC),
+                        consent_status="none",
                         source_channel_id=channel.id,
                     ),
                     Contact(
@@ -60,6 +62,7 @@ async def test_broadcast_launch_is_idempotent_and_snapshots_only_active_consent(
                         telegram_id=owner.telegram_id - 2,
                         first_name="Stopped",
                         bot_started=True,
+                        personal_dialog_started_at=datetime.now(UTC),
                         consent_status="unsubscribed",
                         source_channel_id=channel.id,
                     ),

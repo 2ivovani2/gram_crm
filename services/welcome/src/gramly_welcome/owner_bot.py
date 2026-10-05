@@ -2157,8 +2157,8 @@ async def send_rotation_screen(message: Message, owner: Owner, bot_id: int) -> N
     if not access.entitlements.get("rotation", False):
         await owner_answer(
             message,
-            "🔄 <b>Ротация каналов</b>\n\nДоступна на тарифе Business. "
-            "На Free приветствия работают с рекламой GramlyHello.",
+            "🔄 <b>Ротация каналов</b>\n\nРотация временно приостановлена. "
+            "Настройки и статистика сохранены.",
             reply_markup=_one_button("← К боту", f"bot:{bot_id}"),
         )
         return

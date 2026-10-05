@@ -1,0 +1,284 @@
+from __future__ import annotations
+
+import os
+import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from typing import Any, cast
+from unittest.mock import AsyncMock
+
+import pytest
+from sqlalchemy import delete, func, select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from gramly_welcome import audience_backfill
+from gramly_welcome.app_api import CurrentWebUser, audience, audience_export
+from gramly_welcome.audience import answer_challenge, contact_reachable, reachable_contacts
+from gramly_welcome.broadcasts import launch_broadcast, save_broadcast
+from gramly_welcome.models import (
+    BroadcastRecipient,
+    Channel,
+    ClientMessage,
+    Contact,
+    ContentFlow,
+    ContentFlowVersion,
+    ContentStep,
+    InboxEvent,
+    ManagedBot,
+    Owner,
+    SubscriberChallenge,
+)
+from gramly_welcome.processor import process_event
+from gramly_welcome.rotation import schedule_rotation_recommendation
+
+pytestmark = [pytest.mark.asyncio, pytest.mark.skipif(
+    not os.getenv("WELCOME_TEST_DATABASE_URL"), reason="PostgreSQL required",
+)]
+Fixture = tuple[async_sessionmaker[AsyncSession], int, int, int]
+
+
+@pytest.fixture
+async def audience_db() -> AsyncIterator[Fixture]:
+    engine = create_async_engine(os.environ["WELCOME_TEST_DATABASE_URL"])
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    owner_id = 0
+    try:
+        async with sessions() as s:
+            uid = -(uuid.uuid4().int % 1_000_000_000)
+            owner = Owner(telegram_id=uid)
+            s.add(owner)
+            await s.flush()
+            owner_id = owner.id
+            bot = ManagedBot(owner_id=owner.id, public_id=uuid.uuid4(), telegram_id=uid,
+                             username="audience_test_bot", display_name="Test", token_ciphertext="test",
+                             webhook_secret="test", path_secret="test", is_active=True)
+            s.add(bot)
+            await s.flush()
+            channel = Channel(bot_id=bot.id, telegram_id=uid, title="Test", is_active=True)
+            s.add(channel)
+            await s.commit()
+            yield sessions, owner.id, bot.id, channel.id
+    finally:
+        if owner_id:
+            async with sessions() as s, s.begin():
+                await s.execute(delete(Owner).where(Owner.id == owner_id))
+        await engine.dispose()
+
+
+async def private_message(s: AsyncSession, bot_id: int, uid: int, text: str) -> None:
+    await process_event(s, InboxEvent(bot_id=bot_id, update_id=abs(uid), payload={
+        "message": {"from": {"id": uid}, "chat": {"type": "private", "id": uid}, "text": text},
+    }))
+
+
+async def test_personal_start_is_automatic_but_callbacks_and_restarts_do_not_opt_in(
+    audience_db: Fixture,
+) -> None:
+    sessions, _, bot_id, _ = audience_db
+    async with sessions() as s:
+        await process_event(s, InboxEvent(bot_id=bot_id, update_id=100, payload={
+            "callback_query": {"from": {"id": 101}, "data": "arbitrary"},
+        }))
+        await s.commit()
+        contact = await s.scalar(select(Contact).where(Contact.bot_id == bot_id, Contact.telegram_id == 101))
+        assert contact is not None
+        assert not contact.bot_started and contact.personal_dialog_started_at is None
+        await private_message(s, bot_id, 101, "/start")
+        await s.commit()
+        await s.refresh(contact)
+        bot = await s.get(ManagedBot, bot_id)
+        assert bot is not None and contact_reachable(bot, contact)
+        assert contact.consent_status == "none" and contact.consented_at is None
+        assert await s.scalar(select(func.count(ClientMessage.id)).where(ClientMessage.bot_id == bot_id)) == 0
+        await private_message(s, bot_id, 101, "/stop")
+        await s.commit()
+        await private_message(s, bot_id, 101, "/start")
+        await s.commit()
+        await s.refresh(contact)
+        assert not contact_reachable(bot, contact)
+        await private_message(s, bot_id, 101, "/subscribe")
+        await s.commit()
+        await s.refresh(contact)
+        assert contact_reachable(bot, contact)
+
+
+async def test_counter_export_and_broadcast_share_eligibility(audience_db: Fixture) -> None:
+    sessions, owner_id, bot_id, channel_id = audience_db
+    now = datetime.now(UTC)
+    async with sessions() as s:
+        contacts = [Contact(bot_id=bot_id, telegram_id=200+i, bot_started=True,
+                            personal_dialog_started_at=now, delivery_status="live", consent_status="none",
+                            source_channel_id=channel_id) for i in range(6)]
+        contacts[1].consent_status = "unsubscribed"
+        contacts[1].unsubscribed_at = now
+        contacts[2].consent_status = "blocked"
+        contacts[3].delivery_status = "dead"
+        contacts[4].bot_started = False
+        contacts[5].personal_dialog_started_at = None  # Old callback-only flag is insufficient.
+        s.add_all(contacts)
+        await s.commit()
+        user = cast(CurrentWebUser, SimpleNamespace(auth=SimpleNamespace(owner=SimpleNamespace(id=owner_id))))
+        result = await audience(user=user, session=s, bot_id=bot_id, source_channel_id=channel_id,
+                                status_filter="active", q="", page=1)
+        assert result["total"] == 1
+        exported = await audience_export(user=user, session=s, bot_id=bot_id, source_channel_id=channel_id)
+        assert len(bytes(exported.body).decode().splitlines()) == 2
+        broadcast = await save_broadcast(s, owner_id=owner_id, bot_id=bot_id, source_channel_id=channel_id,
+            name="Test", content={"payload": {"type": "text", "text": "Test"}, "attachments": [],
+                                  "keyboard": None}, idempotency_key=uuid.uuid4().hex)
+        _, count = await launch_broadcast(s, owner_id=owner_id, broadcast_id=broadcast.id, scheduled_at=None)
+        assert count == 1
+        recipient = await s.scalar(select(BroadcastRecipient).where(BroadcastRecipient.broadcast_id == broadcast.id))
+        assert recipient is not None and recipient.contact_id == contacts[0].id
+        await private_message(s, bot_id, 200, "/stop")
+        await s.commit()
+        await s.refresh(contacts[0])
+        bot = await s.get(ManagedBot, bot_id)
+        assert bot is not None and not contact_reachable(bot, contacts[0])
+        assert await s.scalar(select(func.count(Contact.id)).join(ManagedBot).where(
+            Contact.bot_id == bot_id, *reachable_contacts())) == 0
+
+
+async def test_worker_rechecks_stop_after_limiter_wait(
+    audience_db: Fixture, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gramly_welcome.workers import delivery
+
+    sessions, owner_id, bot_id, _ = audience_db
+    async with sessions() as s:
+        await private_message(s, bot_id, 601, "/start")
+        await s.commit()
+        broadcast = await save_broadcast(s, owner_id=owner_id, bot_id=bot_id, source_channel_id=None,
+            name="Test", content={"payload":{"type":"text","text":"Test"},"attachments":[],"keyboard":None},
+            idempotency_key=uuid.uuid4().hex)
+        await launch_broadcast(s, owner_id=owner_id, broadcast_id=broadcast.id, scheduled_at=None)
+        recipient = await s.scalar(select(BroadcastRecipient).where(BroadcastRecipient.broadcast_id == broadcast.id))
+        assert recipient is not None
+        recipient.status, recipient.lease_owner = "processing", "test"
+        await s.commit()
+
+    async def acquire(*_args: object, **_kwargs: object) -> bool:
+        async with sessions() as s:
+            await private_message(s, bot_id, 601, "/stop")
+            await s.commit()
+        return True
+
+    @asynccontextmanager
+    async def client(*_args: object) -> AsyncIterator[object]:
+        yield object()
+
+    send = AsyncMock()
+    monkeypatch.setattr(delivery, "session_factory", sessions)
+    monkeypatch.setattr(delivery, "bot_client", client)
+    monkeypatch.setattr(delivery, "send_compiled_operation", send)
+    await delivery._process_broadcast_recipient(
+        recipient.id, "test", cast(Any, None), cast(Any, SimpleNamespace(acquire=acquire)),
+        cast(Any, SimpleNamespace(decrypt=lambda _: "fake-token")), cast(Any, None),
+    )
+    send.assert_not_awaited()
+    async with sessions() as s:
+        refreshed = await s.get(BroadcastRecipient, recipient.id)
+        assert refreshed is not None and refreshed.status == "unsubscribed"
+
+
+async def test_legacy_captcha_cannot_cancel_later_stop(audience_db: Fixture) -> None:
+    sessions, _, bot_id, channel_id = audience_db
+    now = datetime.now(UTC)
+    async with sessions() as s:
+        contact = Contact(bot_id=bot_id, telegram_id=301, bot_started=True,
+                          consent_status="unsubscribed", unsubscribed_at=now, delivery_status="live")
+        s.add(contact)
+        await s.flush()
+        challenge = SubscriberChallenge(bot_id=bot_id, contact_id=contact.id, source_channel_id=channel_id,
+            created_at=now-timedelta(minutes=1), expires_at=now+timedelta(minutes=5), answer="ok", options=["ok"])
+        s.add(challenge)
+        await s.commit()
+        assert await answer_challenge(s, bot_id=bot_id, contact_id=contact.id,
+                                      public_token=str(challenge.public_token), answer="ok") == "invalid"
+        await s.commit()
+        await s.refresh(contact)
+        assert contact.consent_status == "unsubscribed" and contact.unsubscribed_at == now
+
+
+async def test_transfer_preserves_audience_and_removes_old_owner_access(audience_db: Fixture) -> None:
+    from gramly_welcome.bot_transfer import transfer_bot
+
+    sessions, old_owner_id, bot_id, _ = audience_db
+    target_id = 0
+    try:
+        async with sessions() as s:
+            target = Owner(telegram_id=-(uuid.uuid4().int % 1_000_000_000))
+            s.add(target)
+            await s.flush()
+            target_id = target.id
+            await private_message(s, bot_id, 701, "/start")
+            await private_message(s, bot_id, 702, "/start")
+            await private_message(s, bot_id, 702, "/stop")
+            await s.commit()
+            await transfer_bot(s, bot_id=bot_id, target_owner_id=target_id,
+                               admin_username="test", reason="Integration test")
+            await s.commit()
+            for oid, expected in ((old_owner_id, 0), (target_id, 1)):
+                user = cast(CurrentWebUser, SimpleNamespace(auth=SimpleNamespace(owner=SimpleNamespace(id=oid))))
+                result = await audience(user=user, session=s, bot_id=bot_id, source_channel_id=None,
+                                        status_filter="active", q="", page=1)
+                assert result["total"] == expected
+    finally:
+        if target_id:
+            async with sessions() as s, s.begin():
+                await s.execute(delete(Owner).where(Owner.id == target_id))
+
+
+async def test_existing_subscribe_link_no_longer_creates_captcha(audience_db: Fixture) -> None:
+    from gramly_welcome.audience import build_subscribe_token
+
+    sessions, _, bot_id, channel_id = audience_db
+    async with sessions() as s:
+        flow = ContentFlow(bot_id=bot_id, name="Test", kind="welcome")
+        s.add(flow)
+        await s.flush()
+        version = ContentFlowVersion(flow_id=flow.id, version=1, status="published", author_telegram_id=401)
+        s.add(version)
+        await s.flush()
+        step = ContentStep(version_id=version.id, position=0, payload={"type": "text", "text": "Test"})
+        s.add(step)
+        await s.commit()
+        token = build_subscribe_token(step.id, channel_id, "test")
+        await private_message(s, bot_id, 401, f"/start {token}")
+        await s.commit()
+        contact = await s.scalar(select(Contact).where(Contact.bot_id == bot_id, Contact.telegram_id == 401))
+        assert contact is not None and contact.source_channel_id == channel_id
+        assert contact.personal_dialog_started_at is not None
+        assert await s.scalar(select(func.count(SubscriberChallenge.id)).where(SubscriberChallenge.bot_id == bot_id)) == 0
+
+
+async def test_rotation_is_fail_closed_without_enable_flag() -> None:
+    session = AsyncMock(spec=AsyncSession)
+    session.scalar.return_value = None
+    await schedule_rotation_recommendation(session, departure_id=1)
+    session.execute.assert_not_awaited()
+
+
+async def test_backfill_requires_evidence_and_preserves_opt_out(
+    audience_db: Fixture, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sessions, _, bot_id, _ = audience_db
+    now = datetime.now(UTC)
+    async with sessions() as s:
+        proven = Contact(bot_id=bot_id, telegram_id=501, bot_started=True,
+                         consent_status="unsubscribed", unsubscribed_at=now)
+        callback_only = Contact(bot_id=bot_id, telegram_id=502, bot_started=True)
+        s.add_all([proven, callback_only])
+        s.add(InboxEvent(bot_id=bot_id, source_key=f"bot:{bot_id}", update_id=501, payload={"message": {
+            "from": {"id": 501}, "chat": {"type": "private", "id": 501}, "text": "/start",
+        }}))
+        await s.commit()
+        monkeypatch.setattr(audience_backfill, "session_factory", sessions)
+        assert (await audience_backfill.backfill(apply=True))["proven"] >= 1
+        await s.refresh(proven)
+        await s.refresh(callback_only)
+        assert proven.personal_dialog_started_at is not None
+        assert proven.unsubscribed_at == now and proven.consent_status == "unsubscribed"
+        assert callback_only.personal_dialog_started_at is None

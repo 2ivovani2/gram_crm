@@ -7,7 +7,7 @@ from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .commercial import access_for_owner
+from .commercial import access_for_owner, feature_flag_enabled
 from .metrics import ROTATION_CONVERSIONS
 from .models import (
     Channel,
@@ -84,6 +84,8 @@ async def schedule_rotation_recommendation(
     departure_id: int,
     due_at: datetime | None = None,
 ) -> None:
+    if not await feature_flag_enabled(session, "rotation_sending"):
+        return
     await session.execute(
         insert(RotationRecommendation)
         .values(departure_id=departure_id, status="scheduled", due_at=due_at or datetime.now(UTC))

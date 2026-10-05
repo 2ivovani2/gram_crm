@@ -10,6 +10,7 @@ from sqlalchemy import and_, func, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .audience import reachable_contacts
 from .content_compiler import AttachmentSpec, CompiledOperation, compile_step
 from .content_service import ContentValidationError, validate_step_keyboard
 from .metrics import BROADCAST_RECIPIENTS
@@ -188,10 +189,8 @@ async def launch_broadcast(
         )
         return row, int(count or 0)
     due_at = scheduled_at or datetime.now(UTC)
-    contacts = select(Contact.id).where(
-        Contact.bot_id == row.bot_id,
-        Contact.bot_started.is_(True),
-        Contact.consent_status == "active",
+    contacts = select(Contact.id).join(ManagedBot, ManagedBot.id == Contact.bot_id).where(
+        Contact.bot_id == row.bot_id, *reachable_contacts(),
     )
     if row.source_channel_id is not None:
         contacts = contacts.where(Contact.source_channel_id == row.source_channel_id)

@@ -8,9 +8,9 @@ from decimal import Decimal
 from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
-from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.selectable import Select
 
+from .audience import reachable_contacts as reachable_contacts
 from .models import (
     Channel,
     Contact,
@@ -25,23 +25,13 @@ from .models import (
 )
 
 
-def reachable_contacts() -> tuple[ColumnElement[bool], ...]:
-    """The same opt-in requirements as client broadcasts, plus known reachability."""
-    return (
-        Contact.consent_status == "active",
-        Contact.bot_started.is_(True),
-        Contact.delivery_status != "dead",
-        ManagedBot.is_active.is_(True),
-    )
-
-
 def high_activity_owner_ids(as_of: datetime) -> Select[tuple[int]]:
     weekly_owner_contacts = (
         select(ManagedBot.owner_id.label("owner_id"), Contact.telegram_id.label("telegram_id"))
         .join(ManagedBot, ManagedBot.id == Contact.bot_id)
         .where(
-            *reachable_contacts(), Contact.consented_at >= as_of - timedelta(days=7),
-            Contact.consented_at < as_of,
+            *reachable_contacts(), Contact.personal_dialog_started_at >= as_of - timedelta(days=7),
+            Contact.personal_dialog_started_at < as_of,
         )
         .distinct()
         .subquery()

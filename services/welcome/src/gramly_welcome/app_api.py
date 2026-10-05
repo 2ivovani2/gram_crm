@@ -16,10 +16,11 @@ from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError
 from aiogram.types import LabeledPrice
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import func, select, update
+from sqlalchemy import and_, case, func, select, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .audience import reachable_contacts
 from .billing import create_crypto_checkout, create_stars_checkout
 from .broadcasts import cancel_broadcast, launch_broadcast, save_broadcast
 from .campaigns import record_campaign_touch
@@ -936,14 +937,18 @@ async def audience(
 ) -> dict[str, object]:
     if status_filter not in {"all", "none", "active", "unsubscribed", "blocked"} or page < 1:
         raise HTTPException(422, "Некорректный фильтр базы")
-    query = select(Contact).join(ManagedBot, ManagedBot.id == Contact.bot_id).where(
+    query = select(Contact, case(
+        (and_(*reachable_contacts()), "active"), else_=Contact.consent_status,
+    ).label("audience_status")).join(ManagedBot, ManagedBot.id == Contact.bot_id).where(
         ManagedBot.owner_id == user.auth.owner.id
     )
     if bot_id:
         query = query.where(Contact.bot_id == bot_id)
     if source_channel_id:
         query = query.where(Contact.source_channel_id == source_channel_id)
-    if status_filter != "all":
+    if status_filter == "active":
+        query = query.where(*reachable_contacts())
+    elif status_filter != "all":
         query = query.where(Contact.consent_status == status_filter)
     if q.strip():
         term = f"%{q.strip()[:80]}%"
@@ -953,7 +958,7 @@ async def audience(
             | Contact.last_name.ilike(term)
         )
     total = int(await session.scalar(select(func.count()).select_from(query.subquery())) or 0)
-    rows = list(await session.scalars(query.order_by(Contact.id.desc()).offset((page - 1) * 50).limit(50)))
+    rows = (await session.execute(query.order_by(Contact.id.desc()).offset((page - 1) * 50).limit(50))).all()
     return {
         "items": [
             {
@@ -962,12 +967,12 @@ async def audience(
                 "username": row.username,
                 "first_name": row.first_name,
                 "last_name": row.last_name,
-                "status": row.consent_status,
+                "status": audience_status,
                 "consented_at": row.consented_at,
                 "unsubscribed_at": row.unsubscribed_at,
                 "source_channel_id": row.source_channel_id,
             }
-            for row in rows
+            for row, audience_status in rows
         ],
         "total": total,
         "page": page,
@@ -983,7 +988,7 @@ async def audience_export(
 ) -> Response:
     query = select(Contact).join(ManagedBot, ManagedBot.id == Contact.bot_id).where(
         ManagedBot.owner_id == user.auth.owner.id,
-        Contact.consent_status == "active",
+        *reachable_contacts(),
     )
     if bot_id:
         query = query.where(Contact.bot_id == bot_id)
