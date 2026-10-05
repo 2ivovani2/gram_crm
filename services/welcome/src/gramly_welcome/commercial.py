@@ -90,8 +90,9 @@ async def ensure_free_access(
             and existing_plan.slug == "business"
             and existing.status == "active"
             and existing.ends_at is not None
-            and existing.ends_at > current
         ):
+            # Access already falls back to Free after ends_at. Preserve the paid
+            # period so billing can atomically record expiry and its notification.
             return await access_for_owner(session, owner_id, now=current)
 
     free_plan = await session.scalar(select(Plan).where(Plan.slug == "free", Plan.is_active.is_(True)))

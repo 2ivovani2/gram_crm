@@ -146,7 +146,10 @@ async def test_announcements_are_durable_without_legacy_onboarding() -> None:
         notification, telegram_id = first
         assert telegram_id == owner.telegram_id
         assert notification.kind == "announcement"
-        await finish_notification(session, notification.id, error="temporary", now=now)
+        await finish_notification(
+            session, notification.id, worker_id="test-worker",
+            attempt=notification.attempts, error="temporary", now=now,
+        )
         await session.refresh(owner)
         await session.refresh(notification)
         assert not owner.guide_completed

@@ -172,12 +172,24 @@ async def finish_notification(
     session: AsyncSession,
     notification_id: int,
     *,
+    worker_id: str,
+    attempt: int,
     error: str | None = None,
     now: datetime | None = None,
     max_attempts: int = 8,
 ) -> None:
     now = now or datetime.now(UTC)
-    notification = await session.get(OwnerNotification, notification_id, with_for_update=True)
+    notification = await session.scalar(
+        select(OwnerNotification)
+        .where(
+            OwnerNotification.id == notification_id,
+            OwnerNotification.status == "processing",
+            OwnerNotification.lease_owner == worker_id,
+            OwnerNotification.attempts == attempt,
+        )
+        .with_for_update()
+        .execution_options(populate_existing=True)
+    )
     if notification is None:
         return
     notification.lease_owner = None

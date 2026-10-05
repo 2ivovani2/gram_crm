@@ -109,6 +109,8 @@ async def process_one() -> bool:
         await finish_notification(
             session,
             notification.id,
+            worker_id=WORKER_ID,
+            attempt=notification.attempts,
             error=error,
             max_attempts=settings.max_attempts,
         )
