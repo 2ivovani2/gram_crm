@@ -266,19 +266,60 @@ async def test_backfill_requires_evidence_and_preserves_opt_out(
 ) -> None:
     sessions, _, bot_id, _ = audience_db
     now = datetime.now(UTC)
+    earlier = now - timedelta(days=2)
     async with sessions() as s:
         proven = Contact(bot_id=bot_id, telegram_id=501, bot_started=True,
                          consent_status="unsubscribed", unsubscribed_at=now)
         callback_only = Contact(bot_id=bot_id, telegram_id=502, bot_started=True)
-        s.add_all([proven, callback_only])
+        mismatched_chat = Contact(bot_id=bot_id, telegram_id=503, bot_started=True)
+        group_only = Contact(bot_id=bot_id, telegram_id=504, bot_started=True)
+        expired_evidence = Contact(bot_id=bot_id, telegram_id=505, bot_started=True)
+        never_started = Contact(bot_id=bot_id, telegram_id=506, bot_started=False)
+        s.add_all([proven, callback_only, mismatched_chat, group_only, expired_evidence, never_started])
         s.add(InboxEvent(bot_id=bot_id, source_key=f"bot:{bot_id}", update_id=501, payload={"message": {
             "from": {"id": 501}, "chat": {"type": "private", "id": 501}, "text": "/start",
         }}))
+        for update_id, uid, chat_id, chat_type, received_at in (
+            (1501, 501, 501, "private", earlier),
+            (1503, 503, 999, "private", now),
+            (1504, 504, 504, "supergroup", now),
+            (1505, 505, 505, "private", now - timedelta(days=31)),
+            (1506, 506, 506, "private", now),
+        ):
+            s.add(InboxEvent(bot_id=bot_id, source_key=f"bot:{bot_id}", update_id=update_id,
+                             received_at=received_at, payload={"message": {
+                                 "from": {"id": uid}, "chat": {"type": chat_type, "id": chat_id},
+                             }}))
         await s.commit()
         monkeypatch.setattr(audience_backfill, "session_factory", sessions)
+        assert (await audience_backfill.backfill())["proven"] >= 1
+        await s.refresh(proven)
+        assert proven.personal_dialog_started_at is None
         assert (await audience_backfill.backfill(apply=True))["proven"] >= 1
         await s.refresh(proven)
-        await s.refresh(callback_only)
-        assert proven.personal_dialog_started_at is not None
+        assert proven.personal_dialog_started_at == earlier
         assert proven.unsubscribed_at == now and proven.consent_status == "unsubscribed"
-        assert callback_only.personal_dialog_started_at is None
+        for excluded in (callback_only, mismatched_chat, group_only, expired_evidence, never_started):
+            await s.refresh(excluded)
+            assert excluded.personal_dialog_started_at is None
+
+
+async def test_backfill_advances_over_inbox_windows_without_private_evidence(
+    audience_db: Fixture, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sessions, _, bot_id, _ = audience_db
+    async with sessions() as s:
+        contact = Contact(bot_id=bot_id, telegram_id=601, bot_started=True)
+        s.add(contact)
+        s.add_all([InboxEvent(bot_id=bot_id, source_key=f"bot:{bot_id}", update_id=2000 + n,
+                             payload={"callback_query": {"from": {"id": 601}}}) for n in range(501)])
+        await s.flush()
+        s.add(InboxEvent(bot_id=bot_id, source_key=f"bot:{bot_id}", update_id=3000, payload={
+            "message": {"from": {"id": 601}, "chat": {"type": "private", "id": 601}},
+        }))
+        await s.commit()
+        monkeypatch.setattr(audience_backfill, "session_factory", sessions)
+        result = await audience_backfill.backfill(apply=True)
+        assert result["event_batches"] >= 2
+        await s.refresh(contact)
+        assert contact.personal_dialog_started_at is not None

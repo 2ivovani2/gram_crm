@@ -22,6 +22,8 @@ to the bot through ownership transfers.
 4. Apply the additive schema in production. Roll event consumers first, then run
    `python -m gramly_welcome.audience_backfill` (read-only preview) and repeat with
    `--apply`. It commits at most 50 contacts per transaction with 2s SQL/1s lock limits.
+   Known evidence is read in 50-contact batches; private messages are checked in fixed
+   500-event primary-key windows, avoiding repeated full inbox scans per contact.
 5. Roll bulk delivery, API, owner UI and web. Preserve replicas, resources, worker lanes
    and immutable images of unrelated services. Verify owner-scoped counts, healthy pods,
    continued greeting delivery and zero new rotation sends.
