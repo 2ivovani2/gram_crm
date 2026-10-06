@@ -1176,6 +1176,7 @@ class DeliveryJob(Base):
 class AdCreative(Base):
     __tablename__ = "ad_creative"
     __table_args__ = (
+        CheckConstraint("NOT is_active", name="ck_ad_creative_legacy_inactive"),
         CheckConstraint("weight BETWEEN 1 AND 1000", name="ck_ad_creative_weight"),
         CheckConstraint(
             "(cta_text = '' AND cta_url = '') OR (cta_text <> '' AND cta_url <> '')",
@@ -1184,12 +1185,14 @@ class AdCreative(Base):
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     name: Mapped[str] = mapped_column(String(128))
+    spec: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default="{}")
+    revision: Mapped[int] = mapped_column(Integer, default=1, server_default="1")
     text: Mapped[str] = mapped_column(Text)
     entities: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list)
     cta_text: Mapped[str] = mapped_column(String(64), default="")
     cta_url: Mapped[str] = mapped_column(String(2048), default="")
     weight: Mapped[int] = mapped_column(Integer, default=1)
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=False, index=True)
     created_by_telegram_id: Mapped[int | None] = mapped_column(BigInteger)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
@@ -1222,6 +1225,8 @@ class AdImpression(Base):
         ForeignKey("delivery_operation.id", ondelete="SET NULL"), index=True
     )
     status: Mapped[str] = mapped_column(String(16), default="scheduled", index=True)
+    creative_revision: Mapped[int | None] = mapped_column(Integer)
+    links: Mapped[list[dict[str, Any]]] = mapped_column(JSONB, default=list, server_default="[]")
     destination_url: Mapped[str] = mapped_column(String(2048), default="")
     click_count: Mapped[int] = mapped_column(Integer, default=0)
     selected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

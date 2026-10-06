@@ -37,3 +37,11 @@
 - **Оплаты и инвойсы** is the payment ledger; **Настройки тарифов** configures pricing
   and links to paid invoices. A failed ledger request preserves existing rows and
   shows an error with retry instead of an empty financial history.
+
+## Shared welcome advertising
+
+- Hello-admin advertising reuses the template message editor: one message, at most one file, URL buttons and Telegram entities.
+- One library message is selected independently of the global toggle. The toggle applies to Free and Business and starts disabled.
+- New welcome deliveries snapshot the selected message and links. Edits, selection changes and disabling do not change queued operations.
+- Advertising is hidden from customer previews and follows only successful client welcome operations. Its failure does not make the client greeting unsuccessful.
+- Statistics describe deliveries and tracked button transitions, never reads. Editor conflicts preserve local changes.

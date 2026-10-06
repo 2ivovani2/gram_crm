@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 
 import httpx
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Response, UploadFile, status
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 from sqlalchemy import String, and_, case, delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -20,6 +20,7 @@ from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.selectable import Select
 
 from .admin_dashboard_metrics import high_activity_owner_ids, product_dashboard_metrics, reachable_contacts
+from .advertising import AD_FLAG, AdvertisingStep, ad_statistics, advertising_state, update_advertising_state
 from .billing import safe_invoice_snapshot, verify_and_settle_crypto_invoice
 from .bot_transfer import BotTransferError, transfer_bot
 from .business_metrics import live_business_metrics
@@ -30,7 +31,6 @@ from .db import session_dependency
 from .finance import FinanceError, schedule_subscription_reminders
 from .models import (
     AdCreative,
-    AdImpression,
     Announcement,
     CampaignAttribution,
     CampaignPayment,
@@ -460,12 +460,17 @@ class PlanPricingInput(BaseModel):
 
 
 class CreativeInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
     name: str = Field(min_length=1, max_length=128)
-    text: str = Field(min_length=1, max_length=4096)
-    cta_text: str = Field(default="", max_length=64)
-    cta_url: str = Field(default="", max_length=2048)
-    weight: int = Field(default=1, ge=1, le=1000)
-    is_active: bool = True
+    spec: AdvertisingStep
+    expected_revision: int = Field(default=0, ge=0)
+
+
+class AdvertisingStateInput(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    enabled: bool
+    creative_id: int | None = Field(default=None, gt=0)
+    expected_revision: int = Field(ge=0)
 
 
 class SubscriptionActionInput(BaseModel):
@@ -1884,49 +1889,83 @@ async def update_plan_pricing(
 
 
 @router.get("/advertising")
-async def advertising(_admin: AdminDep, session: SessionDep) -> dict[str, object]:
-    rows = list((await session.scalars(select(AdCreative).order_by(AdCreative.id))).all())
-    result = []
-    for row in rows:
-        impressions, clicks = (
-            await session.execute(
-                select(
-                    func.count(AdImpression.id), func.coalesce(func.sum(AdImpression.click_count), 0)
-                ).where(AdImpression.creative_id == row.id, AdImpression.status == "sent")
-            )
-        ).one()
-        result.append(
-            {
-                "id": row.id,
-                "name": row.name,
-                "text": row.text,
-                "cta_text": row.cta_text,
-                "cta_url": row.cta_url,
-                "weight": row.weight,
-                "is_active": row.is_active,
-                "impressions": int(impressions),
-                "clicks": int(clicks),
-            }
-        )
-    return {"creatives": result}
+async def advertising(_admin: AdminDep, session: SessionDep, days: int = 30) -> dict[str, object]:
+    if days not in {0, 7, 30}:
+        raise HTTPException(422, "Выберите период 7 дней, 30 дней или всё время")
+    flag = await session.get(FeatureFlag, AD_FLAG)
+    return {"state": advertising_state(flag), "creatives": await ad_statistics(session, days), "days": days}
+
+
+async def _advertising_media(spec: AdvertisingStep, settings: Settings) -> None:
+    if not spec.attachments:
+        return
+    from .storage import ObjectStorage
+    media = spec.attachments[0]
+    storage = ObjectStorage(settings)
+    try:
+        obj = await asyncio.wait_for(asyncio.to_thread(storage.client.get_object,
+            Bucket=storage.bucket, Key=media.storage_key, Range="bytes=0-31"), timeout=5)
+        try:
+            data = await asyncio.to_thread(obj["Body"].read, 32)
+        finally:
+            obj["Body"].close()
+    except Exception:
+        raise HTTPException(503, "Файл недоступен. Повторите загрузку и сохранение.") from None
+    from .catalog_media import identify
+    _, mime, kinds = identify(data, media.original_name)
+    if media.media_type not in kinds:
+        raise HTTPException(422, "Тип вложения не соответствует загруженному файлу")
+    total = int(obj.get("ContentRange", "").rsplit("/", 1)[-1] or obj["ContentLength"])
+    if not 0 < total <= min(settings.media_max_bytes, 20 * 1024 * 1024):
+        raise HTTPException(422, "Файл должен быть от 1 байта до 20 МБ")
+    media.size, media.mime_type = total, mime
+
+
+@router.post("/advertising/state")
+async def set_advertising_state(payload: AdvertisingStateInput, admin: MutationAdminDep,
+                                session: SessionDep) -> dict[str, object]:
+    try:
+        result = await update_advertising_state(session, **payload.model_dump())
+    except ValueError as exc:
+        raise HTTPException(409 if str(exc) == "conflict" else 422,
+            "Настройки изменены другим администратором. Обновите раздел." if str(exc) == "conflict" else str(exc)) from exc
+    await _audit(session, admin, "advertising_state_changed", result)
+    await session.commit()
+    return result
 
 
 @router.post("/advertising", status_code=status.HTTP_201_CREATED)
-async def create_creative(
-    payload: CreativeInput, _admin: MutationAdminDep, session: SessionDep
-) -> dict[str, object]:
-    if bool(payload.cta_text) != bool(payload.cta_url):
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, "CTA text and URL are paired")
-    try:
-        cta_url = _safe_url(payload.cta_url) if payload.cta_url else ""
-    except ValueError as exc:
-        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
-    row = AdCreative(**payload.model_dump(exclude={"cta_url"}), cta_url=cta_url)
+async def create_creative(payload: CreativeInput, admin: MutationAdminDep, session: SessionDep,
+                          settings: SettingsDep) -> dict[str, object]:
+    if not payload.name.strip() or payload.expected_revision != 0:
+        raise HTTPException(422, "Укажите название нового сообщения")
+    await _advertising_media(payload.spec, settings)
+    row = AdCreative(name=payload.name.strip(), spec=payload.spec.model_dump(), revision=1,
+        text=str(payload.spec.payload.get("text") or ""), entities=payload.spec.payload.get("entities") or [],
+        cta_text="", cta_url="", weight=1, is_active=False)
     session.add(row)
     await session.flush()
-    await _audit(session, _admin, "advertising_created", {"creative_id": row.id})
+    await _audit(session, admin, "advertising_created", {"creative_id": row.id, "revision": row.revision})
     await session.commit()
-    return {"id": row.id}
+    return {"id": row.id, "name": row.name, "revision": row.revision, "spec": row.spec}
+
+
+@router.put("/advertising/{creative_id}")
+async def edit_creative(creative_id: int, payload: CreativeInput, admin: MutationAdminDep,
+                        session: SessionDep, settings: SettingsDep) -> dict[str, object]:
+    # S3 IO precedes row locking; do not hold a DB transaction open while uploading/reading a file.
+    await _advertising_media(payload.spec, settings)
+    row = await session.get(AdCreative, creative_id, with_for_update=True)
+    if row is None:
+        raise HTTPException(404, "Сообщение не найдено")
+    if row.revision != payload.expected_revision:
+        raise HTTPException(409, "Сообщение изменено другим администратором. Ваши изменения сохранены в редакторе.")
+    if not payload.name.strip():
+        raise HTTPException(422, "Укажите название сообщения")
+    row.name, row.spec, row.revision = payload.name.strip(), payload.spec.model_dump(), row.revision + 1
+    await _audit(session, admin, "advertising_updated", {"creative_id": row.id, "revision": row.revision})
+    await session.commit()
+    return {"id": row.id, "name": row.name, "revision": row.revision, "spec": row.spec}
 
 
 @router.post("/resources/{resource}/{resource_id}/active")
@@ -1937,11 +1976,12 @@ async def set_resource_active(
     _admin: MutationAdminDep,
     session: SessionDep,
 ) -> dict[str, object]:
+    if resource == "advertising":
+        raise HTTPException(409, "Обновите раздел рекламы: используйте единый выбор сообщения и общий переключатель")
     models = {
         "manual": Manual,
         "announcement": Announcement,
         "tip": Tip,
-        "advertising": AdCreative,
         "learning-video": LearningVideo,
     }
     model = models.get(resource)

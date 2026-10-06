@@ -114,7 +114,8 @@ export async function adminApi<T>(path: string, options: RequestInit = {}): Prom
     }, (path === "/catalog-media" || path === "/view/accounts") && options.method === "POST" ? 120_000 : 12_000);
     if (!response.ok) {
       const payload = await response.json().catch(() => ({}));
-      throw new Error(String(payload.detail || `HTTP ${response.status}`));
+      throw new ApiError(response.status, payload.detail || `HTTP ${response.status}`,
+        payload.request_id || response.headers.get("X-Request-ID") || "");
     }
     return response.status === 204 ? ({} as T) : await response.json();
   } finally {

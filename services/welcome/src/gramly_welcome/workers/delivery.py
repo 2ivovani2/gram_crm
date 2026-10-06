@@ -489,6 +489,11 @@ async def _process_operation(
             )
         DELIVERY_ATTEMPTS.labels("operation_cancelled").inc()
         return
+    if context.is_ad and context.contact.delivery_status == "dead":
+        async with session_factory() as session:
+            await cancel_delivery_operations(session, context.delivery.id, reason="contact_unavailable")
+        DELIVERY_ATTEMPTS.labels("operation_cancelled").inc()
+        return
     if not context.bot.is_active or not context.channel.is_active:
         async with session_factory() as session:
             await finish_operation(

@@ -1,26 +1,55 @@
 from __future__ import annotations
 
-import secrets
+import re
 import uuid
+from copy import deepcopy
 from dataclasses import dataclass
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 from urllib.parse import urlsplit
 
-from sqlalchemy import func, select
+from pydantic import model_validator
+from sqlalchemy import Integer, and_, cast, func, select, true
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .commercial import access_for_owner
+from .content_compiler import AttachmentSpec, CompiledOperation, compile_step
+from .message_catalog import CatalogStep
 from .metrics import AD_CLICKS, AD_DELIVERIES
-from .models import AdCreative, AdImpression
+from .models import AdCreative, AdImpression, DeliveryOperation, FeatureFlag
+
+AD_FLAG = "welcome_advertising"
+
+
+class AdvertisingStep(CatalogStep):
+    @model_validator(mode="after")
+    def single_message(self) -> AdvertisingStep:
+        if self.delay_after_seconds or len(self.attachments) > 1:
+            raise ValueError("Реклама содержит одно сообщение, максимум один файл и не имеет задержки")
+        if self.payload.get("sequence") is not None or self.payload.get("items") is not None:
+            raise ValueError("Составные сообщения не поддерживаются в рекламе")
+        for media in self.attachments:
+            if not re.fullmatch(r"catalog/uploads/[a-f0-9]{64}\.[a-z0-9]{1,10}", media.storage_key):
+                raise ValueError("Используйте файл, загруженный в административном редакторе")
+            if media.media_type in {"sticker", "video_note"}:
+                raise ValueError("Этот формат не поддерживает текст сообщения")
+        if self.keyboard and any(b["action_type"] != "url" for row in self.keyboard["rows"] for b in row):
+            raise ValueError("Реклама поддерживает только кнопки со ссылками")
+        operations = compile_step(self.payload, [AttachmentSpec(**m.model_dump()) for m in self.attachments], self.keyboard)
+        if len(operations) != 1 or operations[0].operation_type not in {
+            "text", "photo", "video", "animation", "document", "audio", "voice",
+        }:
+            raise ValueError("Реклама должна отправляться одним Telegram-сообщением")
+        return self
 
 
 @dataclass(frozen=True)
 class ScheduledAd:
     impression: AdImpression
-    payload: dict[str, Any]
+    operation: CompiledOperation
 
 
+# Keep the old text/CTA reader for historical creatives and old tracking links.
 @dataclass(frozen=True)
 class AdCreativeInput:
     name: str
@@ -36,8 +65,6 @@ def validate_ad_creative(value: AdCreativeInput) -> None:
         raise ValueError("Advertising name must contain 1 to 128 characters")
     if not value.text.strip() or len(value.text) > 4096:
         raise ValueError("Advertising text must contain 1 to 4096 characters")
-    if not 1 <= value.weight <= 1000:
-        raise ValueError("Advertising weight must be between 1 and 1000")
     if bool(value.cta_text) != bool(value.cta_url):
         raise ValueError("CTA text and URL must be configured together")
     if value.cta_url:
@@ -46,136 +73,100 @@ def validate_ad_creative(value: AdCreativeInput) -> None:
             raise ValueError("Advertising CTA must use an absolute HTTP(S) URL")
 
 
-async def create_ad_creative(
-    session: AsyncSession,
-    value: AdCreativeInput,
-    *,
-    administrator_telegram_id: int,
-) -> AdCreative:
-    validate_ad_creative(value)
-    creative = AdCreative(
-        name=value.name.strip(),
-        text=value.text,
-        entities=value.entities,
-        cta_text=value.cta_text.strip(),
-        cta_url=value.cta_url.strip(),
-        weight=value.weight,
-        is_active=True,
-        created_by_telegram_id=administrator_telegram_id,
-    )
-    session.add(creative)
-    await session.commit()
-    return creative
-
-
-async def set_ad_creative_active(session: AsyncSession, creative_id: int, *, active: bool) -> None:
-    creative = await session.get(AdCreative, creative_id)
-    if creative is None:
-        raise ValueError("Advertising creative was not found")
-    if not active and creative.is_active:
-        active_count = int(
-            await session.scalar(select(func.count(AdCreative.id)).where(AdCreative.is_active.is_(True))) or 0
-        )
-        if active_count <= 1:
-            raise ValueError("At least one Free advertising creative must remain active")
-    creative.is_active = active
-    await session.commit()
-
-
-def advertising_payload(
-    creative: AdCreative, public_token: uuid.UUID, public_service_base_url: str
-) -> dict[str, Any]:
-    payload: dict[str, Any] = {"text": creative.text, "entities": creative.entities}
+def advertising_payload(creative: AdCreative, public_token: uuid.UUID, public_service_base_url: str) -> dict[str, Any]:
+    payload: dict[str, Any] = {"type": "text", "text": creative.text, "entities": creative.entities}
     if creative.cta_text and creative.cta_url:
-        tracking_url = f"{public_service_base_url.rstrip('/')}/ad/{public_token}"
-        payload["keyboard"] = {
-            "kind": "inline",
-            "rows": [
-                [
-                    {
-                        "text": creative.cta_text,
-                        "action_type": "url",
-                        "value": tracking_url,
-                        "style": "default",
-                    }
-                ]
-            ],
-        }
+        payload["keyboard"] = {"kind": "inline", "rows": [[{"text": creative.cta_text, "action_type": "url",
+            "value": f"{public_service_base_url.rstrip('/')}/ad/{public_token}", "style": "default"}]]}
     return payload
 
 
-async def choose_free_ad(
-    session: AsyncSession,
-    *,
-    owner_id: int,
-    bot_id: int,
-    channel_id: int,
-    contact_id: int,
-    flow_delivery_id: int,
-    public_service_base_url: str,
-) -> ScheduledAd | None:
-    access = await access_for_owner(session, owner_id)
-    if access.entitlements.get("ad_free", False):
+def creative_spec(creative: AdCreative) -> dict[str, Any]:
+    if creative.spec:
+        return deepcopy(creative.spec)
+    payload = advertising_payload(creative, uuid.uuid4(), "")
+    keyboard = payload.pop("keyboard", None)
+    if keyboard:
+        keyboard["rows"][0][0]["value"] = creative.cta_url
+    return {"payload": payload, "attachments": [], "keyboard": keyboard, "delay_after_seconds": 0}
+
+
+def advertising_state(flag: FeatureFlag | None) -> dict[str, Any]:
+    config = flag.config if flag else {}
+    return {"enabled": bool(flag and flag.enabled), "creative_id": config.get("creative_id"),
+            "revision": int(config.get("revision", 0))}
+
+
+async def update_advertising_state(session: AsyncSession, *, enabled: bool, creative_id: int | None,
+                                   expected_revision: int) -> dict[str, Any]:
+    # Migration seeds this singleton. A single locked row serializes every selection/toggle.
+    flag = await session.get(FeatureFlag, AD_FLAG, with_for_update=True)
+    if flag is None or advertising_state(flag)["revision"] != expected_revision:
+        raise ValueError("conflict")
+    if enabled and creative_id is None:
+        raise ValueError("Выберите сообщение перед включением рекламы")
+    if creative_id is not None and await session.get(AdCreative, creative_id) is None:
+        raise ValueError("Сообщение не найдено")
+    flag.enabled = enabled
+    flag.config = {"creative_id": creative_id, "revision": expected_revision + 1}
+    return advertising_state(flag)
+
+
+def compile_ad(creative: AdCreative, token: uuid.UUID, base_url: str) -> tuple[CompiledOperation, list[dict[str, Any]]]:
+    step = AdvertisingStep.model_validate(creative_spec(creative))
+    keyboard = deepcopy(step.keyboard)
+    links: list[dict[str, Any]] = []
+    if keyboard:
+        for row in keyboard["rows"]:
+            for button in row:
+                links.append({"text": button["text"], "url": button["value"], "clicks": 0})
+                button["value"] = f"{base_url.rstrip('/')}/ad/{token}/{len(links) - 1}"
+    operation = compile_step(step.payload, [AttachmentSpec(**m.model_dump()) for m in step.attachments], keyboard)[0]
+    return operation, links
+
+
+async def choose_ad(session: AsyncSession, *, owner_id: int, bot_id: int, channel_id: int,
+                    contact_id: int, flow_delivery_id: int, public_service_base_url: str) -> ScheduledAd | None:
+    # One MVCC statement snapshots both the selection and the saved creative without webhook locks.
+    creative = await session.scalar(select(AdCreative).join(FeatureFlag,
+        AdCreative.id == FeatureFlag.config["creative_id"].astext.cast(Integer)).where(
+            FeatureFlag.key == AD_FLAG, FeatureFlag.enabled.is_(True)))
+    if creative is None:
         return None
-    creatives = list(
-        (
-            await session.scalars(
-                select(AdCreative).where(AdCreative.is_active.is_(True)).order_by(AdCreative.id)
-            )
-        ).all()
-    )
-    if not creatives:
-        return None
-    creative = secrets.SystemRandom().choices(creatives, weights=[item.weight for item in creatives], k=1)[0]
-    public_token = uuid.uuid4()
-    impression = AdImpression(
-        public_token=public_token,
-        creative_id=creative.id,
-        owner_id=owner_id,
-        bot_id=bot_id,
-        channel_id=channel_id,
-        contact_id=contact_id,
-        flow_delivery_id=flow_delivery_id,
-        status="scheduled",
-        destination_url=creative.cta_url,
-    )
+    token = uuid.uuid4()
+    operation, links = compile_ad(creative, token, public_service_base_url)
+    impression = AdImpression(public_token=token, creative_id=creative.id, creative_revision=creative.revision,
+        owner_id=owner_id, bot_id=bot_id, channel_id=channel_id, contact_id=contact_id,
+        flow_delivery_id=flow_delivery_id, status="scheduled", destination_url="", links=links)
     session.add(impression)
-    return ScheduledAd(
-        impression=impression,
-        payload=advertising_payload(creative, public_token, public_service_base_url),
-    )
+    return ScheduledAd(impression=impression, operation=operation)
 
 
-async def mark_ad_operation(
-    session: AsyncSession,
-    operation_id: int,
-    *,
-    status: str,
-    error: str = "",
-) -> None:
-    impression = await session.scalar(
-        select(AdImpression).where(AdImpression.operation_id == operation_id).with_for_update()
-    )
-    if impression is None:
+async def mark_ad_operation(session: AsyncSession, operation_id: int, *, status: str, error: str = "") -> None:
+    impression = await session.scalar(select(AdImpression).where(
+        AdImpression.operation_id == operation_id).with_for_update())
+    if impression is None or impression.status in {"sent", "failed", "cancelled"}:
         return
-    impression.status = status
-    impression.error = error[:500]
+    impression.status, impression.error = status, error[:500]
     if status == "sent":
         impression.shown_at = datetime.now(UTC)
     AD_DELIVERIES.labels(status).inc()
 
 
-async def record_ad_click(session: AsyncSession, public_token: uuid.UUID) -> str | None:
-    impression = await session.scalar(
-        select(AdImpression)
-        .where(
-            AdImpression.public_token == public_token,
-            AdImpression.status == "sent",
-            AdImpression.destination_url != "",
-        )
-        .with_for_update()
-    )
+async def record_ad_click(session: AsyncSession, public_token: uuid.UUID, button_index: int | None = None) -> str | None:
+    impression = await session.scalar(select(AdImpression).where(
+        AdImpression.public_token == public_token, AdImpression.status == "sent").with_for_update())
     if impression is None:
+        return None
+    destination = impression.destination_url
+    if button_index is not None:
+        links = deepcopy(impression.links or [])
+        if not 0 <= button_index < len(links):
+            return None
+        destination = str(links[button_index]["url"])
+        links[button_index]["clicks"] += 1
+        impression.links = links
+    if not destination:
         return None
     now = datetime.now(UTC)
     impression.click_count += 1
@@ -183,36 +174,39 @@ async def record_ad_click(session: AsyncSession, public_token: uuid.UUID) -> str
     impression.last_clicked_at = now
     await session.commit()
     AD_CLICKS.inc()
-    return impression.destination_url
+    return destination
 
 
-async def ad_statistics(session: AsyncSession) -> list[dict[str, Any]]:
-    rows = (
-        await session.execute(
-            select(
-                AdCreative.id,
-                AdCreative.name,
-                AdCreative.is_active,
-                func.count(AdImpression.id).filter(AdImpression.status == "sent"),
-                func.count(AdImpression.id).filter(AdImpression.status == "failed"),
-                func.count(AdImpression.id).filter(AdImpression.first_clicked_at.is_not(None)),
-                func.coalesce(func.sum(AdImpression.click_count), 0),
-            )
-            .outerjoin(AdImpression, AdImpression.creative_id == AdCreative.id)
-            .group_by(AdCreative.id)
-            .order_by(AdCreative.id)
-        )
-    ).all()
-    return [
-        {
-            "id": int(row[0]),
-            "name": str(row[1]),
-            "active": bool(row[2]),
-            "impressions": int(row[3]),
-            "failures": int(row[4]),
-            "unique_clicks": int(row[5]),
-            "clicks": int(row[6]),
-            "ctr": (float(row[5]) / int(row[3])) if row[3] else 0.0,
-        }
-        for row in rows
-    ]
+async def ad_statistics(session: AsyncSession, days: int = 30) -> list[dict[str, Any]]:
+    period = true() if days == 0 else AdImpression.selected_at >= datetime.now(UTC) - timedelta(days=days)
+    delivery_status = func.coalesce(DeliveryOperation.status, AdImpression.status)
+    rows = (await session.execute(select(AdCreative,
+        *[func.count(AdImpression.id).filter(delivery_status == value).label(value)
+          for value in ("sent", "scheduled", "processing", "retry", "failed", "cancelled")],
+        func.count(AdImpression.id).filter(AdImpression.first_clicked_at.is_not(None)).label("clicked_deliveries"),
+        func.coalesce(func.sum(AdImpression.click_count), 0).label("clicks"),
+        func.max(AdImpression.shown_at).label("last_sent_at"))
+        .outerjoin(AdImpression, and_(AdImpression.creative_id == AdCreative.id, period))
+        .outerjoin(DeliveryOperation, DeliveryOperation.id == AdImpression.operation_id)
+        .group_by(AdCreative.id).order_by(AdCreative.id.desc()))).all()
+    link = func.jsonb_array_elements(AdImpression.links).table_valued("value").lateral()
+    value = cast(link.c.value, JSONB)
+    button_text, button_url = value["text"].astext, value["url"].astext
+    button_rows = (await session.execute(select(AdImpression.creative_id,
+        button_text, button_url,
+        func.sum(cast(value["clicks"].astext, Integer)))
+        .select_from(AdImpression).join(link, true()).where(period)
+        .group_by(AdImpression.creative_id, button_text, button_url))).all()
+    buttons: dict[int, list[dict[str, Any]]] = {}
+    for creative_id, text, url, clicks in button_rows:
+        buttons.setdefault(creative_id, []).append({"text": text, "url": url, "clicks": int(clicks or 0)})
+    result = []
+    for row in rows:
+        creative = row[0]
+        stats = {key: row._mapping[key] for key in (
+            "sent", "scheduled", "processing", "retry", "failed", "cancelled", "clicked_deliveries", "clicks", "last_sent_at")}
+        stats["ctr"] = stats["clicked_deliveries"] / stats["sent"] if stats["sent"] else 0.0
+        stats["buttons"] = buttons.get(creative.id, [])
+        result.append({"id": creative.id, "name": creative.name, "revision": creative.revision,
+                       "spec": creative_spec(creative), "updated_at": creative.updated_at, "stats": stats})
+    return result

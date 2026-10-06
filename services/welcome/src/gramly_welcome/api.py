@@ -54,6 +54,14 @@ async def advertising_click(public_token: uuid.UUID, session: SessionDep) -> Res
     return RedirectResponse(destination, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
 
 
+@router.get("/welcome/ad/{public_token}/{button_index}", include_in_schema=False)
+async def advertising_button_click(public_token: uuid.UUID, button_index: int, session: SessionDep) -> Response:
+    destination = await record_ad_click(session, public_token, button_index)
+    if destination is None:
+        raise HTTPException(status.HTTP_404_NOT_FOUND, "Advertising link is unavailable")
+    return RedirectResponse(destination, status_code=status.HTTP_307_TEMPORARY_REDIRECT)
+
+
 async def _bounded_json(request: Request, limit: int) -> dict[str, object]:
     body = await _bounded_body(request, limit)
     try:

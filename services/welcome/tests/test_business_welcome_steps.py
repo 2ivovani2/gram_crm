@@ -177,7 +177,7 @@ async def test_scheduled_jobs_keep_ten_before_downgrade_and_restore_after_renewa
     database_url = os.environ["WELCOME_TEST_DATABASE_URL"]
     engine = create_async_engine(database_url)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
-    monkeypatch.setattr(flow_delivery, "choose_free_ad", AsyncMock(return_value=None))
+    monkeypatch.setattr(flow_delivery, "choose_ad", AsyncMock(return_value=None))
     try:
         async with sessions() as session:
             suffix = uuid.uuid4().int % 1_000_000_000

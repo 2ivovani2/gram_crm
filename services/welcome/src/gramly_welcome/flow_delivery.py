@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from .advertising import choose_free_ad, mark_ad_operation
+from .advertising import choose_ad, mark_ad_operation
 from .audience import build_subscribe_token
 from .commercial import access_for_owner
 from .config import get_settings
@@ -17,6 +17,7 @@ from .content_compiler import AttachmentSpec, CompiledOperation, compile_step
 from .content_service import flow_attachment_limit, flow_step_limit, flow_timeline_seconds
 from .metrics import JOIN_REQUEST_GREETINGS
 from .models import (
+    AdImpression,
     Channel,
     Contact,
     ContentAttachment,
@@ -29,6 +30,8 @@ from .models import (
     FlowChannelAssignment,
     FlowDelivery,
     ManagedBot,
+    WelcomeMedia,
+    WelcomeMessageVersion,
 )
 from .telegram_errors import CLIENT_FAILURES, count_delivery_failure, log_delivery_failure
 
@@ -40,6 +43,7 @@ class OperationContext:
     bot: ManagedBot
     channel: Channel
     contact: Contact
+    is_ad: bool = False
 
     @property
     def target_chat_id(self) -> int:
@@ -194,6 +198,45 @@ async def compile_preview_operations(
     return [operation for step in steps for operation in compiled[step.id]]
 
 
+async def _legacy_welcome_flow(session: AsyncSession, bot: ManagedBot) -> tuple[ContentFlow, ContentFlowVersion] | None:
+    """New legacy-only greetings enter the same operation queue; old jobs stay untouched."""
+    if await session.scalar(select(ContentFlow.id).where(ContentFlow.bot_id == bot.id,
+            ContentFlow.kind == "welcome").limit(1)) is not None:
+        return None
+    legacy = await session.scalar(select(WelcomeMessageVersion).where(
+        WelcomeMessageVersion.bot_id == bot.id, WelcomeMessageVersion.is_active.is_(True)))
+    if legacy is None:
+        return None
+    await session.execute(select(ManagedBot.id).where(ManagedBot.id == bot.id).with_for_update())
+    existing = (await session.execute(select(ContentFlow, ContentFlowVersion)
+        .join(ContentFlowVersion, ContentFlowVersion.flow_id == ContentFlow.id)
+        .where(ContentFlow.bot_id == bot.id, ContentFlow.kind == "welcome",
+               ContentFlow.is_active.is_(True), ContentFlowVersion.status == "published").limit(1))).one_or_none()
+    if existing is not None:
+        return existing[0], existing[1]
+    if await session.scalar(select(ContentFlow.id).where(ContentFlow.bot_id == bot.id,
+            ContentFlow.kind == "welcome").limit(1)) is not None:
+        return None
+    flow = ContentFlow(bot_id=bot.id, name="Приветствие", kind="welcome", assignment_mode="all", is_active=True)
+    session.add(flow)
+    await session.flush()
+    version = ContentFlowVersion(flow_id=flow.id, version=1, status="published",
+        author_telegram_id=legacy.author_telegram_id, legacy_version_id=legacy.id,
+        first_delay_seconds=bot.welcome_delay_seconds, published_at=datetime.now(UTC))
+    session.add(version)
+    await session.flush()
+    step = ContentStep(version_id=version.id, position=0, payload=legacy.payload, delay_after_seconds=0)
+    session.add(step)
+    await session.flush()
+    media = list(await session.scalars(select(WelcomeMedia).where(
+        WelcomeMedia.version_id == legacy.id).order_by(WelcomeMedia.position)))
+    session.add_all([ContentAttachment(step_id=step.id, position=i, media_type=item.media_type,
+        storage_key=item.storage_key, original_name=item.original_name, mime_type=item.mime_type,
+        size=item.size, payload={}) for i, item in enumerate(media)])
+    await session.flush()
+    return flow, version
+
+
 async def schedule_content_flow(
     session: AsyncSession,
     *,
@@ -236,8 +279,12 @@ async def schedule_content_flow(
         )
     ).one_or_none()
     if row is None:
-        return None
-    _flow, version = row
+        legacy_flow = await _legacy_welcome_flow(session, bot) if kind == "welcome" else None
+        if legacy_flow is None:
+            return None
+        _flow, version = legacy_flow
+    else:
+        _flow, version = row
     steps = list(
         (
             await session.scalars(
@@ -338,7 +385,7 @@ async def schedule_content_flow(
             .values(status="failed", completed_at=datetime.now(UTC))
         )
     elif kind == "welcome":
-        scheduled_ad = await choose_free_ad(
+        scheduled_ad = await choose_ad(
             session,
             owner_id=bot.owner_id,
             bot_id=bot.id,
@@ -353,9 +400,9 @@ async def schedule_content_flow(
                 step_id=steps[-1].id,
                 depends_on_operation_id=previous_operation_id,
                 position=operation_position,
-                operation_type="text",
-                payload=scheduled_ad.payload,
-                media=[],
+                operation_type=scheduled_ad.operation.operation_type,
+                payload=scheduled_ad.operation.payload,
+                media=scheduled_ad.operation.media,
                 status="scheduled",
                 due_at=due_at,
             )
@@ -490,11 +537,12 @@ async def claim_operation_batch(
 
 
 async def load_operation_context(session: AsyncSession, operation_id: int) -> OperationContext | None:
-    row = (await session.execute(select(DeliveryOperation, FlowDelivery, ManagedBot, Channel, Contact)
+    row = (await session.execute(select(DeliveryOperation, FlowDelivery, ManagedBot, Channel, Contact, AdImpression.id.is_not(None))
         .join(FlowDelivery, FlowDelivery.id == DeliveryOperation.flow_delivery_id)
         .join(ManagedBot, ManagedBot.id == FlowDelivery.bot_id)
         .join(Channel, Channel.id == FlowDelivery.channel_id)
         .join(Contact, Contact.id == FlowDelivery.contact_id)
+        .outerjoin(AdImpression, AdImpression.operation_id == DeliveryOperation.id)
         .where(DeliveryOperation.id == operation_id))).tuples().one_or_none()
     return OperationContext(*row) if row is not None else None
 
@@ -586,19 +634,12 @@ async def finish_operation(
                 status="cancelled",
                 error="dependency_failed",
             )
-    count_rows = (
-        await session.execute(
-            select(DeliveryOperation.status, func.count(DeliveryOperation.id))
-            .where(DeliveryOperation.flow_delivery_id == operation.flow_delivery_id)
-            .group_by(DeliveryOperation.status)
-        )
-    ).all()
-    counts: dict[str, int] = {str(status): int(total) for status, total in count_rows}
+    counts, client_counts = await _delivery_counts(session, operation.flow_delivery_id)
     pending = sum(counts.get(item, 0) for item in ("scheduled", "retry", "processing"))
     final_status: str | None = None
     if pending == 0:
-        if counts.get("failed", 0):
-            final_status = "partial" if counts.get("sent", 0) else "failed"
+        if client_counts.get("failed", 0):
+            final_status = "partial" if client_counts.get("sent", 0) else "failed"
         else:
             final_status = "completed"
         await session.execute(
@@ -623,6 +664,17 @@ async def finish_operation(
         log_delivery_failure(operation_id=operation.id, delivery_id=operation.flow_delivery_id,
                              method=operation.operation_type, reason=error)
     return final_status
+
+
+async def _delivery_counts(session: AsyncSession, delivery_id: int) -> tuple[dict[str, int], dict[str, int]]:
+    rows = (await session.execute(select(DeliveryOperation.status,
+        func.count(DeliveryOperation.id),
+        func.count(DeliveryOperation.id).filter(AdImpression.id.is_(None)))
+        .outerjoin(AdImpression, AdImpression.operation_id == DeliveryOperation.id)
+        .where(DeliveryOperation.flow_delivery_id == delivery_id)
+        .group_by(DeliveryOperation.status))).all()
+    return ({str(status): int(total) for status, total, _ in rows},
+            {str(status): int(total) for status, _, total in rows})
 
 
 async def _lock_active_operations(session: AsyncSession, delivery_id: int) -> list[int]:
@@ -670,14 +722,7 @@ async def cancel_delivery_operations(
         if commit:
             await session.commit()
         return delivery.status
-    rows = (
-        await session.execute(
-            select(DeliveryOperation.status, func.count(DeliveryOperation.id))
-            .where(DeliveryOperation.flow_delivery_id == delivery_id)
-            .group_by(DeliveryOperation.status)
-        )
-    ).all()
-    counts = {str(status): int(total) for status, total in rows}
+    _counts, counts = await _delivery_counts(session, delivery_id)
     if counts.get("cancelled", 0):
         final_status = "partial" if counts.get("sent", 0) else "cancelled"
     elif counts.get("failed", 0):
@@ -688,6 +733,7 @@ async def cancel_delivery_operations(
     delivery.completed_at = datetime.now(UTC)
     if delivery.target_chat_id is not None:
         JOIN_REQUEST_GREETINGS.labels(
+            "sent" if final_status == "completed" else
             "expired" if reason == "join_request_window_expired" else final_status
         ).inc()
     if commit:

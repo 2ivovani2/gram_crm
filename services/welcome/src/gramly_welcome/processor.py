@@ -37,12 +37,10 @@ from .models import (
     DepartureEvent,
     EventLog,
     FeatureFlag,
-    GreetingDelivery,
     InboxEvent,
     JoinRequest,
     JoinRequestActivation,
     ManagedBot,
-    WelcomeMessageVersion,
 )
 from .repository import close_open_join_request
 from .rotation import (
@@ -240,50 +238,8 @@ async def _schedule_greeting(
     # Serialise the short coalescing check for this contact. A join approval and
     # Telegram's following chat_member update may arrive on different API pods.
     await session.execute(select(Contact.id).where(Contact.id == contact_id).with_for_update())
-    if await schedule_content_flow(
-        session,
-        bot=bot,
-        channel_id=channel_id,
-        contact_id=contact_id,
-        event_key=event_key,
-    ):
-        return
-    # Compatibility fallback for a database that has not yet migrated its
-    # legacy one-message greeting into the content engine.
-    version_id = await session.scalar(
-        select(WelcomeMessageVersion.id).where(
-            WelcomeMessageVersion.bot_id == bot.id,
-            WelcomeMessageVersion.is_active.is_(True),
-        )
-    )
-    if version_id is None:
-        return
-    recent = await session.scalar(
-        select(GreetingDelivery.id)
-        .where(
-            GreetingDelivery.bot_id == bot.id,
-            GreetingDelivery.channel_id == channel_id,
-            GreetingDelivery.contact_id == contact_id,
-            GreetingDelivery.created_at >= datetime.now(UTC) - timedelta(minutes=5),
-            GreetingDelivery.status != "cancelled",
-        )
-        .limit(1)
-    )
-    if recent is not None:
-        return
-    await session.execute(
-        insert(GreetingDelivery)
-        .values(
-            bot_id=bot.id,
-            channel_id=channel_id,
-            contact_id=contact_id,
-            version_id=version_id,
-            event_key=event_key,
-            status="scheduled",
-            delay_snapshot_seconds=bot.welcome_delay_seconds,
-            due_at=datetime.now(UTC) + timedelta(seconds=bot.welcome_delay_seconds),
-        )
-        .on_conflict_do_nothing(constraint="uq_delivery_bot_event")
+    await schedule_content_flow(
+        session, bot=bot, channel_id=channel_id, contact_id=contact_id, event_key=event_key,
     )
 
 

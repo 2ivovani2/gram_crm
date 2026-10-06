@@ -3322,7 +3322,7 @@ async def subscription_menu(message: Message, owner: Owner) -> None:
         )
     status_text = (
         f"Ваш Business активен до <b>{access.ends_at:%d.%m.%Y}</b>. "
-        "Приветствия отправляются без рекламы, а ротация каналов доступна без ограничений тарифа."
+        "Доступно до 10 сообщений в приветствии и до 10 файлов в цепочке."
         if access.plan_slug == "business" and access.ends_at is not None
         else "Сейчас у вас <b>Free</b>: все основные инструменты работают, но в конце "
         "приветствий показывается реклама GramlyHello, а ротация каналов недоступна."
@@ -3394,7 +3394,7 @@ async def _create_owner_stars_invoice_link(payment: Payment, plan: Plan) -> str:
         raise FinanceError("Цена Stars не настроена")
     return await interface_bot().create_invoice_link(
         title="GramlyHello Business",
-        description="Business на 30 дней: до 10 приветственных сообщений, без рекламы и с ротацией.",
+        description="Business на 30 дней: до 10 приветственных сообщений и расширенные возможности.",
         payload=str(payment.checkout_token),
         currency="XTR",
         prices=[LabeledPrice(label="Business · 30 дней", amount=plan.price_xtr)],

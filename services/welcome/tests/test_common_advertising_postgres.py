@@ -1,0 +1,262 @@
+from __future__ import annotations
+
+import asyncio
+import os
+import uuid
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from typing import Any, cast
+from unittest.mock import AsyncMock
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from gramly_welcome import admin_api, flow_delivery
+from gramly_welcome.advertising import (
+    AD_FLAG,
+    AdvertisingStep,
+    ad_statistics,
+    record_ad_click,
+    update_advertising_state,
+)
+from gramly_welcome.config import Settings
+from gramly_welcome.models import (
+    AdCreative,
+    AdImpression,
+    Base,
+    Channel,
+    Contact,
+    ContentFlow,
+    ContentFlowVersion,
+    ContentStep,
+    DeliveryOperation,
+    FeatureFlag,
+    FlowDelivery,
+    GreetingDelivery,
+    ManagedBot,
+    Owner,
+    Plan,
+    Subscription,
+    WelcomeMessageVersion,
+)
+
+DATABASE_URL = os.getenv("WELCOME_TEST_DATABASE_URL")
+pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="PostgreSQL test database required")
+
+
+def spec(label: str) -> dict[str, Any]:
+    return {"payload": {"type": "text", "text": label, "entities": []}, "attachments": [],
+        "keyboard": {"kind": "inline", "rows": [[{"text": label, "action_type": "url",
+            "value": "https://gramly.tech/" + label, "style": "default"},
+            {"text": "Second", "action_type": "url", "value": "https://gramly.tech/second", "style": "default"}]]},
+        "delay_after_seconds": 0}
+
+
+@pytest.fixture
+async def database() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
+    assert DATABASE_URL
+    schema = "common_ads_" + uuid.uuid4().hex
+    engine = create_async_engine(DATABASE_URL, connect_args={"server_settings": {"search_path": schema}})
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with engine.begin() as connection:
+            await connection.execute(text(f'CREATE SCHEMA "{schema}"'))
+            await connection.run_sync(Base.metadata.create_all)
+        now = datetime.now(UTC)
+        async with sessions() as session, session.begin():
+            session.add_all([Owner(id=1, telegram_id=1),
+                *[Plan(id=i, slug=slug, display_name=slug, max_bots=100, max_channels=100,
+                    monthly_delivery_operations=10000, media_storage_bytes=100000,
+                    entitlements={"ad_free": slug == "business"}) for i, slug in enumerate(("free", "business"), 1)],
+                AdCreative(id=1, name="one", text="one", entities=[], spec=spec("one")),
+                AdCreative(id=2, name="two", text="two", entities=[], spec=spec("two")),
+                FeatureFlag(key=AD_FLAG, enabled=True, config={"creative_id": 1, "revision": 0})])
+            await session.flush()
+            session.add(ManagedBot(id=1, public_id=uuid.uuid4(), owner_id=1, telegram_id=10,
+                display_name="Isolated", token_ciphertext="not-a-live-token", path_secret="isolated", webhook_secret="isolated"))
+            await session.flush()
+            session.add_all([Channel(id=1, bot_id=1, telegram_id=-1, title="Isolated"),
+                Contact(id=1, bot_id=1, telegram_id=20, bot_started=True, personal_dialog_started_at=now),
+                ContentFlow(id=1, bot_id=1, name="Welcome", kind="welcome"),
+                ContentFlow(id=2, bot_id=1, name="Farewell", kind="farewell")])
+            await session.flush()
+            session.add_all([ContentFlowVersion(id=i, flow_id=i, version=1, status="published", author_telegram_id=1)
+                for i in (1, 2)])
+            await session.flush()
+            session.add_all([ContentStep(id=1, version_id=1, position=0, payload={"type": "text", "text": "client one"}),
+                ContentStep(id=2, version_id=1, position=1, payload={"type": "text", "text": "client two"}),
+                ContentStep(id=3, version_id=2, position=0, payload={"type": "text", "text": "farewell"})])
+        yield sessions
+    finally:
+        async with engine.begin() as connection:
+            await connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        await engine.dispose()
+
+
+async def schedule(sessions: Any, key: str = "join-request:test", **kwargs: Any) -> int:
+    async with sessions() as session:
+        bot = await session.get(ManagedBot, 1)
+        assert bot
+        delivery_id = await flow_delivery.schedule_content_flow(session, bot=bot, channel_id=1, contact_id=1,
+            event_key=key, **kwargs)
+        assert delivery_id
+        await session.commit()
+        return delivery_id
+
+
+@pytest.mark.parametrize("plan", ["free", "business"])
+@pytest.mark.parametrize("outcome", ["sent", "client_failed", "ad_failed", "ad_expired"])
+async def test_order_and_customer_outcome(database: Any, plan: str, outcome: str) -> None:
+    if plan == "business":
+        async with database() as session, session.begin():
+            session.add(Subscription(owner_id=1, plan_id=2, source="manual", status="active",
+                starts_at=datetime.now(UTC)-timedelta(days=1), ends_at=datetime.now(UTC)+timedelta(days=1)))
+    delivery_id = await schedule(database)
+    async with database() as session:
+        operations = list(await session.scalars(select(DeliveryOperation).order_by(DeliveryOperation.position)))
+        assert [op.payload["text"] for op in operations] == ["client one", "client two", "one"]
+        ad = await session.scalar(select(AdImpression))
+        assert ad and ad.operation_id == operations[-1].id
+        preview = await flow_delivery.compile_preview_operations(session, [ContentStep(id=1, payload={"type":"text","text":"client"})])
+        assert len(preview) == 1 and preview[0].payload["text"] == "client"
+    for index in range(3):
+        async with database() as session:
+            claimed = await flow_delivery.claim_operation_batch(session, worker_id="test", limit=10, lease_seconds=30)
+            assert [op.id for op in claimed] == [operations[index].id]
+        async with database() as session:
+            if outcome == "ad_expired" and index == 2:
+                assert await flow_delivery.cancel_delivery_operations(session, delivery_id, reason="join_request_window_expired") == "completed"
+                break
+            success = not ((outcome == "client_failed" and index == 1) or (outcome == "ad_failed" and index == 2))
+            await flow_delivery.finish_operation(session, operations[index].id, "test", success=success, error="synthetic" if not success else "")
+            assert await flow_delivery.finish_operation(session, operations[index].id, "test", success=success) is None
+        if not success:
+            break
+    async with database() as session:
+        delivery = await session.get(FlowDelivery, delivery_id)
+        impression = await session.scalar(select(AdImpression))
+        assert delivery and impression
+        assert delivery.status == ("partial" if outcome == "client_failed" else "completed")
+        assert impression.status == {"sent":"sent", "client_failed":"cancelled", "ad_failed":"failed", "ad_expired":"cancelled"}[outcome]
+        stats = (await ad_statistics(session))[1]["stats"]
+        assert stats[impression.status] == 1 and stats["scheduled"] == 0
+
+
+async def test_edit_switch_and_off_preserve_snapshots_and_links(database: Any) -> None:
+    await schedule(database)
+    async with database() as session, session.begin():
+        creative = await session.get(AdCreative, 1)
+        assert creative
+        creative.spec, creative.revision = spec("edited"), 2
+        await update_advertising_state(session, enabled=True, creative_id=2, expected_revision=0)
+    await schedule(database, "join-request:second", target_chat_id=20,
+        target_expires_at=datetime.now(UTC)+timedelta(minutes=5))
+    async with database() as session, session.begin():
+        await update_advertising_state(session, enabled=False, creative_id=2, expected_revision=1)
+    third = await schedule(database, "join-request:third", target_chat_id=20,
+        target_expires_at=datetime.now(UTC)+timedelta(minutes=5))
+    async with database() as session:
+        rows = list(await session.scalars(select(AdImpression).order_by(AdImpression.id)))
+        assert [(row.creative_id, row.creative_revision) for row in rows] == [(1, 1), (2, 1)]
+        assert await session.scalar(select(func.count(DeliveryOperation.id)).where(DeliveryOperation.flow_delivery_id == third)) == 2
+        snapshots = list(await session.scalars(select(DeliveryOperation).where(DeliveryOperation.id.in_([row.operation_id for row in rows])).order_by(DeliveryOperation.id)))
+        assert [op.payload["text"] for op in snapshots] == ["one", "two"]
+        for row in rows:
+            row.status = "sent"
+        await session.commit()
+        assert await record_ad_click(session, rows[0].public_token, 0) == "https://gramly.tech/one"
+        assert await record_ad_click(session, rows[0].public_token, 1) == "https://gramly.tech/second"
+        assert await record_ad_click(session, rows[0].public_token, 99) is None
+        rows[0].destination_url = "https://gramly.tech/legacy"
+        await session.commit()
+        assert await record_ad_click(session, rows[0].public_token) == "https://gramly.tech/legacy"
+        await session.refresh(rows[0])
+        assert rows[0].click_count == 3 and rows[0].links[1]["clicks"] == 1
+
+
+async def test_concurrent_selection_rejects_stale_admin(database: Any) -> None:
+    async def configure(creative_id: int) -> str:
+        async with database() as session:
+            try:
+                await update_advertising_state(session, enabled=True, creative_id=creative_id, expected_revision=0)
+                await session.commit()
+                return "saved"
+            except ValueError as exc:
+                await session.rollback()
+                return str(exc)
+    assert sorted(await asyncio.gather(configure(1), configure(2))) == ["conflict", "saved"]
+
+
+async def test_legacy_only_and_farewell_correct_path(database: Any) -> None:
+    async with database() as session, session.begin():
+        await session.execute(text("DELETE FROM content_flow WHERE id=1"))
+        await session.execute(text("SELECT setval(pg_get_serial_sequence('content_flow','id'), 10)"))
+        await session.execute(text("SELECT setval(pg_get_serial_sequence('content_flow_version','id'), 10)"))
+        await session.execute(text("SELECT setval(pg_get_serial_sequence('content_step','id'), 10)"))
+        session.add(WelcomeMessageVersion(id=1, bot_id=1, version=1, author_telegram_id=1,
+            payload={"type":"text", "text":"legacy client"}, is_active=True))
+        await session.flush()
+        session.add(GreetingDelivery(bot_id=1, channel_id=1, contact_id=1, version_id=1, event_key="old",
+            status="scheduled", due_at=datetime.now(UTC)))
+    await schedule(database, "chat-member:new")
+    await schedule(database, "farewell:new", kind="farewell")
+    async with database() as session:
+        assert await session.scalar(select(func.count(AdImpression.id))) == 1
+        assert await session.scalar(select(func.count(GreetingDelivery.id))) == 1
+        assert await session.scalar(select(func.count(DeliveryOperation.id))) == 3
+
+
+async def test_admin_conflict_and_old_toggle_blocked(database: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    admin = admin_api.AdminIdentity(username="synthetic", groups={"gramly-owners"})
+    monkeypatch.setattr(admin_api, "_audit", AsyncMock())
+    async with database() as session:
+        saved = await admin_api.edit_creative(1, admin_api.CreativeInput(name="Updated", spec=AdvertisingStep.model_validate(spec("updated")), expected_revision=1), admin, session, Settings())
+        assert saved["revision"] == 2
+        with pytest.raises(HTTPException) as conflict:
+            await admin_api.edit_creative(1, admin_api.CreativeInput(name="Stale", spec=AdvertisingStep.model_validate(spec("stale")), expected_revision=1), admin, session, Settings())
+        assert conflict.value.status_code == 409
+        await session.rollback()
+        with pytest.raises(HTTPException) as old_toggle:
+            await admin_api.set_resource_active("advertising", 2, admin_api.ActiveStateInput(is_active=True), admin, session)
+        assert old_toggle.value.status_code == 409
+
+
+@pytest.mark.parametrize("condition", ["ready", "blocked", "expired", "cancelled"])
+async def test_worker_with_fake_telegram_never_sends_cancelled_ads(
+    database: Any, monkeypatch: pytest.MonkeyPatch, condition: str,
+) -> None:
+    from types import SimpleNamespace
+
+    from sqlalchemy import update
+
+    from gramly_welcome.workers import delivery as worker
+    delivery_id = await schedule(database, target_chat_id=20, target_expires_at=datetime.now(UTC)+timedelta(minutes=5))
+    async with database() as session, session.begin():
+        impression = await session.scalar(select(AdImpression))
+        assert impression and impression.operation_id
+        operation_id = impression.operation_id
+        await session.execute(update(DeliveryOperation).where(DeliveryOperation.id != operation_id).values(status="sent"))
+        if condition == "blocked":
+            contact = await session.get(Contact, 1)
+            assert contact
+            contact.delivery_status = "dead"
+        if condition == "expired":
+            delivery = await session.get(FlowDelivery, delivery_id)
+            assert delivery
+            delivery.target_expires_at = datetime.now(UTC)-timedelta(seconds=1)
+    async with database() as session:
+        assert [op.id for op in await flow_delivery.claim_operation_batch(session, worker_id="synthetic", limit=10, lease_seconds=30)] == [operation_id]
+        if condition == "cancelled":
+            await flow_delivery.cancel_delivery_operations(session, delivery_id, reason="synthetic_cancel")
+    fake_send = AsyncMock()
+    monkeypatch.setattr(worker, "session_factory", database)
+    monkeypatch.setattr(worker, "send_delivery_operation", fake_send)
+    await worker._process_operation(operation_id, worker_id="synthetic", settings=Settings(),
+        limiter=cast(Any, SimpleNamespace(acquire=AsyncMock(return_value=True))),
+        storage=cast(Any, SimpleNamespace()), keyring=cast(Any, SimpleNamespace()))
+    assert fake_send.await_count == (1 if condition == "ready" else 0)
+    async with database() as session:
+        assert (await session.get(FlowDelivery, delivery_id)).status == "completed"
+        assert (await session.scalar(select(AdImpression))).status == ("sent" if condition == "ready" else "cancelled")

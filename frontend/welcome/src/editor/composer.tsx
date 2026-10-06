@@ -381,11 +381,13 @@ export function ChainComposer({
   maxSteps = 5,
   maxFiles = 5,
   allowSubscribe = true,
+  variant = "chain",
 }: {
   problem?: string;
   maxSteps?: number;
   maxFiles?: number;
   allowSubscribe?: boolean;
+  variant?: "chain" | "advertising";
   value: Chain;
   onChange: (v: Chain) => void;
   scope: Scope;
@@ -479,11 +481,11 @@ export function ChainComposer({
   };
   return (
     <div className="chain-composer" ref={root}>
-      <DelayField
+      {variant !== "advertising" && <DelayField
         label="Когда отправить первое сообщение"
         value={value.first_delay_seconds}
         onChange={(n) => onChange({ ...value, first_delay_seconds: n })}
-      />
+      />}
       {error && (
         <p role="alert" className="composer-error">
           {error}
@@ -513,7 +515,7 @@ export function ChainComposer({
                         : "Текст, медиа и кнопки"}
                     </span>
                   </button>
-                  <div className="message-order">
+                  {variant !== "advertising" && <div className="message-order">
                     <button
                       type="button"
                       disabled={uploading || index === 0}
@@ -528,7 +530,7 @@ export function ChainComposer({
                     >
                       Ниже
                     </button>
-                  </div>
+                  </div>}
                 </header>
                 {active === index && (
                   <fieldset
@@ -550,7 +552,7 @@ export function ChainComposer({
                       />
                     )}
                     <section className="media-editor">
-                      <div className="media-editor-heading"><div><h4>Медиа сообщения {index + 1}</h4><p>Фото, видео, аудио и документы отправятся в порядке ниже вместе с текстом и кнопками.</p></div><span>{step.attachments.length} в сообщении · {value.steps.reduce((n, s) => n + s.attachments.length, 0)}/{maxFiles} в цепочке</span></div>
+                      <div className="media-editor-heading"><div><h4>Медиа сообщения {index + 1}</h4><p>{variant === "advertising" ? "Один файл отправится вместе с текстом и кнопками." : "Фото, видео, аудио и документы отправятся в порядке ниже вместе с текстом и кнопками."}</p></div><span>{value.steps.reduce((n, s) => n + s.attachments.length, 0)}/{maxFiles} {variant === "advertising" ? "файл" : "в цепочке"}</span></div>
                       <div className="media-list">
                         {step.attachments.map((media, position) => (
                           <div
@@ -575,7 +577,7 @@ export function ChainComposer({
                                     }}
                                   />
                                 </label>
-                                <button
+                                {variant !== "advertising" && <><button
                                   type="button"
                                   disabled={position === 0}
                                   onClick={() => {
@@ -604,7 +606,7 @@ export function ChainComposer({
                                   }}
                                 >
                                   Позже
-                                </button>
+                                </button></>}
                                 <button
                                   type="button"
                                   onClick={() =>
@@ -628,10 +630,10 @@ export function ChainComposer({
                       </div>
                       {!complex && (
                         <label className="file-action file-action-add">
-                          Добавить файлы
+                          {variant === "advertising" ? "Добавить файл" : "Добавить файлы"}
                           <input
                             type="file"
-                            multiple
+                            multiple={variant !== "advertising"}
                             onChange={(e) => {
                               const files = Array.from(e.target.files || []);
                               e.target.value = "";
@@ -640,7 +642,7 @@ export function ChainComposer({
                           />
                         </label>
                       )}
-                      <small>Можно выбрать несколько файлов сразу. До {maxFiles} файлов на цепочку, до 20 МБ каждый; другие форматы отправляются как документы.</small>
+                      <small>{variant === "advertising" ? "Максимум один файл до 20 МБ." : `Можно выбрать несколько файлов сразу. До ${maxFiles} файлов на цепочку, до 20 МБ каждый; другие форматы отправляются как документы.`}</small>
                       {uploadingStep === index && uploadProgress && <p className="media-upload-progress" role="status"><span className="media-upload-spinner" aria-hidden="true"/>{uploadProgress}</p>}
                     </section>
                     <KeyboardEditor
@@ -670,7 +672,7 @@ export function ChainComposer({
                         }
                       />
                     )}
-                    <div className="composer-actions">
+                    {variant !== "advertising" && <div className="composer-actions">
                       <button
                         type="button"
                         disabled={
@@ -713,7 +715,7 @@ export function ChainComposer({
                       >
                         Удалить сообщение
                       </button>
-                    </div>
+                    </div>}
                   </fieldset>
                 )}
                 {uploading && active === index && (

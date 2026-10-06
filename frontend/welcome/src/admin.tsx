@@ -3,6 +3,7 @@ import { adminApi, subscribeAdminPending } from "./api";
 import { AdminDashboard } from "./admin-dashboard";
 import { AdminViewAccounts } from "./admin-view-accounts";
 
+const AdminAdvertising = React.lazy(() => import("./admin-advertising"));
 const AdminCatalog = React.lazy(() => import("./admin-catalog").then(module => ({default:module.AdminCatalog})));
 
 type Section = "Обзор" | "Пользователи" | "Инвойсы" | "Кампании" | "Видеообучение" | "Коммуникации" | "Реклама" | "Тарифы" | "Шаблоны" | "GramlyView";
@@ -28,7 +29,7 @@ const sections:Array<{name:Section;label:string;hint:string}> = [
   {name:"Видеообучение",label:"Видеообучение",hint:"Короткие уроки внутри продукта"},
   {name:"Шаблоны",label:"Шаблоны цепочек",hint:"Каталог, версии и публикация"},
   {name:"Коммуникации",label:"Коммуникации",hint:"Объявления внутри бота"},
-  {name:"Реклама",label:"Free-реклама",hint:"Креативы, показы и клики"},
+  {name:"Реклама",label:"Реклама",hint:"Сообщение после приветствий"},
   {name:"Тарифы",label:"Настройки тарифов",hint:"Цены и способы оплаты"},
 ];
 const learningChapterNames:Record<string,string> = {
@@ -46,7 +47,7 @@ const sectionCopy:Record<Section,{eyebrow:string;title:string;body:string;steps:
   "Кампании":{eyebrow:"ACQUISITION",title:"Рекламные кампании",body:"Создавайте отдельную Telegram deep link для каждого размещения. Gramly фиксирует последний действующий переход до оплаты и сохраняет выручку со всех последующих продлений.",steps:["Задайте период и окно атрибуции","Передайте непрозрачную ссылку площадке","Сравнивайте клики, оплаты и активных клиентов"]},
   "Видеообучение":{eyebrow:"LEARNING",title:"Видеообучение",body:"Управляйте короткими уроками, которые доступны в owner-боте, Mini App и на лендинге. Неактивный ролик остаётся в истории, но не показывается пользователям.",steps:["Загрузите ролик на управляемый HTTPS-ресурс","Добавьте обложку и конкретное название","Проверьте ролик перед публикацией"]},
   "Коммуникации":{eyebrow:"MESSAGING",title:"Объявления",body:"Объявления доставляются выбранной аудитории один раз с повтором при временной ошибке.",steps:["Выберите аудиторию Free, Business или всех","Укажите точное время старта","Проверьте текст и ссылку перед запуском"]},
-  "Реклама":{eyebrow:"FREE MONETISATION",title:"Реклама в Free-приветствиях",body:"Активные креативы выбираются случайно с учётом веса и добавляются в конец приветствия Free-пользователей. Здесь видны только реальные показы и зарегистрированные переходы.",steps:["Вес задаёт относительную частоту показа","CTA и URL заполняются только вместе","Отключайте креатив вместо удаления истории"]},
+  "Реклама":{eyebrow:"",title:"Реклама после приветствий",body:"Выберите одно сообщение для Free и Business. Оно отправится последним после успешного приветствия через клиентские боты.",steps:[]},
   "Тарифы":{eyebrow:"BILLING",title:"Тарифы и платёжный контур",body:"Управляйте ценой Business и доступными способами оплаты. Checkout включается только при полной конфигурации; статусы секретов показывают готовность, но никогда не раскрывают значения.",steps:["RUB используется для Crypto Pay","XTR — цена Telegram Stars","Referral base фиксирует базу партнёрской комиссии"]},
 };
 
@@ -156,7 +157,7 @@ function ContentAdmin({content,reload,submit}:{content:any;reload():Promise<void
 
 function Communications({content,reload,submit}:{content:any;reload():Promise<void>;submit(e:React.FormEvent<HTMLFormElement>,path:string):Promise<void>}){const toggle=async(type:string,id:number,active:boolean)=>{await adminApi(`/resources/${type}/${id}/active`,{method:"POST",body:JSON.stringify({is_active:!active})});await reload()};return <div className="admin-grid"><form onSubmit={e=>void submit(e,"/announcements")}><h2>Новое объявление</h2><p>Сообщение попадёт в надёжную очередь и будет доставлено один раз.</p><Field label="Заголовок" help="Коротко назовите изменение или событие."><input name="title" required/></Field><Field label="Текст" help="До 4096 символов, без HTML."><textarea name="body" required/></Field><Field label="Аудитория" help="Кому будет назначена доставка."><select name="audience"><option value="all">Все</option><option value="free">Только Free</option><option value="business">Только Business</option></select></Field><Field label="Начало" help="Локальное время браузера будет переведено в UTC."><input name="starts_at" type="datetime-local" required/></Field><Field label="Текст кнопки" help="Оставьте оба поля пустыми, если кнопка не нужна."><input name="button_text"/></Field><Field label="URL кнопки" help="Публичная HTTPS-ссылка."><input name="button_url" type="url"/></Field><button className="button acid">Запланировать</button></form><div className="records">{content?.announcements?.map((item:any)=><article key={item.id}><header><div><strong>{item.title}</strong><span>{item.audience} · {formatDate(item.starts_at)}</span></div><Toggle active={item.is_active} onClick={()=>void toggle("announcement",item.id,item.is_active)}/></header><p>{item.body}</p></article>)}</div></div>}
 
-function Advertising({ads,reload,submit}:{ads:any;reload():Promise<void>;submit(e:React.FormEvent<HTMLFormElement>,path:string):Promise<void>}){const toggle=async(id:number,active:boolean)=>{await adminApi(`/resources/advertising/${id}/active`,{method:"POST",body:JSON.stringify({is_active:!active})});await reload()};const impressions=(ads?.creatives||[]).reduce((n:number,item:any)=>n+item.impressions,0);const clicks=(ads?.creatives||[]).reduce((n:number,item:any)=>n+item.clicks,0);return <><div className="control-metrics secondary"><Metric label="Креативы" value={ads?.creatives?.length||0}/><Metric label="Активные" value={ads?.creatives?.filter((x:any)=>x.is_active).length||0}/><Metric label="Показы" value={impressions}/><Metric label="CTR" value={impressions?`${(clicks/impressions*100).toFixed(1)}%`:"0%"}/></div><div className="admin-grid"><form onSubmit={e=>void submit(e,"/advertising")}><h2>Новый Free-креатив</h2><p>Текст добавится в конец реального приветственного сообщения.</p><Field label="Внутреннее название" help="Видно только владельцам продукта."><input name="name" required/></Field><Field label="Рекламный текст" help="Короткий самостоятельный оффер без вводящих в заблуждение обещаний."><textarea name="text" required/></Field><Field label="CTA" help="Подпись кнопки; заполняется вместе с URL."><input name="cta_text"/></Field><Field label="CTA URL" help="HTTPS-ссылка для учёта переходов."><input name="cta_url" type="url"/></Field><Field label="Вес" help="Относительная частота: 2 показывается примерно вдвое чаще 1."><input name="weight" type="number" min="1" max="1000" defaultValue="1"/></Field><input name="is_active" type="hidden" value="true"/><button className="button acid">Добавить креатив</button></form><div className="records">{ads?.creatives?.map((item:any)=><article key={item.id}><header><div><strong>{item.name}</strong><span>{item.impressions} показов · {item.clicks} кликов · вес {item.weight}</span></div><Toggle active={item.is_active} onClick={()=>void toggle(item.id,item.is_active)}/></header><p>{item.text}</p></article>)}</div></div></>}
+
 
 type Campaign = {id:number;name:string;starts_at:string;ends_at:string|null;attribution_window_days:number;is_active:boolean;deep_link:string;metrics:{clicks:number;unique_visitors:number;new_free:number;paid_clients:number;active_clients:number;revenue_rub:string;click_to_paid_percent:number}};
 
@@ -175,7 +176,6 @@ export function AdminApp(){
   const [ownerSegment,setOwnerSegment]=useState("all");
   const [invoiceStatusFilter,setInvoiceStatusFilter]=useState("active");
   const [content,setContent]=useState<any>(null);
-  const [ads,setAds]=useState<any>(null);
   const [plans,setPlans]=useState<any>(null);
   const [readiness,setReadiness]=useState<any>(null);
   const [requiredChannel,setRequiredChannel]=useState<any>(null);
@@ -202,11 +202,7 @@ export function AdminApp(){
         const [c,channel]=await Promise.all([adminApi<any>("/content"),
           ...(section==="Коммуникации"?[adminApi<any>("/required-channel")]:[])]);
         if(current===reloadVersion.current){setContent(c);if(channel)setRequiredChannel(channel)}
-      } else if(section==="Реклама") {
-        const result=await adminApi<any>("/advertising");
-        if(current===reloadVersion.current)setAds(result);
-      }
-      else if(section==="Тарифы") {
+      } else if(section==="Тарифы") {
         const [p,r]=await Promise.all([adminApi<any>("/plans"),adminApi<any>("/payments/readiness")]);
         if(current===reloadVersion.current){setPlans(p);setReadiness(r)}
       }
@@ -214,7 +210,7 @@ export function AdminApp(){
     }catch(e){if(current===reloadVersion.current)setError((e as Error).message)}
     finally{if(current===reloadVersion.current)setSectionBusy(false)}
   };
-  useEffect(()=>{if(["Видеообучение","Коммуникации","Реклама","Тарифы"].includes(section))void reload();return()=>{reloadVersion.current++}},[section]);
+  useEffect(()=>{if(["Видеообучение","Коммуникации","Тарифы"].includes(section))void reload();return()=>{reloadVersion.current++}},[section]);
   useEffect(()=>{
     if(section!=="Обзор")return;
     let current=true;setDashboardBusy(true);setDashboardError("");
@@ -233,7 +229,7 @@ export function AdminApp(){
     try{await adminApi(path,{method:"POST",body:JSON.stringify(body)});target.reset();await reload()}
     catch(e){setError((e as Error).message)}
   };
-  const resourceSection=["Видеообучение","Коммуникации","Реклама","Тарифы"].includes(section);
-  const ready=section==="Видеообучение"?!!content:section==="Коммуникации"?!!content&&!!requiredChannel:section==="Реклама"?!!ads:section==="Тарифы"?!!plans&&!!readiness:true;
-  return <div className="admin-shell control-v2"><div className={`admin-network-progress ${networkBusy?"visible":""}`} aria-hidden="true"/><aside><Logo/><nav>{sections.map(item=><button className={section===item.name?"active":""} onClick={()=>{const leave=()=>{if(item.name==="Пользователи")setOwnerSegment("all");if(item.name==="Инвойсы")setInvoiceStatusFilter("active");setSection(item.name)};leaveGuard.current?leaveGuard.current(leave):leave()}} key={item.name}><b>{item.label}</b><small>{item.hint}</small></button>)}</nav><div className="secure"><i/>SSO · Authentik<br/><small>Доступ по группам</small></div></aside><main>{error&&<ErrorBox message={error} onClose={()=>setError("")}/>}<SectionIntro section={section}/>{resourceSection&&sectionBusy&&<div className="admin-loading" role="status"><span className="admin-loading-spinner" aria-hidden="true"/>Загружаем раздел…</div>}{resourceSection&&!ready&&!sectionBusy&&error&&<button className="button ghost" onClick={()=>void reload()}>Повторить загрузку</button>}{section==="Шаблоны"&&<Suspense fallback={<div className="admin-loading" role="status"><span className="admin-loading-spinner" aria-hidden="true"/>Открываем редактор шаблонов…</div>}><AdminCatalog onLeaveGuard={guard=>{leaveGuard.current=guard}}/></Suspense>}{section==="GramlyView"&&<AdminViewAccounts/>}{section==="Обзор"&&<AdminDashboard data={dashboard} days={days} setDays={setDays} busy={dashboardBusy} error={dashboardError} retry={()=>setDashboardRefresh(value=>value+1)} openOwners={segment=>{setOwnerSegment(segment);setSection("Пользователи")}} openInvoices={status=>{setInvoiceStatusFilter(status);setSection("Инвойсы")}}/>} {section==="Пользователи"&&<Owners refreshToken={refreshToken} initialSegment={ownerSegment}/>} {section==="Инвойсы"&&<Invoices initialStatus={invoiceStatusFilter}/>} {section==="Кампании"&&<Campaigns/>} {section==="Видеообучение"&&ready&&<ContentAdmin content={content} reload={reload} submit={submit}/>} {section==="Коммуникации"&&ready&&<><RequiredChannel value={requiredChannel} reload={reload}/><Communications content={content} reload={reload} submit={submit}/></>} {section==="Реклама"&&ready&&<Advertising ads={ads} reload={reload} submit={submit}/>} {section==="Тарифы"&&ready&&<><button className="button ghost" onClick={()=>{setInvoiceStatusFilter("paid");setSection("Инвойсы")}}>Открыть оплаченные инвойсы</button><Plans plans={plans} readiness={readiness} reload={reload}/></>}</main></div>
+  const resourceSection=["Видеообучение","Коммуникации","Тарифы"].includes(section);
+  const ready=section==="Видеообучение"?!!content:section==="Коммуникации"?!!content&&!!requiredChannel:section==="Тарифы"?!!plans&&!!readiness:true;
+  return <div className="admin-shell control-v2"><div className={`admin-network-progress ${networkBusy?"visible":""}`} aria-hidden="true"/><aside><Logo/><nav>{sections.map(item=><button className={section===item.name?"active":""} onClick={()=>{const leave=()=>{if(item.name==="Пользователи")setOwnerSegment("all");if(item.name==="Инвойсы")setInvoiceStatusFilter("active");setSection(item.name)};leaveGuard.current?leaveGuard.current(leave):leave()}} key={item.name}><b>{item.label}</b><small>{item.hint}</small></button>)}</nav><div className="secure"><i/>SSO · Authentik<br/><small>Доступ по группам</small></div></aside><main>{error&&<ErrorBox message={error} onClose={()=>setError("")}/>}<SectionIntro section={section}/>{resourceSection&&sectionBusy&&<div className="admin-loading" role="status"><span className="admin-loading-spinner" aria-hidden="true"/>Загружаем раздел…</div>}{resourceSection&&!ready&&!sectionBusy&&error&&<button className="button ghost" onClick={()=>void reload()}>Повторить загрузку</button>}{section==="Шаблоны"&&<Suspense fallback={<div className="admin-loading" role="status"><span className="admin-loading-spinner" aria-hidden="true"/>Открываем редактор шаблонов…</div>}><AdminCatalog onLeaveGuard={guard=>{leaveGuard.current=guard}}/></Suspense>}{section==="GramlyView"&&<AdminViewAccounts/>}{section==="Обзор"&&<AdminDashboard data={dashboard} days={days} setDays={setDays} busy={dashboardBusy} error={dashboardError} retry={()=>setDashboardRefresh(value=>value+1)} openOwners={segment=>{setOwnerSegment(segment);setSection("Пользователи")}} openInvoices={status=>{setInvoiceStatusFilter(status);setSection("Инвойсы")}}/>} {section==="Пользователи"&&<Owners refreshToken={refreshToken} initialSegment={ownerSegment}/>} {section==="Инвойсы"&&<Invoices initialStatus={invoiceStatusFilter}/>} {section==="Кампании"&&<Campaigns/>} {section==="Видеообучение"&&ready&&<ContentAdmin content={content} reload={reload} submit={submit}/>} {section==="Коммуникации"&&ready&&<><RequiredChannel value={requiredChannel} reload={reload}/><Communications content={content} reload={reload} submit={submit}/></>} {section==="Реклама"&&<Suspense fallback={<p role="status">Открываем редактор рекламы…</p>}><AdminAdvertising onLeaveGuard={guard=>{leaveGuard.current=guard}}/></Suspense>} {section==="Тарифы"&&ready&&<><button className="button ghost" onClick={()=>{setInvoiceStatusFilter("paid");setSection("Инвойсы")}}>Открыть оплаченные инвойсы</button><Plans plans={plans} readiness={readiness} reload={reload}/></>}</main></div>
 }
