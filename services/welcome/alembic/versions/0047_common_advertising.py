@@ -18,6 +18,7 @@ def upgrade() -> None:
         ON CONFLICT (key) DO NOTHING""")
     # Older event workers must not append weighted ads during the rolling release.
     # Already scheduled operations and historical impressions remain unchanged.
+    op.execute("ALTER TABLE ad_creative ALTER COLUMN is_active SET DEFAULT false")
     op.execute("UPDATE ad_creative SET is_active = false WHERE is_active")
     op.execute("ALTER TABLE ad_creative ADD CONSTRAINT ck_ad_creative_legacy_inactive CHECK (NOT is_active)")
 
