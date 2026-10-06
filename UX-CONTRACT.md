@@ -45,3 +45,11 @@
 - New welcome deliveries snapshot the selected message and links. Edits, selection changes and disabling do not change queued operations.
 - Advertising is hidden from customer previews and follows only successful client welcome operations. Its failure does not make the client greeting unsuccessful.
 - Statistics describe deliveries and tracked button transitions, never reads. Editor conflicts preserve local changes.
+
+### Canonical UI Map — advertising and template editing
+
+| Capability | Canonical owner | Source of truth | Allowed variants | Verification |
+|---|---|---|---|---|
+| Form | `ChainComposer`, `RichEditor` and shared media/keyboard controls | Existing template editor | chain / advertising (one message and file, no delays) | welcome-admin-advertising.spec.js, welcome-admin-catalog.spec.js |
+| Select/Listbox | Native HTML select | Existing template and keyboard editors | statistics period / keyboard action | browser keyboard and editor tests |
+| CRUD | `adminApi`, revision checks and `ExitDialog` | Admin template workflow and API contracts | create / edit / conflict / leave | welcome-admin-advertising.spec.js and PostgreSQL conflict tests |
