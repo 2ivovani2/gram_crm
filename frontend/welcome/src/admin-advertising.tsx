@@ -94,7 +94,7 @@ export default function AdminAdvertising({ onLeaveGuard }: { onLeaveGuard: (guar
       <div className="composer-actions">
         <label><input type="checkbox" checked={data.state.enabled} disabled={busy || loading || !data.state.creative_id}
           onChange={e => void configure({ enabled: e.target.checked })}/> Общая отправка: {data.state.enabled ? "включена" : "выключена"}</label>
-        <label>Период статистики <select value={days} onChange={e => setDays(Number(e.target.value))}>
+        <label>Период статистики <select value={days} disabled={busy} onChange={e => setDays(Number(e.target.value))}>
           <option value={7}>7 дней</option><option value={30}>30 дней</option><option value={0}>Всё время</option></select></label>
         <button className="button ghost" disabled={busy || uploading} onClick={() => requestLeave(() => replace(fresh()))}>Новое сообщение</button>
       </div>

@@ -5,12 +5,14 @@ test.skip(!process.env.WELCOME_CATALOG_TEST_URL, "Local Welcome server required"
 for (const width of [390, 430, 1440]) test(`advertising editor, single choice, toggle and conflict ${width}`, async ({ page }) => {
   await page.setViewportSize({ width, height: 932 });
   let state = { enabled: false, creative_id: null, revision: 0 }, items = [], failLoad = true, failEdit = false;
+  let stateGate = null;
   const stats = { sent: 20, scheduled: 1, processing: 1, retry: 1, failed: 2, cancelled: 3,
     clicks: 6, clicked_deliveries: 4, ctr: .2, last_sent_at: null, buttons: [] };
   await page.route("https://fonts.googleapis.com/**", route => route.fulfill({ contentType: "text/css", body: "" }));
   await page.route("**/api/admin/v1/**", async route => {
     const path = new URL(route.request().url()).pathname.replace("/api/admin/v1", "");
     if (path === "/advertising/state") {
+      if (stateGate) await stateGate;
       const payload = route.request().postDataJSON();
       expect(payload.expected_revision).toBe(state.revision);
       state = { enabled: payload.enabled, creative_id: payload.creative_id, revision: state.revision + 1 };
@@ -63,7 +65,11 @@ for (const width of [390, 430, 1440]) test(`advertising editor, single choice, t
   await page.getByRole("button", { name: "Сохранить сообщение", exact: true }).click();
   await expect(page.getByText("Отправлено: 20", { exact: false })).toBeVisible();
   await expect(page.getByRole("checkbox", { name: "Общая отправка: выключена" })).toBeDisabled();
+  let finishStateSave;
+  stateGate = new Promise(resolve => { finishStateSave = resolve; });
   await page.getByRole("radio", { name: "Общее сообщение", exact: true }).check();
+  await expect(page.getByRole("combobox", { name: "Период статистики" })).toBeDisabled();
+  finishStateSave(); stateGate = null;
   await page.getByRole("checkbox", { name: "Общая отправка: выключена" }).check();
   await expect(page.getByRole("checkbox", { name: "Общая отправка: включена" })).toBeChecked();
   // Create a second saved message; creation must not select or activate it.
