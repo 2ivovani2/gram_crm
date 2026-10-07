@@ -69,21 +69,24 @@ export function FlowEditor({
     setLoaded((n) => n + 1);
     setConflict(false);
   };
-  const load = async () => {
+  const load = async (isCurrent = () => true) => {
     setBusy(true);
     setError("");
     try {
       const next = await api<Document>(`/editor/flows/${flow.id}`);
+      if (!isCurrent()) return;
       apply(next);
       setChannels(next.flow.channel_ids);
     } catch (e) {
-      setError((e as Error).message);
+      if (isCurrent()) setError((e as Error).message);
     } finally {
-      setBusy(false);
+      if (isCurrent()) setBusy(false);
     }
   };
   useEffect(() => {
-    void load();
+    let active = true;
+    void load(() => active);
+    return () => { active = false; };
   }, [flow.id]);
   useEffect(() => {
     if (!dirty) return;

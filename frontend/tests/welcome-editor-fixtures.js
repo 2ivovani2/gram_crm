@@ -24,6 +24,7 @@ export async function ownerSetup(
     maxSteps = 5,
     maxFiles = 5,
     initialSteps = 1,
+    firstEditorLoadBarrier = null,
   } = {},
 ) {
   await page.route("https://fonts.googleapis.com/**", (route) =>
@@ -32,6 +33,7 @@ export async function ownerSetup(
   const saves = [],
     launches = [];
   const mutations = [];
+  let editorLoads = 0;
   let sessionNumber = 0;
   async function rotateSession() {
     const value = `session-${++sessionNumber}`;
@@ -155,7 +157,10 @@ export async function ownerSetup(
         name: doc.flow.name,
         kind: "welcome",
       };
-    else if (path === "/editor/flows/100") body = doc;
+    else if (path === "/editor/flows/100") {
+      if (++editorLoads === 1 && firstEditorLoadBarrier) await firstEditorLoadBarrier;
+      body = doc;
+    }
     else if (path === "/editor/drafts/101" && request.method() === "PUT") {
       const data = request.postDataJSON();
       saves.push({ key: request.headers()["idempotency-key"], data });

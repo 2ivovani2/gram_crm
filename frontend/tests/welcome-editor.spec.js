@@ -17,6 +17,23 @@ test("Business editor saves ten welcome messages and prevents an eleventh", asyn
   expect(saves[0].data.steps).toHaveLength(10);
 });
 
+test("a late initial document response preserves uploaded files", async ({ page }) => {
+  let release;
+  const firstEditorLoadBarrier = new Promise(resolve => { release = resolve; });
+  const { saves } = await ownerSetup(page, { firstEditorLoadBarrier });
+  await page.getByLabel("Добавить файлы", { exact: true }).setInputFiles({
+    name: "photo.png", mimeType: "image/png", buffer: png,
+  });
+  await expect(page.locator(".media-item")).toHaveCount(1);
+  const lateResponse = page.waitForResponse(response => response.url().endsWith("/editor/flows/100"));
+  release();
+  await lateResponse;
+  await page.evaluate(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  await expect(page.locator(".media-item")).toHaveCount(1);
+  await page.getByRole("button", { name: "Сохранить черновик", exact: true }).click();
+  expect(saves[0].data.steps[0].attachments).toHaveLength(1);
+});
+
 test("Business editor keeps ten files and rejects the eleventh", async ({ page }) => {
   test.setTimeout(60_000);
   const { saves, mutations } = await ownerSetup(page, { maxSteps: 10, maxFiles: 10 });
