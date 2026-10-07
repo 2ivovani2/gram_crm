@@ -118,7 +118,7 @@ async def test_single_analysis_returns_text_without_automatic_image(monkeypatch:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("pending_action", ["network_picture", "collection_name", "cpm:-10042"])
+@pytest.mark.parametrize("pending_action", ["network_picture", "collection_name", "cpm:-10042", "collection_add:1"])
 async def test_channel_link_starts_analysis_from_any_text_state(
     monkeypatch: pytest.MonkeyPatch, pending_action: str,
 ) -> None:
@@ -138,7 +138,8 @@ async def test_channel_link_starts_analysis_from_any_text_state(
     clear = AsyncMock()
     promo = AsyncMock()
     cpm = AsyncMock(return_value=False)
-    collection = AsyncMock(return_value=False)
+    adding = pending_action.startswith("collection_add:")
+    collection = AsyncMock(return_value=adding)
     monkeypatch.setattr(view_bot, "session_factory", lambda: Session())
     monkeypatch.setattr(view_bot, "owner_from_telegram", AsyncMock(return_value=SimpleNamespace(id=7)))
     monkeypatch.setattr(view_bot, "_gate", AsyncMock(return_value=True))
@@ -152,6 +153,13 @@ async def test_channel_link_starts_analysis_from_any_text_state(
         "chat": {"id": 42},
         "text": "https://t.me/channel1",
     }})
+    if adding:
+        collection.assert_awaited_once_with(42, 7, "https://t.me/channel1")
+        analyze.assert_not_awaited()
+        clear.assert_not_awaited()
+        promo.assert_not_awaited()
+        cpm.assert_not_awaited()
+        return
     clear.assert_awaited_once_with(7)
     analyze.assert_awaited_once_with(42, 7, "https://t.me/channel1")
     promo.assert_awaited_once_with(42)

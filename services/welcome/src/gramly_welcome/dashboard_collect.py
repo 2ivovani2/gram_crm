@@ -169,9 +169,9 @@ async def sample(session: AsyncSession, product: str, block: str, params: dict[s
             "clicked_deliveries": clicked,
             "ctr": 100 * clicked / sent if sent else None,
         }
-    from .admin_api import _dashboard_uncached
+    from .admin_dashboard_metrics import legacy_dashboard
 
-    return await _dashboard_uncached(None, session, int(params["days"]))  # type: ignore[arg-type]
+    return await legacy_dashboard(session, int(params["days"]))
 
 
 async def publish(sessions: Any, redis: Any, key: str, data: dict[str, Any], now: datetime) -> None:

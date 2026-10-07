@@ -2024,6 +2024,8 @@ async def _process_view_update(payload: dict[str, Any]) -> None:
         async with session_factory() as session:
             state = await session.get(ViewUserState, owner_id)
             pending_action = state.pending_action if state else ""
+        if pending_action.startswith("collection_add:") and await _handle_collection_text(chat_id, owner_id, query):
+            return
         if parse_targets(query):
             await _clear_pending_action(owner_id)
             successful_ids = await _analyze(chat_id, owner_id, query)

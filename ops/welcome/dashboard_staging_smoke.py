@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import httpx
+from aiogram.enums import ChatType
 from gramly_welcome import (
     dashboard_collect,
     dashboard_snapshots,
@@ -133,7 +134,17 @@ async def main():
                 raise ValueError("synthetic bad target")
             return (-1001, username, "synthetic", 100, now)
 
-        fake = SimpleNamespace(answer_callback_query=AsyncMock())
+        fake = SimpleNamespace(
+            answer_callback_query=AsyncMock(),
+            get_chat=AsyncMock(
+                return_value=SimpleNamespace(
+                    type=ChatType.CHANNEL,
+                    id=-1003,
+                    username="channelthree",
+                    title="synthetic",
+                )
+            ),
+        )
         with ExitStack() as patches:
             for module in (view_bot, view_analysis):
                 patches.enter_context(patch.object(module, "session_factory", sessions))
@@ -235,7 +246,20 @@ async def main():
             available.return_value = True
             await update_view(1, "@channelone", attempt=2)
             await update_view(12, "@channelone", reset=False)
+            async with sessions() as s, s.begin():
+                await s.execute(
+                    update(ViewUserState)
+                    .where(ViewUserState.owner_id == 1)
+                    .values(pending_action="collection_add:1")
+                )
+            await update_view(13, "@channelthree")
             async with sessions() as s:
+                assert await s.scalar(
+                    select(ViewCollectionItem.id).where(
+                        ViewCollectionItem.collection_id == 1,
+                        ViewCollectionItem.channel_id == -1003,
+                    )
+                )
                 receipts = list(
                     await s.scalars(
                         select(ViewAnalysisRequest).order_by(
@@ -264,7 +288,7 @@ async def main():
                 "channel",
                 "channel",
             ]
-            checks += 9
+            checks += 10
         maxima = {}
         for product in ("hello", "view"):
             for days in (7, 30, 90):

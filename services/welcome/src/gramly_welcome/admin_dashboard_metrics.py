@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 
-from sqlalchemy import func, select
+from sqlalchemy import case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.selectable import Select
 
 from .audience import reachable_contacts as reachable_contacts
+from .business_metrics import live_business_metrics
 from .models import (
     Channel,
     Contact,
@@ -21,7 +22,10 @@ from .models import (
     ManagedBot,
     Owner,
     Payment,
+    Plan,
     SubscriberChallenge,
+    Subscription,
+    WeeklyBusinessSnapshot,
 )
 
 
@@ -226,3 +230,128 @@ async def product_dashboard_metrics(
             "new_consents": [{"date": str(day), "count": int(count)} for day, count in consents_daily],
         },
     }
+
+
+async def legacy_dashboard(
+    session: AsyncSession,
+    days: int = 30,
+) -> dict[str, object]:
+    days = max(7, min(days, 90))
+    as_of = datetime.now(UTC)
+    since = as_of - timedelta(days=days)
+    owners_total = int(await session.scalar(select(func.count(Owner.id))) or 0)
+    owners_new = int(await session.scalar(select(func.count(Owner.id)).where(Owner.created_at >= since)) or 0)
+    owners_active = int(
+        await session.scalar(select(func.count(Owner.id)).where(Owner.last_seen_at >= since)) or 0
+    )
+    business_active = int(
+        await session.scalar(
+            select(func.count(Subscription.id))
+            .join(Plan, Plan.id == Subscription.plan_id)
+            .where(
+                Plan.slug == "business",
+                Subscription.status == "active",
+                or_(Subscription.ends_at.is_(None), Subscription.ends_at > datetime.now(UTC)),
+            )
+        )
+        or 0
+    )
+    bot_count = int(
+        await session.scalar(select(func.count(ManagedBot.id)).where(ManagedBot.is_active.is_(True))) or 0
+    )
+    channel_count = int(
+        await session.scalar(select(func.count(Channel.id)).where(Channel.is_active.is_(True))) or 0
+    )
+    contact_count = int(await session.scalar(select(func.count(Contact.id))) or 0)
+    delivery_rows = (
+        await session.execute(
+            select(FlowDelivery.status, func.count(FlowDelivery.id))
+            .where(FlowDelivery.created_at >= since)
+            .group_by(FlowDelivery.status)
+        )
+    ).all()
+    deliveries = {str(status): int(count) for status, count in delivery_rows}
+    paid = (
+        await session.execute(
+            select(func.count(Payment.id), func.coalesce(func.sum(Payment.amount_rub), 0)).where(
+                Payment.status == "paid", Payment.paid_at >= since
+            )
+        )
+    ).one()
+    owner_series = (
+        await session.execute(
+            select(func.date(Owner.created_at), func.count(Owner.id))
+            .where(Owner.created_at >= since)
+            .group_by(func.date(Owner.created_at))
+            .order_by(func.date(Owner.created_at))
+        )
+    ).all()
+    delivery_series = (
+        await session.execute(
+            select(
+                func.date(FlowDelivery.created_at),
+                func.count(FlowDelivery.id),
+                func.sum(case((FlowDelivery.status.in_(("failed", "partial", "unreachable")), 1), else_=0)),
+            )
+            .where(FlowDelivery.created_at >= since)
+            .group_by(func.date(FlowDelivery.created_at))
+            .order_by(func.date(FlowDelivery.created_at))
+        )
+    ).all()
+    payment_series = (
+        await session.execute(
+            select(func.date(Payment.paid_at), func.coalesce(func.sum(Payment.amount_rub), 0))
+            .where(Payment.status == "paid", Payment.paid_at >= since)
+            .group_by(func.date(Payment.paid_at))
+            .order_by(func.date(Payment.paid_at))
+        )
+    ).all()
+    commercial_metrics = await live_business_metrics(session)
+    weekly_snapshots = list(
+        (
+            await session.scalars(
+                select(WeeklyBusinessSnapshot)
+                .order_by(WeeklyBusinessSnapshot.week_start.desc())
+                .limit(16)
+            )
+        ).all()
+    )
+    product_metrics = await product_dashboard_metrics(session, as_of=as_of, since=since)
+    return {
+        "as_of": as_of.isoformat(),
+        "period_start": since.isoformat(),
+        "period_end": as_of.isoformat(),
+        "weekly_start": (as_of - timedelta(days=7)).isoformat(),
+        **product_metrics,
+        "range_days": days,
+        "owners": {"total": owners_total, "new": owners_new, "active": owners_active},
+        "business_active": business_active,
+        "infrastructure": {"bots": bot_count, "channels": channel_count, "contacts": contact_count},
+        "deliveries": deliveries,
+        "payments": {"count": int(paid[0]), "rub": str(paid[1])},
+        "commercial": {
+            key: str(value) if isinstance(value, Decimal) else value
+            for key, value in commercial_metrics.items()
+        },
+        "weekly_snapshots": [
+            {
+                "week_start": str(row.week_start),
+                "calculation_price_rub": str(row.calculation_price_rub),
+                "active_paid_clients": row.active_paid_clients,
+                "first_paid_30d": row.first_paid_30d,
+                "churned_7d": row.churned_7d,
+                "weekly_revenue_run_rate_rub": str(row.weekly_revenue_run_rate_rub),
+            }
+            for row in reversed(weekly_snapshots)
+        ],
+        "series": {
+            "owners": [{"date": str(day), "value": int(value)} for day, value in owner_series],
+            "deliveries": [
+                {"date": str(day), "total": int(total), "failed": int(failed or 0)}
+                for day, total, failed in delivery_series
+            ],
+            "payments": [{"date": str(day), "rub": str(value)} for day, value in payment_series],
+        },
+    }
+
+
