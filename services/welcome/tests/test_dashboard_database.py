@@ -10,7 +10,7 @@ from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from gramly_welcome import dashboard_snapshots
-from gramly_welcome.dashboard_collect import period, publish, sample
+from gramly_welcome.dashboard_collect import QUERIES, period, publish, sample
 
 pytestmark = pytest.mark.skipif(not os.getenv("WELCOME_TEST_DATABASE_URL"), reason="PostgreSQL required")
 
@@ -48,6 +48,12 @@ async def test_snapshot_sql_and_fifty_fallback_readers(monkeypatch: pytest.Monke
                                 {"since": period(days, now), "until": now, "days": days, "product": product},
                             )
                         assert isinstance(result, dict)
+                        if block == "usage":
+                            params = {"since": period(days, now), "until": now}
+                            expected = [dict(row) for row in (await session.execute(text(QUERIES[product + "_usage"]), params)).mappings()]
+                            def ordered(values: list[dict[str, Any]]) -> list[dict[str, Any]]:
+                                return sorted(values, key=lambda entry: (entry.get("kind", ""), entry["status"]))
+                            assert ordered(result["totals"]) == ordered(expected)
         from unittest.mock import AsyncMock
 
         cache = AsyncMock()

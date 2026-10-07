@@ -6,7 +6,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
-from sqlalchemy import and_, case, func, or_, select
+from sqlalchemy import and_, case, exists, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
@@ -138,19 +138,24 @@ async def product_dashboard_metrics(
         ) or 0
     )
     published_version = aliased(ContentFlowVersion)
+    # Existence is an owner milestone; do not enumerate their entire delivery history.
     with_delivery = int(
         await session.scalar(
-            select(func.count(func.distinct(ManagedBot.owner_id)))
-            .join(FlowDelivery, FlowDelivery.bot_id == ManagedBot.id)
-            .join(Channel, Channel.id == FlowDelivery.channel_id)
-            .join(ContentFlowVersion, ContentFlowVersion.id == FlowDelivery.version_id)
-            .join(ContentFlow, ContentFlow.id == ContentFlowVersion.flow_id)
-            .join(published_version, published_version.flow_id == ContentFlow.id)
-            .where(
-                ManagedBot.is_active.is_(True), Channel.is_active.is_(True),
-                FlowDelivery.status == "completed", ContentFlow.is_active.is_(True),
-                published_version.status == "published",
-                ContentFlow.kind == "welcome",
+            select(func.count(func.distinct(ManagedBot.owner_id))).where(
+                ManagedBot.is_active.is_(True),
+                exists(
+                    select(FlowDelivery.id)
+                    .join(Channel, Channel.id == FlowDelivery.channel_id)
+                    .join(ContentFlowVersion, ContentFlowVersion.id == FlowDelivery.version_id)
+                    .join(ContentFlow, ContentFlow.id == ContentFlowVersion.flow_id)
+                    .join(published_version, published_version.flow_id == ContentFlow.id)
+                    .where(
+                        FlowDelivery.bot_id == ManagedBot.id, Channel.is_active.is_(True),
+                        FlowDelivery.status == "completed", ContentFlow.is_active.is_(True),
+                        published_version.status == "published", ContentFlow.kind == "welcome",
+                    )
+                    .correlate(ManagedBot)
+                ),
             )
         ) or 0
     )
@@ -375,7 +380,8 @@ def advertising_delivery_status(period: ColumnElement[bool]) -> tuple[Any, Any]:
     calls = (select(AdImpression.id.label("impression_id"),
         func.min(case(*[(DeliveryOperation.status == value, i) for i, value in enumerate(priorities)],
                       else_=4)).label("priority"))
-        .join(DeliveryOperation, ad_operation_condition()).where(period)
+        .join(DeliveryOperation, ad_operation_condition()).where(
+            period, AdImpression.status.notin_(("sent", "failed", "cancelled")))
         .group_by(AdImpression.id).subquery())
     delivery_status = case((AdImpression.status.in_(("sent", "failed", "cancelled")), AdImpression.status),
         *[(calls.c.priority == i, value) for i, value in enumerate(priorities)], else_=AdImpression.status)

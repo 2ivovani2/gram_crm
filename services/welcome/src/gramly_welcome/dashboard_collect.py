@@ -46,7 +46,7 @@ QUERIES = {
     WHERE accepted_at>=:since AND accepted_at<:until GROUP BY kind,status""",
     "view_series": "SELECT "
     + DAY.format(field="accepted_at")
-    + " AS date,kind,status,count(*) AS value FROM view_analysis_request WHERE accepted_at>=:since AND accepted_at<:until GROUP BY 1,2,3 ORDER BY 1",
+    + " AS date,kind,status,count(*) AS value,sum(target_count) AS targets FROM view_analysis_request WHERE accepted_at>=:since AND accepted_at<:until GROUP BY 1,2,3 ORDER BY 1",
     "view_tracking": "SELECT collected_at AS since FROM dashboard_snapshot WHERE key='view:tracking'",
     "payments": """SELECT (SELECT count(*) FROM subscription s JOIN plan p ON p.id=s.plan_id
      WHERE p.slug='business' AND s.status='active' AND (s.ends_at IS NULL OR s.ends_at>:until)) AS business,
@@ -102,10 +102,16 @@ async def sample(session: AsyncSession, product: str, block: str, params: dict[s
             "series": await rows(session, "new_users", params),
         }
     if block == "usage":
-        data: dict[str, Any] = {
-            "totals": await rows(session, product + "_usage", params),
-            "series": await rows(session, product + "_series", params),
-        }
+        series = await rows(session, product + "_series", params)
+        usage_totals: dict[tuple[str, str], dict[str, Any]] = {}
+        for usage_row in series:
+            key = (str(usage_row.get("kind", "")), usage_row["status"])
+            total = usage_totals.setdefault(key, {"status": usage_row["status"], "value": 0})
+            total["value"] += usage_row["value"]
+            if product == "view":
+                total["kind"] = usage_row["kind"]
+                total["targets"] = total.get("targets", 0) + usage_row["targets"]
+        data: dict[str, Any] = {"totals": list(usage_totals.values()), "series": series}
         if product == "hello":
             data.update((await rows(session, "hello_inventory", params))[0])
             data["audience"] = int(
@@ -261,8 +267,9 @@ async def collect() -> None:
                         await publish(sessions, redis, snapshot_key(product, days, block), data, now)
                     except Exception as exc:
                         logger.warning(
-                            "Dashboard block stale product=%s block=%s class=%s",
+                            "Dashboard block stale product=%s days=%s block=%s class=%s",
                             product,
+                            days,
                             block,
                             type(exc).__name__,
                         )

@@ -99,6 +99,7 @@ jobs:
       - run: cd services/welcome && python -m mypy src tests
       - run: python -m pytest services/welcome/tests ops/welcome/tests -q
       - run: python ops/welcome/view_queue_load_test.py
+      - run: DASHBOARD_HISTORY_ROWS=10000 python ops/welcome/dashboard_history_smoke.py
 
   frontend:
     runs-on: ubuntu-latest

@@ -1055,6 +1055,8 @@ class FlowChannelAssignment(Base):
 class FlowDelivery(Base):
     __tablename__ = "flow_delivery"
     __table_args__ = (
+        Index("ix_flow_delivery_dashboard_version_created", "version_id", "created_at", postgresql_include=["status"]),
+        Index("ix_flow_delivery_dashboard_completed_bot", "bot_id", "version_id", "channel_id", postgresql_where=text("status = 'completed'")),
         UniqueConstraint("bot_id", "event_key", name="uq_flow_delivery_bot_event"),
         CheckConstraint(
             "status IN ('scheduled','processing','completed','partial','failed','cancelled','unreachable')",

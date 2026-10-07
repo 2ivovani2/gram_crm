@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select, text, true
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from gramly_welcome import admin_api, flow_delivery
@@ -340,3 +340,41 @@ async def test_media_retry_only_claims_unfinished_part_and_snapshot_survives_edi
         assert await record_ad_click(session, impression.public_token, 0) == "https://gramly.tech/one"
         refreshed = list(await session.scalars(select(DeliveryOperation).order_by(DeliveryOperation.position)))
         assert [item for op in refreshed for item in op.media] == media_snapshot
+
+
+@pytest.mark.parametrize("terminal", ["sent", "failed", "cancelled"])
+async def test_terminal_advertisements_do_not_reaggregate_operation_histories(database: Any, terminal: str) -> None:
+    from gramly_welcome.admin_dashboard_metrics import advertising_delivery_status
+
+    await schedule(database)
+    async with database() as session, session.begin():
+        impression = await session.scalar(select(AdImpression))
+        assert impression
+        impression.status = terminal
+    async with database() as session:
+        calls, _status = advertising_delivery_status(true())
+        assert await session.scalar(select(func.count()).select_from(calls)) == 0
+        stats = (await ad_statistics(session))[1]["stats"]
+        assert stats[terminal] == 1 and stats["scheduled"] == 0
+
+
+async def test_completed_owner_milestone_deduplicates_deliveries_and_checks_channels(database: Any) -> None:
+    from gramly_welcome.admin_dashboard_metrics import product_dashboard_metrics
+
+    first = await schedule(database, "join-request:first-milestone")
+    second = await schedule(database, "join-request:second-milestone")
+    async with database() as session, session.begin():
+        for delivery_id in (first, second):
+            delivery = await session.get(FlowDelivery, delivery_id)
+            assert delivery
+            delivery.status = "completed"
+    async with database() as session:
+        now = datetime.now(UTC)
+        data = await product_dashboard_metrics(session, as_of=now, since=now-timedelta(days=7))
+        assert cast(dict[str, Any], data["activation_funnel"])["with_completed_delivery"] == 1
+        channel = await session.get(Channel, 1)
+        assert channel
+        channel.is_active = False
+        await session.flush()
+        data = await product_dashboard_metrics(session, as_of=now, since=now-timedelta(days=7))
+        assert cast(dict[str, Any], data["activation_funnel"])["with_completed_delivery"] == 0
