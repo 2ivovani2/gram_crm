@@ -333,15 +333,17 @@ export function ChainPreview({
   chain,
   scope,
   buttonStyle,
+  variant = "chain",
 }: {
   chain: Chain;
   scope: Scope;
   buttonStyle?: string | null;
+  variant?: "chain" | "advertising";
 }) {
   return (
     <div className="chain-preview" aria-label="Предпросмотр цепочки">
       <p className="timeline-delay">
-        {chain.first_delay_seconds
+        {variant === "advertising" ? "После успешного приветствия" : chain.first_delay_seconds
           ? `Первое сообщение через ${delayLabel(chain.first_delay_seconds)}`
           : "Первое сообщение сразу"}
       </p>

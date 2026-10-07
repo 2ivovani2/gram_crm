@@ -60,7 +60,8 @@
   font-weight: 650;
 }
 :is(.flow-workspace, .template-workspace)
-  :is(input:not([type="checkbox"]):not([type="file"]), textarea, select) {
+  input:not([type="checkbox"]):not([type="radio"]):not([type="file"]),
+:is(.flow-workspace, .template-workspace) :is(textarea, select) {
   min-width: 0;
   width: 100%;
   min-height: 44px;

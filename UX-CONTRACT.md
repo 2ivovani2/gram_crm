@@ -45,6 +45,7 @@
 - New welcome deliveries snapshot the selected message and links. Edits, selection changes and disabling do not change queued operations.
 - Advertising is hidden from customer previews and follows only successful client welcome operations. Its failure does not make the client greeting unsuccessful.
 - Statistics describe deliveries and tracked button transitions, never reads. Editor conflicts preserve local changes.
+- The global send switch remains visible above both library and editor. Create/edit opens a focused editor; successful save returns to the library without selecting or enabling the message. Back uses the existing unsaved-change dialog.
 
 ### Canonical UI Map — advertising and template editing
 

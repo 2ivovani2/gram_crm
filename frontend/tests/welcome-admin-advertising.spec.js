@@ -4,7 +4,7 @@ test.skip(!process.env.WELCOME_CATALOG_TEST_URL, "Local Welcome server required"
 
 for (const width of [390, 430, 1440]) test(`advertising editor, single choice, toggle and conflict ${width}`, async ({ page }) => {
   await page.setViewportSize({ width, height: 932 });
-  let state = { enabled: false, creative_id: null, revision: 0 }, items = [], failLoad = true, failEdit = false;
+  let state = { enabled: false, creative_id: null, revision: 0 }, items = [], failLoad = true, failEdit = false, failState = false;
   let stateGate = null;
   const stats = { sent: 20, scheduled: 1, processing: 1, retry: 1, failed: 2, cancelled: 3,
     clicks: 6, clicked_deliveries: 4, ctr: .2, last_sent_at: null, buttons: [] };
@@ -12,6 +12,7 @@ for (const width of [390, 430, 1440]) test(`advertising editor, single choice, t
   await page.route("**/api/admin/v1/**", async route => {
     const path = new URL(route.request().url()).pathname.replace("/api/admin/v1", "");
     if (path === "/advertising/state") {
+      if (failState) return route.fulfill({ status: 503, json: { detail: "Не удалось сохранить переключатель" } });
       if (stateGate) await stateGate;
       const payload = route.request().postDataJSON();
       expect(payload.expected_revision).toBe(state.revision);
@@ -51,6 +52,8 @@ for (const width of [390, 430, 1440]) test(`advertising editor, single choice, t
   await page.getByRole("button", { name: "Повторить загрузку" }).click();
   await expect(page.getByText("Сообщений пока нет.", { exact: false })).toBeVisible();
   await expect(page.getByText("Когда отправить первое сообщение", { exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Новое сообщение", exact: true }).click();
+  await expect(page.getByLabel("Внутреннее название")).toBeFocused();
   await page.getByLabel("Внутреннее название").fill("Общее сообщение");
   await page.getByRole("textbox", { name: "Текст сообщения" }).fill("Привет после цепочки!");
   await addEmoji(page);
@@ -63,15 +66,16 @@ for (const width of [390, 430, 1440]) test(`advertising editor, single choice, t
   await page.getByLabel("Добавить файл", { exact: true }).setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: png });
   await expect(page.locator(".media-item")).toHaveCount(1);
   await page.getByRole("button", { name: "Сохранить сообщение", exact: true }).click();
-  await expect(page.getByText("Отправлено: 20", { exact: false })).toBeVisible();
-  await expect(page.getByRole("checkbox", { name: "Общая отправка: выключена" })).toBeDisabled();
+  await expect(page.locator(".ad-metrics div").filter({ has: page.getByText("Отправлено", { exact: true }) })).toContainText("20");
+  await expect(page.getByLabel("Внутреннее название")).toHaveCount(0);
+  await expect(page.getByRole("switch", { name: "Отправлять рекламу после приветствий" })).toBeDisabled();
   let finishStateSave;
   stateGate = new Promise(resolve => { finishStateSave = resolve; });
   await page.getByRole("radio", { name: "Общее сообщение", exact: true }).check();
   await expect(page.getByRole("combobox", { name: "Период статистики" })).toBeDisabled();
   finishStateSave(); stateGate = null;
-  await page.getByRole("checkbox", { name: "Общая отправка: выключена" }).check();
-  await expect(page.getByRole("checkbox", { name: "Общая отправка: включена" })).toBeChecked();
+  await page.getByRole("switch", { name: "Отправлять рекламу после приветствий" }).click();
+  await expect(page.getByRole("switch", { name: "Отправлять рекламу после приветствий" })).toBeChecked();
   // Create a second saved message; creation must not select or activate it.
   await page.getByRole("button", { name: "Новое сообщение", exact: true }).click();
   await page.getByLabel("Внутреннее название").fill("Второе сообщение");
@@ -88,13 +92,31 @@ for (const width of [390, 430, 1440]) test(`advertising editor, single choice, t
   await expect(page.getByRole("radio", { name: "Общее сообщение", exact: true })).toBeChecked();
   await page.getByRole("radio", { name: "Второе сообщение", exact: true }).check();
   await expect(page.getByRole("radio", { name: "Общее сообщение", exact: true })).not.toBeChecked();
-  await page.getByRole("checkbox", { name: "Общая отправка: включена" }).uncheck();
+  await page.getByRole("switch", { name: "Отправлять рекламу после приветствий" }).click();
+  await expect(page.getByRole("switch", { name: "Отправлять рекламу после приветствий" })).not.toBeChecked();
+  failState = true;
+  await page.getByRole("switch", { name: "Отправлять рекламу после приветствий" }).click();
+  await expect(page.getByRole("alert")).toContainText("Не удалось сохранить переключатель");
+  await expect(page.getByRole("switch", { name: "Отправлять рекламу после приветствий" })).not.toBeChecked();
+  failState = false;
+  await page.getByRole("combobox", { name: "Период статистики" }).focus();
+  await page.keyboard.press("Space");
+  await page.keyboard.press("Escape");
+  await page.getByRole("combobox", { name: "Период статистики" }).selectOption("7");
+  await expect(page.getByRole("radio", { name: "Второе сообщение", exact: true })).toBeChecked();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.screenshot({ path: `/private/tmp/gramly-advertising-library-${width}.png`, fullPage: true });
   await page.getByRole("button", { name: "Редактировать Общее сообщение", exact: true }).click();
+  await expect(page.getByText("После успешного приветствия", { exact: true })).toBeVisible();
   await expect(page.getByRole("textbox", { name: "Текст сообщения" })).toContainText("Привет после цепочки!");
   await page.getByLabel("Внутреннее название").fill("Локальные изменения");
   failEdit = true;
   await page.getByRole("button", { name: "Сохранить сообщение", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("Сообщение изменено");
+  await expect(page.getByLabel("Внутреннее название")).toHaveValue("Локальные изменения");
+  await page.getByRole("button", { name: "К сообщениям", exact: true }).click();
+  await expect(page.getByRole("dialog")).toBeVisible();
+  await page.keyboard.press("Escape");
   await expect(page.getByLabel("Внутреннее название")).toHaveValue("Локальные изменения");
   await page.getByRole("button", { name: "Обзор продукта Ключевые показатели и здоровье продукта" }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
