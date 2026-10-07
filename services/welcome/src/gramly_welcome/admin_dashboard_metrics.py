@@ -5,8 +5,9 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
+from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, case, exists, func, or_, select
+from sqlalchemy import and_, case, exists, func, or_, select, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
@@ -20,7 +21,9 @@ from .models import (
     Contact,
     ContentFlow,
     ContentFlowVersion,
+    DeliveryHistoryDaily,
     DeliveryOperation,
+    FlowDelivery,
     ManagedBot,
     Owner,
     Payment,
@@ -29,7 +32,50 @@ from .models import (
     Subscription,
     WeeklyBusinessSnapshot,
 )
-from .retention_stats import delivery_history
+
+
+async def delivery_daily_rows(session: AsyncSession, since: datetime, as_of: datetime) -> list[Any]:
+    # Aggregate raw rows once for both legacy and product fields. The tiny partial
+    # expiry index is read once, rather than probing it for every delivered chain.
+    expired = select(DeliveryOperation.flow_delivery_id).where(
+        DeliveryOperation.error == "join_request_window_expired",
+    ).distinct().subquery()
+    day = func.date(func.timezone("Europe/Minsk", FlowDelivery.created_at))
+    live = select(
+        day.label("day"), FlowDelivery.status, ContentFlow.kind,
+        func.count().label("count"),
+        func.sum(case((or_(FlowDelivery.retention_expired_window,
+                          expired.c.flow_delivery_id.is_not(None)), 1), else_=0)).label("expired_window_count"),
+    ).join(ContentFlowVersion, ContentFlowVersion.id == FlowDelivery.version_id).join(
+        ContentFlow, ContentFlow.id == ContentFlowVersion.flow_id,
+    ).outerjoin(expired, expired.c.flow_delivery_id == FlowDelivery.id).where(
+        FlowDelivery.created_at >= since, FlowDelivery.created_at < as_of,
+    ).group_by(day, FlowDelivery.status, ContentFlow.kind)
+    archived = select(
+        DeliveryHistoryDaily.day, DeliveryHistoryDaily.status, DeliveryHistoryDaily.kind,
+        DeliveryHistoryDaily.count, DeliveryHistoryDaily.expired_window_count,
+    ).where(
+        DeliveryHistoryDaily.day >= since.astimezone(ZoneInfo("Europe/Minsk")).date(),
+        DeliveryHistoryDaily.day <= (as_of-timedelta(microseconds=1)).astimezone(ZoneInfo("Europe/Minsk")).date(),
+    )
+    history = union_all(live, archived).subquery()
+    return list((await session.execute(select(
+        history.c.day, history.c.status, history.c.kind,
+        func.sum(history.c.count).label("count"),
+        func.sum(history.c.expired_window_count).label("expired_window_count"),
+    ).group_by(history.c.day, history.c.status, history.c.kind))).all())
+
+
+def completed_delivery_exists(model: type[FlowDelivery] | type[DeliveryHistoryDaily]) -> ColumnElement[bool]:
+    published = aliased(ContentFlowVersion)
+    return exists(select(model.bot_id).join(Channel, Channel.id == model.channel_id).join(
+        ContentFlowVersion, ContentFlowVersion.id == model.version_id,
+    ).join(ContentFlow, ContentFlow.id == ContentFlowVersion.flow_id).join(
+        published, published.flow_id == ContentFlow.id,
+    ).where(
+        model.bot_id == ManagedBot.id, Channel.is_active.is_(True), model.status == "completed",
+        ContentFlow.is_active.is_(True), published.status == "published", ContentFlow.kind == "welcome",
+    ).correlate(ManagedBot))
 
 
 def high_activity_owner_ids(as_of: datetime) -> Select[tuple[int]]:
@@ -51,7 +97,7 @@ def high_activity_owner_ids(as_of: datetime) -> Select[tuple[int]]:
 
 
 async def product_dashboard_metrics(
-    session: AsyncSession, *, as_of: datetime, since: datetime
+    session: AsyncSession, *, as_of: datetime, since: datetime, history_rows: list[Any] | None = None
 ) -> dict[str, object]:
     week_since = as_of - timedelta(days=7)
     bot_rows = (
@@ -137,35 +183,23 @@ async def product_dashboard_metrics(
             )
         ) or 0
     )
-    published_version = aliased(ContentFlowVersion)
-    all_history = delivery_history()
     # Existence is an owner milestone; do not enumerate their entire delivery history.
     with_delivery = int(
         await session.scalar(
             select(func.count(func.distinct(ManagedBot.owner_id))).where(
                 ManagedBot.is_active.is_(True),
-                exists(
-                    select(all_history.c.bot_id)
-                    .join(Channel, Channel.id == all_history.c.channel_id)
-                    .join(ContentFlowVersion, ContentFlowVersion.id == all_history.c.version_id)
-                    .join(ContentFlow, ContentFlow.id == ContentFlowVersion.flow_id)
-                    .join(published_version, published_version.flow_id == ContentFlow.id)
-                    .where(
-                        all_history.c.bot_id == ManagedBot.id, Channel.is_active.is_(True),
-                        all_history.c.status == "completed", ContentFlow.is_active.is_(True),
-                        published_version.status == "published", ContentFlow.kind == "welcome",
-                    )
-                    .correlate(ManagedBot)
-                ),
+                or_(completed_delivery_exists(FlowDelivery), completed_delivery_exists(DeliveryHistoryDaily)),
             )
         ) or 0
     )
-    history = delivery_history(since=since, until=as_of, include_expired=True)
-    delivery_rows = (await session.execute(select(history.c.status, func.sum(history.c.count))
-        .where(history.c.kind == "welcome").group_by(history.c.status))).all()
-    delivery_counts = {str(status): int(count) for status, count in delivery_rows}
-    expired = int(await session.scalar(select(func.coalesce(func.sum(history.c.expired_window_count), 0))
-        .where(history.c.kind == "welcome")) or 0)
+    if history_rows is None:
+        history_rows = await delivery_daily_rows(session, since, as_of)
+    delivery_counts: dict[str, int] = {}
+    expired = 0
+    for row in history_rows:
+        if row.kind == "welcome":
+            delivery_counts[row.status] = delivery_counts.get(row.status, 0) + int(row.count)
+            expired += int(row.expired_window_count)
     payment_day = func.date(func.timezone("UTC", Payment.paid_at))
     consent_day = func.date(func.timezone("UTC", SubscriberChallenge.completed_at))
     payments_daily = (
@@ -253,10 +287,16 @@ async def legacy_dashboard(
         await session.scalar(select(func.count(Channel.id)).where(Channel.is_active.is_(True))) or 0
     )
     contact_count = int(await session.scalar(select(func.count(Contact.id))) or 0)
-    history = delivery_history(since=since, until=as_of)
-    delivery_rows = (await session.execute(select(history.c.status, func.sum(history.c.count))
-        .group_by(history.c.status))).all()
-    deliveries = {str(status): int(count) for status, count in delivery_rows}
+    history_rows = await delivery_daily_rows(session, since, as_of)
+    deliveries: dict[str, int] = {}
+    series: dict[Any, dict[str, int]] = {}
+    for row in history_rows:
+        count = int(row.count)
+        deliveries[row.status] = deliveries.get(row.status, 0) + count
+        daily = series.setdefault(row.day, {"total":0,"failed":0})
+        daily["total"] += count
+        if row.status in ("failed","partial","unreachable"):
+            daily["failed"] += count
     paid = (
         await session.execute(
             select(func.count(Payment.id), func.coalesce(func.sum(Payment.amount_rub), 0)).where(
@@ -272,9 +312,6 @@ async def legacy_dashboard(
             .order_by(func.date(Owner.created_at))
         )
     ).all()
-    delivery_series = (await session.execute(select(history.c.day, func.sum(history.c.count),
-        func.sum(case((history.c.status.in_(("failed", "partial", "unreachable")), history.c.count), else_=0)))
-        .group_by(history.c.day).order_by(history.c.day))).all()
     payment_series = (
         await session.execute(
             select(func.date(Payment.paid_at), func.coalesce(func.sum(Payment.amount_rub), 0))
@@ -293,7 +330,7 @@ async def legacy_dashboard(
             )
         ).all()
     )
-    product_metrics = await product_dashboard_metrics(session, as_of=as_of, since=since)
+    product_metrics = await product_dashboard_metrics(session, as_of=as_of, since=since, history_rows=history_rows)
     return {
         "as_of": as_of.isoformat(),
         "period_start": since.isoformat(),
@@ -324,8 +361,7 @@ async def legacy_dashboard(
         "series": {
             "owners": [{"date": str(day), "value": int(value)} for day, value in owner_series],
             "deliveries": [
-                {"date": str(day), "total": int(total), "failed": int(failed or 0)}
-                for day, total, failed in delivery_series
+                {"date": str(day), **values} for day, values in sorted(series.items())
             ],
             "payments": [{"date": str(day), "rub": str(value)} for day, value in payment_series],
         },
@@ -355,4 +391,3 @@ def advertising_delivery_status(period: ColumnElement[bool]) -> tuple[Any, Any]:
     delivery_status = case((AdImpression.status.in_(("sent", "failed", "cancelled")), AdImpression.status),
         *[(calls.c.priority == i, value) for i, value in enumerate(priorities)], else_=AdImpression.status)
     return calls, delivery_status
-
