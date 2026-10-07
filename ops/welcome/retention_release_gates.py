@@ -109,6 +109,7 @@ async def main():
                     ).all()
                     count = len(rows)
                     if rows:
+                        checkpoint["complete"] = False
                         digests = {
                             contact_digest(key, bot, user) for _, bot, user in rows
                         }

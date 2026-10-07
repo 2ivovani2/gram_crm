@@ -160,7 +160,7 @@ async def main():
                         step_id=1,
                         position=0,
                         operation_type="text",
-                        status="pending",
+                        status="scheduled",
                         due_at=old,
                     ),
                 ]
