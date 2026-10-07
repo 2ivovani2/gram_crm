@@ -42,8 +42,8 @@ python infra/kubernetes/scripts/verify-welcome-retention.py enable \
 ```
 
 The operator fences immutable API/worker images and old contact-writer pods, and
-requires the current latency, queue, diagnostics, expired-lease and synchronous
-replication guards. Unavailable replication statistics fail closed; the operator
+requires current latency, queues, diagnostics, expired-lease checks and a streaming
+replica within five seconds, measured by fresh CNPG metrics. Missing metrics fail closed; the operator
 never grants broad monitoring privileges. Maintenance checks those guards again
 while running. No Telegram sends or queue processing are invoked by these gates.
 
