@@ -27,8 +27,8 @@ logger = logging.getLogger(__name__)
 PROMETHEUS = "http://kube-prometheus-stack-prometheus.observability:9090"
 DAY = "timezone('Europe/Minsk', {field})::date"
 QUERIES = {
-    "users": """SELECT count(*) AS total,count(*) FILTER(WHERE first_seen_at>=:since) AS new,
-    count(*) FILTER(WHERE last_seen_at>=:since) AS active FROM owner_service_activity WHERE service=:product""",
+    "users": """SELECT count(*) AS total,count(*) FILTER(WHERE first_seen_at>=:since AND first_seen_at<:until) AS new,
+    count(*) FILTER(WHERE last_seen_at>=:since AND last_seen_at<=:until) AS active FROM owner_service_activity WHERE service=:product""",
     "new_users": "SELECT "
     + DAY.format(field="first_seen_at")
     + " AS date,count(*) AS value FROM owner_service_activity WHERE service=:product AND first_seen_at>=:since AND first_seen_at<:until GROUP BY 1 ORDER BY 1",
@@ -38,9 +38,7 @@ QUERIES = {
     + DAY.format(field="d.created_at")
     + " AS date,d.status,count(*) AS value FROM flow_delivery d JOIN content_flow_version v ON v.id=d.version_id JOIN content_flow f ON f.id=v.flow_id WHERE f.kind='welcome' AND d.created_at>=:since AND d.created_at<:until GROUP BY 1,2 ORDER BY 1",
     "hello_inventory": """SELECT (SELECT count(*) FROM managed_bot WHERE is_active) AS bots,
-    (SELECT count(*) FROM channel WHERE is_active) AS channels,
-    (SELECT count(*) FROM subscription s JOIN plan p ON p.id=s.plan_id
-     WHERE p.slug='business' AND s.status='active' AND (s.ends_at IS NULL OR s.ends_at>:until)) AS business""",
+    (SELECT count(*) FROM channel WHERE is_active) AS channels""",
     "hello_dialogs": "SELECT "
     + DAY.format(field="personal_dialog_started_at")
     + " AS date,count(*) AS value FROM contact WHERE personal_dialog_started_at>=:since AND personal_dialog_started_at<:until GROUP BY 1 ORDER BY 1",
@@ -50,7 +48,9 @@ QUERIES = {
     + DAY.format(field="accepted_at")
     + " AS date,kind,status,count(*) AS value FROM view_analysis_request WHERE accepted_at>=:since AND accepted_at<:until GROUP BY 1,2,3 ORDER BY 1",
     "view_tracking": "SELECT collected_at AS since FROM dashboard_snapshot WHERE key='view:tracking'",
-    "payments": """SELECT count(*) FILTER(WHERE status IN ('paid','refunded') AND paid_at>=:since AND paid_at<:until) AS paid_count,
+    "payments": """SELECT (SELECT count(*) FROM subscription s JOIN plan p ON p.id=s.plan_id
+     WHERE p.slug='business' AND s.status='active' AND (s.ends_at IS NULL OR s.ends_at>:until)) AS business,
+    count(*) FILTER(WHERE status IN ('paid','refunded') AND paid_at>=:since AND paid_at<:until) AS paid_count,
     coalesce(sum(amount_rub) FILTER(WHERE status IN ('paid','refunded') AND paid_at>=:since AND paid_at<:until),0) AS gross_rub,
     count(*) FILTER(WHERE status='refunded' AND refunded_at>=:since AND refunded_at<:until) AS refund_count,
     coalesce(sum(amount_rub) FILTER(WHERE status='refunded' AND refunded_at>=:since AND refunded_at<:until),0) AS refund_rub
@@ -194,33 +194,34 @@ async def publish(sessions: Any, redis: Any, key: str, data: dict[str, Any], now
 
 
 async def collect_prom(client: httpx.AsyncClient, product: str, hours: int, now: datetime) -> dict[str, Any]:
-    series: dict[str, Any] = {}
-    # Fixed allowlist, <=200 points/series; failures preserve previous series/block.
-    for name, query in PROM[product].items():
-        async with asyncio.timeout(2.5):
-            response = await client.get(
-                PROMETHEUS + "/api/v1/query_range",
-                params={
-                    "query": query,
-                    "start": (now - timedelta(hours=hours)).timestamp(),
-                    "end": now.timestamp(),
-                    "step": math.ceil(hours * 3600 / 199),
-                    "timeout": "2s",
-                },
-            )
-            response.raise_for_status()
-            body = response.json()
-            if body.get("status") != "success":
-                raise RuntimeError("Prometheus query failed")
-            points = body["data"]["result"]
-            series[name] = (
-                [
+    # One fixed query per window, <=200 points/metric, no browser-supplied PromQL.
+    query = " or ".join(
+        f'label_replace(({value}), "dashboard_metric", "{name}", "", "")'
+        for name, value in PROM[product].items()
+    )
+    async with asyncio.timeout(2.5):
+        response = await client.get(
+            PROMETHEUS + "/api/v1/query_range",
+            params={
+                "query": query,
+                "start": (now - timedelta(hours=hours)).timestamp(),
+                "end": now.timestamp(),
+                "step": 600 if hours <= 24 else 7200,
+                "timeout": "2s",
+            },
+        )
+        response.raise_for_status()
+        body = response.json()
+        if body.get("status") != "success":
+            raise RuntimeError("Prometheus query failed")
+        series: dict[str, Any] = {name: [] for name in PROM[product]}
+        for row in body["data"]["result"]:
+            name = row["metric"].get("dashboard_metric")
+            if name in series:
+                series[name] = [
                     {"at": float(at), "value": float(value) if math.isfinite(float(value)) else None}
-                    for at, value in points[0]["values"]
+                    for at, value in row["values"]
                 ]
-                if points
-                else []
-            )
     return {"series": series, "range_hours": hours}
 
 
@@ -247,7 +248,9 @@ async def collect() -> None:
                 for block in blocks:
                     try:
                         async with asyncio.timeout(2.5), sessions() as session, session.begin():
-                            await session.execute(text("SET TRANSACTION READ ONLY"))
+                            await session.execute(
+                                text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                            )
                             await session.execute(text("SET LOCAL statement_timeout='2s'"))
                             data = await sample(session, product, block, params)
                             data["period_start"] = params["since"]

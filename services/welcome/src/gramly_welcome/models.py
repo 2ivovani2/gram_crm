@@ -1786,9 +1786,15 @@ class EventLog(Base):
 
 class ViewAnalysisRequest(Base):
     __tablename__ = "view_analysis_request"
+    __table_args__ = (
+        CheckConstraint("target_count BETWEEN 1 AND 20"),
+        CheckConstraint("kind IN ('channel','network')"),
+        CheckConstraint("status IN ('processing','completed','partial','failed')"),
+        Index("ix_view_analysis_request_accepted", "accepted_at", "kind", "status"),
+    )
     update_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
     owner_id: Mapped[int] = mapped_column(ForeignKey("owner.id", ondelete="CASCADE"))
-    accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    accepted_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     kind: Mapped[str] = mapped_column(String(16))
     target_count: Mapped[int] = mapped_column(Integer)

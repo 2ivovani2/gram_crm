@@ -173,3 +173,36 @@ async def test_view_home_explains_admission_without_sending_telegram(monkeypatch
     )
     assert "БЕЗ ОДОБРЕНИЯ АДМИНИСТРАТОРА" in sent[0]
     assert "ВАЖНО: АНАЛИЗИРУЕМ ТОЛЬКО ОТКРЫТЫЕ КАНАЛЫ" in sent[0]
+
+
+@pytest.mark.asyncio
+async def test_prometheus_is_one_bounded_allowlisted_request_and_nan_is_missing() -> None:
+    import httpx
+
+    from gramly_welcome import dashboard_collect
+
+    calls = []
+
+    def response(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        assert request.url.params["timeout"] == "2s"
+        assert int(request.url.params["step"]) >= 168 * 3600 / 200
+        assert "dashboard_metric" in request.url.params["query"]
+        return httpx.Response(
+            200,
+            json={
+                "status": "success",
+                "data": {
+                    "result": [
+                        {"metric": {"dashboard_metric": "owner_p95"}, "values": [[1, "NaN"], [2, "1.5"]]}
+                    ]
+                },
+            },
+        )
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as client:
+        result = await dashboard_collect.collect_prom(client, "hello", 168, datetime.now(UTC))
+    assert len(calls) == 1
+    assert result["series"]["owner_p95"][0]["value"] is None
+    assert result["series"]["owner_p95"][1]["value"] == 1.5
+    assert result["series"]["webhook_p99"] == []
