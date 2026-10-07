@@ -378,3 +378,57 @@ async def test_completed_owner_milestone_deduplicates_deliveries_and_checks_chan
         await session.flush()
         data = await product_dashboard_metrics(session, as_of=now, since=now-timedelta(days=7))
         assert cast(dict[str, Any], data["activation_funnel"])["with_completed_delivery"] == 0
+
+
+async def test_archiving_preserves_admin_series_and_ad_links(database: Any) -> None:
+    from gramly_welcome.dashboard_collect import period, sample
+    from gramly_welcome.retention_cleanup import archive_batch
+
+    delivery_id = await schedule(database, "join-request:retention-test")
+    now = datetime.now(UTC)
+    old = now - timedelta(days=8)
+    async with database() as session, session.begin():
+        flow = await session.get(FlowDelivery, delivery_id)
+        assert flow
+        flow.status = "completed"
+        flow.created_at = old
+        flow.completed_at = old
+        operations = list(await session.scalars(select(DeliveryOperation)))
+        for operation in operations:
+            operation.status = "sent"
+            operation.sent_at = old
+        impression = await session.scalar(select(AdImpression))
+        assert impression
+        impression.status = "sent"
+        impression.shown_at = old
+        token = impression.public_token
+    params = {"since": period(30, now), "until": now, "days": 30, "product": "hello"}
+    async with database() as session:
+        before = await sample(session, "hello", "usage", params)
+        legacy_before = await sample(session, "hello", "legacy", params)
+    # A failed batch rolls both the counts and raw deletion back.
+    async with database() as session:
+        assert await archive_batch(session, "operations", now) > 0
+        await session.rollback()
+    async with database() as session:
+        assert (await sample(session, "hello", "usage", params))["series"] == before["series"]
+        assert await session.scalar(select(func.count(DeliveryOperation.id))) == len(operations)
+    for _ in range(len(operations) + 1):
+        async with database() as session, session.begin():
+            if not await archive_batch(session, "operations", now):
+                break
+    async with database() as session, session.begin():
+        assert await archive_batch(session, "flows", now) > 0
+    async with database() as session:
+        after = await sample(session, "hello", "usage", params)
+        legacy_after = await sample(session, "hello", "legacy", params)
+        assert after["totals"] == before["totals"] and after["series"] == before["series"]
+        assert legacy_after["deliveries"] == legacy_before["deliveries"]
+        assert legacy_after["series"]["deliveries"] == legacy_before["series"]["deliveries"]
+        assert legacy_after["activation_funnel"] == legacy_before["activation_funnel"]
+        # The tracked URL still resolves after the chain no longer exists.
+        assert await record_ad_click(session, token, 0) == "https://gramly.tech/one"
+        replay = await flow_delivery.schedule_content_flow(session, bot=await session.get(ManagedBot, 1),
+            channel_id=1, contact_id=1, event_key="join-request:retention-test")
+        assert replay is None  # No removed ID may be assigned to a live foreign key.
+        assert await session.scalar(select(func.count(FlowDelivery.id))) == 0

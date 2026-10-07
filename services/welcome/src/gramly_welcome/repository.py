@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import Select, and_, func, or_, select, true, update
+from sqlalchemy import Select, and_, func, or_, select, text, true, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -19,6 +19,7 @@ from .models import (
     DeliveryOperation,
     GreetingDelivery,
     InboxEvent,
+    InboxReceipt,
     InboxSource,
     JoinRequest,
     JoinRequestActivation,
@@ -83,6 +84,17 @@ async def insert_inbox_event(
     from .owner_actions import owner_actor_id
 
     available_at = datetime.now(UTC)
+    # Serialize replay with atomic receipt creation/raw-history removal.
+    await session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),
+                          {"key": "inbox:" + source_key + ":" + str(update_id)})
+    if await session.scalar(select(InboxReceipt.update_id).where(
+        InboxReceipt.source_key == source_key, InboxReceipt.update_id == update_id,
+        InboxReceipt.expires_at > available_at,
+    )) is not None:
+        # Keep the existing synchronous-commit acknowledgement on a duplicate.
+        await session.execute(update(InboxSource).where(InboxSource.source_key == source_key)
+                              .values(pending_count=InboxSource.pending_count))
+        return False
     await session.execute(
         insert(InboxSource)
         .values(source_key=source_key, bot_id=bot_id)

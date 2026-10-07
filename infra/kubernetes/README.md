@@ -283,7 +283,7 @@ The reproducible observability contour is deployed with:
 infra/kubernetes/scripts/deploy-observability.sh
 ```
 
-It installs pinned `kube-prometheus-stack`, Headlamp, and oauth2-proxy releases
+It installs the pinned `kube-prometheus-stack` release
 in `observability`. Prometheus retains seven days of metrics on a retained
 20 GiB volume; Grafana stores its state on a retained 5 GiB volume. VKE-managed
 control-plane scrapers are disabled, while API server, kubelet, node, pod,
@@ -297,10 +297,7 @@ are included in metrics or dashboards.
 
 - `https://grafana.gramly.tech` shows dashboards and uses Authentik Generic
   OAuth. Only `authentik Admins` map to a Grafana role.
-- `https://cluster.gramly.tech` shows Headlamp behind oauth2-proxy and the same
-  Authentik admin group. Its service account is read-only: it may inspect
-  workloads, events, metrics, and pod logs, but cannot mutate resources or read
-  Secrets.
 
-Both names resolve publicly to the Moscow edge. Their public Gateway routes
-preserve the application or checking-proxy authentication boundary.
+Grafana resolves publicly to the Moscow edge. Its public Gateway route preserves
+the application authentication boundary. The former cluster UI has been retired;
+see `docs/retire-headlamp.md` for the guarded removal and rollback procedure.

@@ -36,6 +36,7 @@ from .models import (
     RotationRecommendation,
 )
 from .owner_repository import bot_media_keys
+from .retention_stats import register_contacts
 from .storage import ObjectStorage
 
 BATCH_SIZE = 200
@@ -97,7 +98,11 @@ def deletion_batches(bot_id: int) -> list[tuple[str, Any]]:
         ("jobs", DeliveryJob, DeliveryJob.bot_id == bot_id),
     ):
         ids = select(model.id).where(predicate).limit(BATCH_SIZE)
-        result.append((name, delete(model).where(model.id.in_(ids)).returning(model.id)))
+        if name == "contacts":
+            result.append((name, delete(Contact).where(Contact.id.in_(ids))
+                           .returning(Contact.id, Contact.telegram_id, Contact.first_seen_at)))
+        else:
+            result.append((name, delete(model).where(model.id.in_(ids)).returning(model.id)))
     return result
 
 
@@ -158,8 +163,17 @@ async def _advance(job: BotDeletionJob) -> None:
             else:
                 if bot.owner_id != job.owner_id or bot.deletion_requested_at is None:
                     raise ValueError("Deletion owner changed")
-                for _name, statement in deletion_batches(job.bot_id):
-                    removed = list(await session.scalars(statement))
+                for name, statement in deletion_batches(job.bot_id):
+                    if name == "contacts":
+                        rows = (await session.execute(statement)).all()
+                        registry_key = get_settings().contact_registry_hmac_key
+                        if rows and registry_key:
+                            await register_contacts(session, [
+                                (bot.telegram_id, user_id, seen) for _, user_id, seen in rows
+                            ], registry_key)
+                        removed = [row[0] for row in rows]
+                    else:
+                        removed = list(await session.scalars(statement))
                     if removed:
                         break  # One bounded batch per transaction.
                 else:

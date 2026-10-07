@@ -119,21 +119,6 @@ spec:
           selector:
             matchLabels:
               gramly.tech/contour: private
-    - name: cluster-https
-      hostname: cluster.gramly.tech
-      protocol: HTTPS
-      port: 8443
-      tls:
-        mode: Terminate
-        certificateRefs:
-          - kind: Secret
-            name: cluster-gramly-tech-tls
-      allowedRoutes:
-        namespaces:
-          from: Selector
-          selector:
-            matchLabels:
-              gramly.tech/contour: private
     - name: hello-admin-https
       hostname: hello-admin.gramly.tech
       protocol: HTTPS

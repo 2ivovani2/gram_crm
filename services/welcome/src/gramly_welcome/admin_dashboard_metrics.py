@@ -21,7 +21,6 @@ from .models import (
     ContentFlow,
     ContentFlowVersion,
     DeliveryOperation,
-    FlowDelivery,
     ManagedBot,
     Owner,
     Payment,
@@ -30,6 +29,7 @@ from .models import (
     Subscription,
     WeeklyBusinessSnapshot,
 )
+from .retention_stats import delivery_history
 
 
 def high_activity_owner_ids(as_of: datetime) -> Select[tuple[int]]:
@@ -138,20 +138,21 @@ async def product_dashboard_metrics(
         ) or 0
     )
     published_version = aliased(ContentFlowVersion)
+    all_history = delivery_history()
     # Existence is an owner milestone; do not enumerate their entire delivery history.
     with_delivery = int(
         await session.scalar(
             select(func.count(func.distinct(ManagedBot.owner_id))).where(
                 ManagedBot.is_active.is_(True),
                 exists(
-                    select(FlowDelivery.id)
-                    .join(Channel, Channel.id == FlowDelivery.channel_id)
-                    .join(ContentFlowVersion, ContentFlowVersion.id == FlowDelivery.version_id)
+                    select(all_history.c.bot_id)
+                    .join(Channel, Channel.id == all_history.c.channel_id)
+                    .join(ContentFlowVersion, ContentFlowVersion.id == all_history.c.version_id)
                     .join(ContentFlow, ContentFlow.id == ContentFlowVersion.flow_id)
                     .join(published_version, published_version.flow_id == ContentFlow.id)
                     .where(
-                        FlowDelivery.bot_id == ManagedBot.id, Channel.is_active.is_(True),
-                        FlowDelivery.status == "completed", ContentFlow.is_active.is_(True),
+                        all_history.c.bot_id == ManagedBot.id, Channel.is_active.is_(True),
+                        all_history.c.status == "completed", ContentFlow.is_active.is_(True),
                         published_version.status == "published", ContentFlow.kind == "welcome",
                     )
                     .correlate(ManagedBot)
@@ -159,32 +160,12 @@ async def product_dashboard_metrics(
             )
         ) or 0
     )
-    delivery_rows = (
-        await session.execute(
-            select(FlowDelivery.status, func.count(FlowDelivery.id))
-            .join(ContentFlowVersion, ContentFlowVersion.id == FlowDelivery.version_id)
-            .join(ContentFlow, ContentFlow.id == ContentFlowVersion.flow_id)
-            .where(
-                FlowDelivery.created_at >= since, FlowDelivery.created_at < as_of,
-                ContentFlow.kind == "welcome",
-            )
-            .group_by(FlowDelivery.status)
-        )
-    ).all()
+    history = delivery_history(since=since, until=as_of, include_expired=True)
+    delivery_rows = (await session.execute(select(history.c.status, func.sum(history.c.count))
+        .where(history.c.kind == "welcome").group_by(history.c.status))).all()
     delivery_counts = {str(status): int(count) for status, count in delivery_rows}
-    expired = int(
-        await session.scalar(
-            select(func.count(func.distinct(DeliveryOperation.flow_delivery_id)))
-            .join(FlowDelivery, FlowDelivery.id == DeliveryOperation.flow_delivery_id)
-            .join(ContentFlowVersion, ContentFlowVersion.id == FlowDelivery.version_id)
-            .join(ContentFlow, ContentFlow.id == ContentFlowVersion.flow_id)
-            .where(
-                FlowDelivery.created_at >= since, FlowDelivery.created_at < as_of,
-                DeliveryOperation.error == "join_request_window_expired",
-                ContentFlow.kind == "welcome",
-            )
-        ) or 0
-    )
+    expired = int(await session.scalar(select(func.coalesce(func.sum(history.c.expired_window_count), 0))
+        .where(history.c.kind == "welcome")) or 0)
     payment_day = func.date(func.timezone("UTC", Payment.paid_at))
     consent_day = func.date(func.timezone("UTC", SubscriberChallenge.completed_at))
     payments_daily = (
@@ -246,7 +227,8 @@ async def legacy_dashboard(
 ) -> dict[str, object]:
     days = max(7, min(days, 90))
     as_of = datetime.now(UTC)
-    since = as_of - timedelta(days=days)
+    from .dashboard_collect import period
+    since = period(days, as_of)
     owners_total = int(await session.scalar(select(func.count(Owner.id))) or 0)
     owners_new = int(await session.scalar(select(func.count(Owner.id)).where(Owner.created_at >= since)) or 0)
     owners_active = int(
@@ -271,13 +253,9 @@ async def legacy_dashboard(
         await session.scalar(select(func.count(Channel.id)).where(Channel.is_active.is_(True))) or 0
     )
     contact_count = int(await session.scalar(select(func.count(Contact.id))) or 0)
-    delivery_rows = (
-        await session.execute(
-            select(FlowDelivery.status, func.count(FlowDelivery.id))
-            .where(FlowDelivery.created_at >= since)
-            .group_by(FlowDelivery.status)
-        )
-    ).all()
+    history = delivery_history(since=since, until=as_of)
+    delivery_rows = (await session.execute(select(history.c.status, func.sum(history.c.count))
+        .group_by(history.c.status))).all()
     deliveries = {str(status): int(count) for status, count in delivery_rows}
     paid = (
         await session.execute(
@@ -294,18 +272,9 @@ async def legacy_dashboard(
             .order_by(func.date(Owner.created_at))
         )
     ).all()
-    delivery_series = (
-        await session.execute(
-            select(
-                func.date(FlowDelivery.created_at),
-                func.count(FlowDelivery.id),
-                func.sum(case((FlowDelivery.status.in_(("failed", "partial", "unreachable")), 1), else_=0)),
-            )
-            .where(FlowDelivery.created_at >= since)
-            .group_by(func.date(FlowDelivery.created_at))
-            .order_by(func.date(FlowDelivery.created_at))
-        )
-    ).all()
+    delivery_series = (await session.execute(select(history.c.day, func.sum(history.c.count),
+        func.sum(case((history.c.status.in_(("failed", "partial", "unreachable")), history.c.count), else_=0)))
+        .group_by(history.c.day).order_by(history.c.day))).all()
     payment_series = (
         await session.execute(
             select(func.date(Payment.paid_at), func.coalesce(func.sum(Payment.amount_rub), 0))

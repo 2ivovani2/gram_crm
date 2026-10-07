@@ -20,10 +20,7 @@ from .models import (
     ContentFlow,
     ContentFlowVersion,
     ContentStep,
-    DeliveryOperation,
     EventLog,
-    FlowDelivery,
-    GreetingDelivery,
     JoinRequest,
     ManagedBot,
     Owner,
@@ -33,6 +30,7 @@ from .models import (
     WelcomeMedia,
     WelcomeMessageVersion,
 )
+from .retention_stats import delivery_history, legacy_history, operation_history
 
 
 async def owner_from_telegram(
@@ -186,36 +184,37 @@ async def bot_statistics(session: AsyncSession, bot_id: int) -> dict[str, Any]:
         )
         or 0
     )
-    join_requests = int(
-        await session.scalar(select(func.count(JoinRequest.id)).where(JoinRequest.bot_id == bot_id)) or 0
-    )
+    joins = legacy_history("join_request")
+    join_requests = int(await session.scalar(select(func.sum(joins.c.count)).where(joins.c.bot_id == bot_id)) or 0)
+    histories = delivery_history()
     flow_row = (
         await session.execute(
             select(
-                func.count(FlowDelivery.id),
-                func.count(FlowDelivery.id).filter(FlowDelivery.status == "completed"),
-                func.count(FlowDelivery.id).filter(FlowDelivery.status == "partial"),
-                func.count(FlowDelivery.id).filter(FlowDelivery.status == "failed"),
-                func.count(FlowDelivery.id).filter(FlowDelivery.status == "unreachable"),
-            ).where(FlowDelivery.bot_id == bot_id)
+                func.sum(histories.c.count),
+                func.sum(histories.c.count).filter(histories.c.status == "completed"),
+                func.sum(histories.c.count).filter(histories.c.status == "partial"),
+                func.sum(histories.c.count).filter(histories.c.status == "failed"),
+                func.sum(histories.c.count).filter(histories.c.status == "unreachable"),
+            ).where(histories.c.bot_id == bot_id)
         )
     ).one()
+    greetings = legacy_history("greeting_delivery")
     legacy_row = (
         await session.execute(
             select(
-                func.count(GreetingDelivery.id),
-                func.count(GreetingDelivery.id).filter(GreetingDelivery.status == "sent"),
-                func.count(GreetingDelivery.id).filter(GreetingDelivery.status == "failed"),
-            ).where(GreetingDelivery.bot_id == bot_id)
+                func.sum(greetings.c.count),
+                func.sum(greetings.c.count).filter(greetings.c.status == "sent"),
+                func.sum(greetings.c.count).filter(greetings.c.status == "failed"),
+            ).where(greetings.c.bot_id == bot_id)
         )
     ).one()
+    operations = operation_history()
     operation_errors = int(
         await session.scalar(
-            select(func.count(DeliveryOperation.id))
-            .join(FlowDelivery, FlowDelivery.id == DeliveryOperation.flow_delivery_id)
+            select(func.sum(operations.c.count))
             .where(
-                FlowDelivery.bot_id == bot_id,
-                DeliveryOperation.status == "failed",
+                operations.c.bot_id == bot_id,
+                operations.c.status == "failed",
             )
         )
         or 0

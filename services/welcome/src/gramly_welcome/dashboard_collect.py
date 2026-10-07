@@ -32,11 +32,16 @@ QUERIES = {
     "new_users": "SELECT "
     + DAY.format(field="first_seen_at")
     + " AS date,count(*) AS value FROM owner_service_activity WHERE service=:product AND first_seen_at>=:since AND first_seen_at<:until GROUP BY 1 ORDER BY 1",
-    "hello_usage": """SELECT d.status,count(*) AS value FROM flow_delivery d JOIN content_flow_version v ON v.id=d.version_id
-    JOIN content_flow f ON f.id=v.flow_id WHERE f.kind='welcome' AND d.created_at>=:since AND d.created_at<:until GROUP BY d.status""",
-    "hello_series": "SELECT "
-    + DAY.format(field="d.created_at")
-    + " AS date,d.status,count(*) AS value FROM flow_delivery d JOIN content_flow_version v ON v.id=d.version_id JOIN content_flow f ON f.id=v.flow_id WHERE f.kind='welcome' AND d.created_at>=:since AND d.created_at<:until GROUP BY 1,2 ORDER BY 1",
+    "hello_usage": """SELECT status,sum(value) AS value FROM (
+      SELECT d.status,count(*) AS value FROM flow_delivery d JOIN content_flow_version v ON v.id=d.version_id JOIN content_flow f ON f.id=v.flow_id
+      WHERE f.kind='welcome' AND d.created_at>=:since AND d.created_at<:until GROUP BY d.status
+      UNION ALL SELECT status,sum(count) FROM delivery_history_daily WHERE kind='welcome' AND day>=timezone('Europe/Minsk',:since)::date AND day<=timezone('Europe/Minsk',:until)::date GROUP BY status
+    ) h GROUP BY status""",
+    "hello_series": """SELECT date,status,sum(value) AS value FROM (
+      SELECT timezone('Europe/Minsk',d.created_at)::date AS date,d.status,count(*) AS value FROM flow_delivery d JOIN content_flow_version v ON v.id=d.version_id JOIN content_flow f ON f.id=v.flow_id
+      WHERE f.kind='welcome' AND d.created_at>=:since AND d.created_at<:until GROUP BY 1,2
+      UNION ALL SELECT day,status,count FROM delivery_history_daily WHERE kind='welcome' AND day>=timezone('Europe/Minsk',:since)::date AND day<=timezone('Europe/Minsk',:until)::date
+    ) h GROUP BY 1,2 ORDER BY 1""",
     "hello_inventory": """SELECT (SELECT count(*) FROM managed_bot WHERE is_active) AS bots,
     (SELECT count(*) FROM channel WHERE is_active) AS channels""",
     "hello_dialogs": "SELECT "
@@ -114,20 +119,23 @@ async def sample(session: AsyncSession, product: str, block: str, params: dict[s
         data: dict[str, Any] = {"totals": list(usage_totals.values()), "series": series}
         if product == "hello":
             data.update((await rows(session, "hello_inventory", params))[0])
-            data["audience"] = int(
-                await session.scalar(
-                    select(func.count(func.distinct(Contact.telegram_id)))
-                    .join(ManagedBot, ManagedBot.id == Contact.bot_id)
-                    .where(*reachable_contacts())
-                )
-                or 0
-            )
+            audience = (await session.execute(select(
+                func.count(Contact.id).label("bot_subscriptions"),
+                func.count(func.distinct(Contact.telegram_id)).label("audience"),
+                func.count(func.distinct(ManagedBot.owner_id)).label("audience_owners"),
+            ).join(ManagedBot, ManagedBot.id == Contact.bot_id).where(*reachable_contacts()))).mappings().one()
+            data.update(audience)
+            data["contacts_current"] = int(await session.scalar(select(func.count(Contact.id))) or 0)
+            from .retention_stats import contacts_ever_query, registry_ready
+            data["contacts_ever"] = (int(await session.scalar(select(contacts_ever_query())) or 0)
+                if await registry_ready(session, get_settings().contact_registry_hmac_key) else None)
             data["dialogs"] = await rows(session, "hello_dialogs", params)
         else:
             data["tracking_since"] = (await rows(session, "view_tracking", params))[0]["since"]
         return data
     if block == "finance":
         data = (await rows(session, "payments", params))[0]
+        data["settled_total"] = int(await session.scalar(text("SELECT count(*) FROM payment WHERE status IN ('paid','refunded')")) or 0)
         data["net_rub"] = data["gross_rub"] - data["refund_rub"]
         data["series"] = await rows(session, "payments_series", params)
         return data
@@ -304,7 +312,7 @@ async def collect() -> None:
             await session.execute(text("SET LOCAL statement_timeout='2s'"))
             await session.execute(
                 text(
-                    "DELETE FROM view_analysis_request WHERE update_id IN (SELECT update_id FROM view_analysis_request WHERE accepted_at<now()-interval '120 days' ORDER BY accepted_at LIMIT 1000)"
+                    "DELETE FROM view_analysis_request WHERE update_id IN (SELECT update_id FROM view_analysis_request WHERE accepted_at<now()-interval '120 days' AND status IN ('completed','partial','failed') ORDER BY accepted_at LIMIT 1000)"
                 )
             )
     finally:

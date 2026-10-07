@@ -2,20 +2,29 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import math
+from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from typing import Any
 
+import httpx
 from sqlalchemy import delete, exists, func, select, text, update
+from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from .business_metrics import ensure_weekly_snapshot
 from .config import get_settings
-from .db import independent_session
+from .db import build_engine, independent_session
 from .media_cleanup import cleanup_media
 from .models import (
     EventLog,
+    FeatureFlag,
+    FlowReceipt,
     IdempotencyRecord,
     InboxEvent,
+    InboxReceipt,
     InboxSource,
+    JobReceipt,
     JoinRequestActivation,
     OwnerAction,
     OwnerReply,
@@ -32,12 +41,20 @@ from .storage import ObjectStorage
 logger = logging.getLogger(__name__)
 RETENTION_BATCH_SIZE = 1000
 RETENTION_BATCHES = 5
+RUN_SECONDS = 45
+_sessions: ContextVar[Any] = ContextVar("maintenance_sessions", default=None)
+
+
+def sessions() -> Any:
+    return (_sessions.get() or independent_session)()
+
+
 OWNER_TERMINAL_STATUSES = ("delivered", "blocked", "failed", "superseded")
 
 
 async def _transaction(statement: Any) -> int:
     # Every maintenance unit releases its locks before the next unit starts.
-    async with asyncio.timeout(2.5), independent_session() as session, session.begin():
+    async with asyncio.timeout(2.5), sessions() as session, session.begin():
         await session.execute(text("SET LOCAL lock_timeout = '1s'"))
         await session.execute(text("SET LOCAL statement_timeout = '2s'"))
         result = await session.execute(statement)
@@ -55,17 +72,24 @@ async def _batches(name: str, statement: Any) -> None:
 
 
 def _ids(key: Any, *conditions: Any) -> Any:
-    return select(key).where(*conditions).order_by(key).limit(RETENTION_BATCH_SIZE).with_for_update(skip_locked=True)
+    return (
+        select(key)
+        .where(*conditions)
+        .order_by(key)
+        .limit(RETENTION_BATCH_SIZE)
+        .with_for_update(skip_locked=True)
+    )
 
 
 async def reconcile_inbox_sources() -> None:
     # Only the tiny scheduler is locked; commit this repair before retention or
     # partition DDL can touch large tables or encounter a blocked row.
-    async with asyncio.timeout(2.5), independent_session() as session, session.begin():
+    async with asyncio.timeout(2.5), sessions() as session, session.begin():
         await session.execute(text("SET LOCAL lock_timeout = '1s'"))
         await session.execute(text("SET LOCAL statement_timeout = '2s'"))
         await session.execute(select(InboxSource.source_key).with_for_update())
-        await session.execute(text("""
+        await session.execute(
+            text("""
             UPDATE inbox_source AS source
             SET pending_count = queue.pending_count,
                 next_available_at = queue.next_available_at
@@ -79,47 +103,171 @@ async def reconcile_inbox_sources() -> None:
               GROUP BY source.source_key
             ) AS queue
             WHERE queue.source_key = source.source_key
-        """))
+        """)
+        )
 
 
 async def retain_owner_history(now: datetime) -> None:
     terminal = OwnerReply.status.in_(OWNER_TERMINAL_STATUSES)
     # Keep the dedupe receipt while removing sensitive terminal response bodies.
     # Pending/retry/sending/uncertain intents retain their recovery information.
-    await _batches("owner_reply_payload", update(OwnerReply).where(
-        OwnerReply.update_id.in_(_ids(
-            OwnerReply.update_id, terminal, OwnerReply.payload != {},
-            func.coalesce(OwnerReply.delivered_at, OwnerReply.created_at) < now - timedelta(days=30),
-        )),
-    ).values(payload={}))
-    await _batches("owner_reply_receipts", delete(OwnerReply).where(
-        OwnerReply.update_id.in_(_ids(
-            OwnerReply.update_id, terminal,
-            func.coalesce(OwnerReply.delivered_at, OwnerReply.created_at) < now - timedelta(days=180),
-        )),
-    ))
-    await _batches("owner_action_receipts", delete(OwnerAction).where(
-        OwnerAction.update_id.in_(_ids(
-            OwnerAction.update_id, OwnerAction.completed_at < now - timedelta(days=180),
-            ~exists(select(OwnerReply.update_id).where(OwnerReply.update_id == OwnerAction.update_id)),
-        )),
-    ))
+    await _batches(
+        "owner_reply_payload",
+        update(OwnerReply)
+        .where(
+            OwnerReply.update_id.in_(
+                _ids(
+                    OwnerReply.update_id,
+                    terminal,
+                    OwnerReply.payload != {},
+                    func.coalesce(OwnerReply.delivered_at, OwnerReply.created_at) < now - timedelta(days=7),
+                )
+            ),
+        )
+        .values(payload={}),
+    )
+    await _batches(
+        "owner_reply_receipts",
+        delete(OwnerReply).where(
+            OwnerReply.update_id.in_(
+                _ids(
+                    OwnerReply.update_id,
+                    terminal,
+                    func.coalesce(OwnerReply.delivered_at, OwnerReply.created_at) < now - timedelta(days=180),
+                )
+            ),
+        ),
+    )
+    await _batches(
+        "owner_action_receipts",
+        delete(OwnerAction).where(
+            OwnerAction.update_id.in_(
+                _ids(
+                    OwnerAction.update_id,
+                    OwnerAction.completed_at < now - timedelta(days=180),
+                    ~exists(
+                        select(OwnerReply.update_id).where(OwnerReply.update_id == OwnerAction.update_id)
+                    ),
+                )
+            ),
+        ),
+    )
 
 
-async def maintain() -> None:
-    settings = get_settings()
-    now = datetime.now(UTC)
+GUARD_SQL = """
+SELECT
+ EXISTS(SELECT 1 FROM inbox_event WHERE status='processing' AND lease_expires_at<now())
+ OR EXISTS(SELECT 1 FROM delivery_operation WHERE status='processing' AND lease_expires_at<now())
+ OR EXISTS(SELECT 1 FROM owner_reply WHERE status='sending' AND lease_expires_at<now())
+ OR EXISTS(SELECT 1 FROM delivery_job WHERE status='processing' AND lease_expires_at<now())
+ OR EXISTS(SELECT 1 FROM greeting_delivery WHERE status='processing' AND lease_expires_at<now())
+ OR EXISTS(SELECT 1 FROM join_request WHERE status='processing' AND lease_expires_at<now())
+ OR EXISTS(SELECT 1 FROM join_request_activation WHERE status='processing' AND lease_expires_at<now())
+ OR EXISTS(SELECT 1 FROM client_message WHERE status='processing' AND lease_expires_at<now()) AS expired_leases
+"""
+
+
+def healthy_measurements(values: dict[str, float | None]) -> bool:
+    # No-traffic latency is absent, not zero. Fresh diagnostics and queues still
+    # have to demonstrate that cleanup will not compete with delayed work.
+    required = {
+        "queue_age",
+        "replication_streaming",
+        "replication_lag_seconds",
+        "replication_lag_bytes",
+        "replication_metrics_age",
+        *("diagnostics_age_" + kind for kind in ("active", "delivery", "terminal", "view")),
+    }
+    for name in required:
+        value = values.get(name)
+        if value is None or not math.isfinite(value):
+            return False
+    thresholds = {
+        "owner_p95": 5,
+        "greeting_p95": 5,
+        "greeting_p99": 15,
+        "webhook_p99": 0.25,
+        **{"diagnostics_age_" + kind: 600 for kind in ("active", "delivery", "terminal", "view")},
+        "queue_age": 5,
+        "replication_lag_seconds": 5,
+        "replication_lag_bytes": 16 * 1024 * 1024,
+        "replication_metrics_age": 60,
+    }
+    return (
+        values["replication_streaming"] is not None
+        and values["replication_streaming"] >= 1
+        and all(
+            value is None or 0 <= value <= thresholds[name]
+            for name, value in values.items()
+            if name in thresholds
+        )
+    )
+
+
+async def cleanup_safe(session: Any) -> bool:
+    from .dashboard_collect import PROM, PROMETHEUS
+
+    selected = {
+        name: PROM["hello"][name]
+        for name in ("owner_p95", "greeting_p95", "greeting_p99", "webhook_p99", "queue_age")
+    }
+    # CNPG's exporter supplies replication measurements without granting the
+    # application access to PostgreSQL's otherwise redacted replication views.
+    cluster = 'namespace="gramly-crm",job="gramly-crm/gramly-crm-postgres"'
+    selected.update(
+        {
+            "replication_streaming": f"max(cnpg_pg_replication_streaming_replicas{{{cluster}}})",
+            "replication_lag_seconds": f"max(cnpg_pg_stat_replication_replay_lag_seconds{{{cluster}}})",
+            "replication_lag_bytes": f"max(cnpg_pg_stat_replication_replay_diff_bytes{{{cluster}}})",
+            "replication_metrics_age": f'max(time()-timestamp({{__name__=~"cnpg_pg_replication_streaming_replicas|cnpg_pg_stat_replication_replay_lag_seconds|cnpg_pg_stat_replication_replay_diff_bytes",{cluster}}}))',
+        }
+    )
+    for kind in ("active", "delivery", "terminal", "view"):
+        selected["diagnostics_age_" + kind] = (
+            f'time()-min(welcome_queue_metrics_updated_seconds{{namespace="gramly-welcome",kind="{kind}"}})'
+        )
+    query = " or ".join(
+        f'label_replace(({value}), "cleanup_guard", "{name}", "", "")' for name, value in selected.items()
+    )
     try:
-        await reconcile_inbox_sources()
+        async with httpx.AsyncClient(timeout=2) as client:
+            response = await client.get(
+                PROMETHEUS + "/api/v1/query", params={"query": query, "timeout": "2s"}
+            )
+            response.raise_for_status()
+        payload = response.json()
+        if payload.get("status") != "success":
+            return False
+        values = {row["metric"]["cleanup_guard"]: float(row["value"][1]) for row in payload["data"]["result"]}
+        measured = {name: value if math.isfinite(value) else None for name, value in values.items()}
+        if not healthy_measurements(measured):
+            return False
+        row = (await session.execute(text(GUARD_SQL))).mappings().one()
+        return not bool(row["expired_leases"])
     except Exception as exc:
-        logger.warning("Inbox reconciliation failed class=%s", type(exc).__name__)
+        logger.warning("History cleanup guard unavailable class=%s", type(exc).__name__)
+        return False
 
+
+def daily_statements(now: datetime) -> dict[str, Any]:
+    technical = now - timedelta(days=180)
+    audit = (EventLog.level == "security") | EventLog.event_type.in_(
+        (
+            "welcome_admin_mutation",
+            "business_subscription_expired",
+            "bot_registered",
+            "channel_connected",
+            "channel_disconnected",
+            "welcome_changed",
+            "content_flow_published",
+            "channel_approval_updated",
+            "bot_template_applied",
+        )
+    )
+    statements: dict[str, Any] = {}
     for model, conditions in (
-        (InboxEvent, (InboxEvent.status == QueueStatus.COMPLETED.value,
-                      InboxEvent.received_at < now - timedelta(days=settings.raw_event_retention_days))),
-        (InboxEvent, (InboxEvent.status == QueueStatus.DEAD.value,
-                      InboxEvent.received_at < now - timedelta(days=settings.technical_retention_days))),
-        (EventLog, (EventLog.created_at < now - timedelta(days=settings.technical_retention_days),)),
+        (InboxEvent, (InboxEvent.status == QueueStatus.DEAD.value, InboxEvent.received_at < technical)),
+        (EventLog, (EventLog.created_at < technical,)),
         (WebSession, (WebSession.expires_at < now,)),
         (IdempotencyRecord, (IdempotencyRecord.expires_at < now,)),
         (TipSession, (TipSession.expires_at < now,)),
@@ -128,33 +276,272 @@ async def maintain() -> None:
         (ViewMentionEvent, (ViewMentionEvent.observed_at < now - timedelta(days=30),)),
         (ViewChannelSnapshot, (ViewChannelSnapshot.observed_at < now - timedelta(days=90),)),
     ):
-        await _batches(model.__tablename__, delete(model).where(model.id.in_(_ids(model.id, *conditions))))
-    await retain_owner_history(now)
-    try:
-        await cleanup_media(ObjectStorage(settings))
-    except Exception as exc:
-        logger.warning("Media cleanup failed class=%s", type(exc).__name__)
-    await _batches("activation_expiry", update(JoinRequestActivation).where(
-        JoinRequestActivation.id.in_(_ids(
-            JoinRequestActivation.id,
-            JoinRequestActivation.status.in_(("sent", "approved_without_activation")),
-            JoinRequestActivation.expires_at < now,
-        )),
-    ).values(status="expired", error="activation_expired"))
+        statements[model.__tablename__] = delete(model).where(model.id.in_(_ids(model.id, *conditions)))
+    statements["diagnostic_log"] = delete(EventLog).where(
+        EventLog.id.in_(
+            _ids(
+                EventLog.id,
+                ~audit,
+                EventLog.created_at < now - timedelta(days=7),
+            )
+        )
+    )
+    terminal = OwnerReply.status.in_(OWNER_TERMINAL_STATUSES)
+    statements["owner_payload_legacy"] = (
+        update(OwnerReply)
+        .where(
+            OwnerReply.update_id.in_(
+                _ids(
+                    OwnerReply.update_id,
+                    terminal,
+                    OwnerReply.payload != {},
+                    func.coalesce(OwnerReply.delivered_at, OwnerReply.created_at) < now - timedelta(days=30),
+                )
+            )
+        )
+        .values(payload={})
+    )
+    statements["owner_payload"] = (
+        update(OwnerReply)
+        .where(
+            OwnerReply.update_id.in_(
+                _ids(
+                    OwnerReply.update_id,
+                    terminal,
+                    OwnerReply.payload != {},
+                    func.coalesce(OwnerReply.delivered_at, OwnerReply.created_at) < now - timedelta(days=7),
+                )
+            )
+        )
+        .values(payload={})
+    )
+    statements["owner_receipt"] = delete(OwnerReply).where(
+        OwnerReply.update_id.in_(
+            _ids(
+                OwnerReply.update_id,
+                terminal,
+                func.coalesce(OwnerReply.delivered_at, OwnerReply.created_at) < technical,
+            )
+        )
+    )
+    statements["owner_action"] = delete(OwnerAction).where(
+        OwnerAction.update_id.in_(
+            _ids(
+                OwnerAction.update_id,
+                OwnerAction.completed_at < technical,
+                ~exists(select(OwnerReply.update_id).where(OwnerReply.update_id == OwnerAction.update_id)),
+            )
+        )
+    )
+    statements["activation_expiry"] = (
+        update(JoinRequestActivation)
+        .where(
+            JoinRequestActivation.id.in_(
+                _ids(
+                    JoinRequestActivation.id,
+                    JoinRequestActivation.status.in_(("sent", "approved_without_activation")),
+                    JoinRequestActivation.expires_at < now,
+                )
+            )
+        )
+        .values(status="expired", error="activation_expired")
+    )
+    for table in (FlowReceipt, InboxReceipt, JobReceipt):
+        name = table.__tablename__
+        statements[name] = text(
+            f"DELETE FROM {name} WHERE ctid IN (SELECT ctid FROM {name} WHERE expires_at<now() ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED)"
+        )
+    statements["partitions"] = text(PARTITION_MAINTENANCE_SQL)
+    return statements
 
-    # DDL has its own bounded transaction and cannot retain inbox_source locks.
+
+async def maintain() -> None:
+    from .retention_cleanup import (
+        TERMINAL_REFERENCES,
+        archive_batch,
+        detach_contact_ads,
+        prune_contacts,
+        prune_terminal,
+    )
+    from .retention_stats import backfill_contact_registry, registry_ready
+
+    now = datetime.now(UTC)
+    started = monotonic()
+    settings = get_settings()
+    # Persist the fair cursor and rare-work date in the existing flag. Its row is
+    # held only while recording checkpoint, never during SQL or object I/O.
     try:
-        await _transaction(text(PARTITION_MAINTENANCE_SQL))
+        await reconcile_inbox_sources()
     except Exception as exc:
-        logger.warning("Delivery partition maintenance failed class=%s", type(exc).__name__)
-    await _batches("delivery_archive", text(DELIVERY_ARCHIVE_SQL))
+        logger.warning("Inbox reconciliation failed class=%s", type(exc).__name__)
+    async with asyncio.timeout(2.5), sessions() as session, session.begin():
+        await session.execute(text("SET LOCAL statement_timeout='2s'"))
+        flag = await session.get(FeatureFlag, "history_cleanup")
+        config = dict(flag.config) if flag else {}
+        enabled = bool(
+            flag and flag.enabled and config.get("registry_verified") and config.get("restore_verified")
+        )
+        if enabled:
+            enabled = await registry_ready(session, settings.contact_registry_hmac_key)
+    safe = False
+
+    async def guard() -> bool:
+        try:
+            async with asyncio.timeout(2.5), sessions() as session, session.begin():
+                await session.execute(text("SET LOCAL statement_timeout='2s'"))
+                return await cleanup_safe(session)
+        except Exception as exc:
+            logger.warning("History cleanup guard failed class=%s", type(exc).__name__)
+            return False
+
+    if enabled:
+        safe = await guard()
+    guard_checked_at = monotonic()
+    statements = daily_statements(now)
+    categories = [
+        "registry",
+        "operations",
+        "flows",
+        "jobs",
+        "job_history",
+        "inbox",
+        *TERMINAL_REFERENCES,
+        "contact_ads",
+        "contacts",
+        *statements,
+        "weekly",
+        "media",
+    ]
+    cursor = int(config.get("cursor", 0)) % len(categories)
+    original_cursor = cursor
+    daily = dict(config.get("daily", {}))
+    attempts = {name: 0 for name in categories}
+    day = now.date().isoformat()
+    blocked: set[str] = set()
+    for _ in range(len(categories) * RETENTION_BATCHES):
+        if monotonic() - started >= RUN_SECONDS - 3:
+            break
+        category = categories[cursor]
+        cursor = (cursor + 1) % len(categories)
+        if attempts[category] >= RETENTION_BATCHES or category in blocked:
+            continue
+        cleanup = category in (
+            "operations",
+            "flows",
+            "jobs",
+            "job_history",
+            "inbox",
+            "contacts",
+            "contact_ads",
+            "diagnostic_log",
+            "owner_payload",
+            "flow_receipt",
+            "inbox_receipt",
+            "job_receipt",
+            *TERMINAL_REFERENCES,
+        )
+        if cleanup and not safe:
+            continue
+        if cleanup and monotonic() - guard_checked_at >= 5:
+            safe = await guard()
+            guard_checked_at = monotonic()
+            if not safe:
+                continue
+        if category == "registry" and not settings.contact_registry_hmac_key:
+            continue
+        rare = category not in (
+            "registry",
+            "operations",
+            "flows",
+            "jobs",
+            "job_history",
+            "contacts",
+            "contact_ads",
+            *TERMINAL_REFERENCES,
+        ) and not (category == "inbox" and safe)
+        if rare and daily.get(category) == day:
+            continue
+        attempts[category] += 1
+        try:
+            async with asyncio.timeout(2.5), sessions() as session, session.begin():
+                await session.execute(text("SET LOCAL lock_timeout = '1s'"))
+                await session.execute(text("SET LOCAL statement_timeout = '2s'"))
+                if cleanup:
+                    current = await session.get(FeatureFlag, "history_cleanup")
+                    if (
+                        not current
+                        or not current.enabled
+                        or not current.config.get("registry_verified")
+                        or not current.config.get("restore_verified")
+                    ):
+                        blocked.add(category)
+                        continue
+                if category == "registry":
+                    count = await backfill_contact_registry(
+                        session, settings.contact_registry_hmac_key, limit=1000
+                    )
+                elif category in ("operations", "flows", "jobs", "job_history", "inbox"):
+                    count = await archive_batch(session, category, now)
+                elif category in TERMINAL_REFERENCES:
+                    count = await prune_terminal(session, category, now)
+                elif category == "contact_ads":
+                    count = await detach_contact_ads(session, now)
+                elif category == "contacts":
+                    count = await prune_contacts(session, now, settings.contact_registry_hmac_key)
+                elif category == "weekly":
+                    await ensure_weekly_snapshot(session, now=now)
+                    count = 0
+                elif category == "media":
+                    # Object-store I/O holds no transaction. It has its own
+                    # reference checks and is run below with the same pool.
+                    count = 0
+                else:
+                    result = await session.execute(statements[category])
+                    count = int(getattr(result, "rowcount", 0) or 0)
+            if category == "media":
+                async with asyncio.timeout(2.5):
+                    await cleanup_media(
+                        ObjectStorage(settings), session_maker=_sessions.get() or independent_session
+                    )
+            if count <= 0:
+                blocked.add(category)
+                if rare:
+                    daily[category] = day
+        except Exception as exc:
+            blocked.add(category)
+            logger.warning("Maintenance unit failed name=%s class=%s", category, type(exc).__name__)
+    async with asyncio.timeout(2.5), sessions() as session, session.begin():
+        await session.execute(text("SET LOCAL lock_timeout='1s'"))
+        flag = await session.get(FeatureFlag, "history_cleanup", with_for_update=True)
+        if flag:
+            # Do not overwrite an administrator's gate changes during cleanup.
+            flag.config = {
+                **flag.config,
+                "cursor": (cursor + 1) % len(categories) if cursor == original_cursor else cursor,
+                "daily": daily,
+                "last_attempt_at": now.isoformat(),
+                "last_guard_safe": safe,
+            }
+
+
+async def bounded_run() -> None:
+    settings = get_settings()
+    engine = build_engine(
+        settings.model_copy(
+            update={
+                "database_url": settings.owner_database_url or settings.database_url,
+                "database_pool_size": 1,
+                "database_max_overflow": 0,
+            }
+        )
+    )
+    token = _sessions.set(async_sessionmaker(engine, expire_on_commit=False))
     try:
-        async with asyncio.timeout(2.5), independent_session() as session:
-            await session.execute(text("SET LOCAL lock_timeout = '1s'"))
-            await session.execute(text("SET LOCAL statement_timeout = '2s'"))
-            await ensure_weekly_snapshot(session, now=now)
-    except Exception as exc:
-        logger.warning("Weekly snapshot failed class=%s", type(exc).__name__)
+        async with asyncio.timeout(RUN_SECONDS):
+            await maintain()
+    finally:
+        _sessions.reset(token)
+        await engine.dispose()
 
 
 PARTITION_MAINTENANCE_SQL = """
@@ -187,32 +574,11 @@ BEGIN
   EXECUTE format('DROP TABLE IF EXISTS %I', expired_partition);
 END $$
 """
-DELIVERY_ARCHIVE_SQL = """
-WITH archived AS (
-  DELETE FROM delivery_job
-  WHERE id IN (
-    SELECT id FROM delivery_job
-    WHERE status IN ('completed','failed','cancelled')
-      AND updated_at < now() - interval '7 days'
-    ORDER BY id
-    LIMIT 1000
-    FOR UPDATE SKIP LOCKED
-  )
-  RETURNING *
-)
-INSERT INTO delivery_job_history
-  (id, source_kind, source_id, bot_id, lane, status, due_at,
-   deadline_at, attempts, error_code, created_at, finished_at)
-SELECT id, source_kind, source_id, bot_id, lane, status, due_at,
-       deadline_at, attempts, error_code, created_at, updated_at
-FROM archived
-ON CONFLICT DO NOTHING
-"""
 
 
 def run() -> None:
     logging.basicConfig(level=logging.INFO)
-    asyncio.run(maintain())
+    asyncio.run(bounded_run())
 
 
 if __name__ == "__main__":

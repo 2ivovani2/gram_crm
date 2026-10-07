@@ -6,10 +6,10 @@ backups remain in Kubernetes. Edge recovery is documented in `../../edge/README.
 
 Active names: `gramly.tech`, `www.gramly.tech`, `hello.gramly.tech`,
 `auth.gramly.tech`, `crm.gramly.tech`, `git.gramly.tech`, `tasks.gramly.tech`,
-`grafana.gramly.tech`, `cluster.gramly.tech`, `hello-admin.gramly.tech`.
+`grafana.gramly.tech`, `hello-admin.gramly.tech`.
 The Telegram-facing `bot` record points directly to `45.77.149.91`.
 
-Docs and VPN services have been retired. Their DNS records, if still present,
+Docs, VPN and the cluster UI have been retired. Their DNS records, if still present,
 should be removed; deployment must not recreate listeners or applications for them.
 Private application access is protected by the application's SSO or checking proxy.
 

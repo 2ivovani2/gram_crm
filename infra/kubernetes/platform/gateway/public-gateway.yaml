@@ -161,14 +161,6 @@ spec:
         namespaces:
           from: Selector
           selector: {matchLabels: {kubernetes.io/metadata.name: observability}}
-    - name: cluster-https
-      hostname: cluster.gramly.tech
-      protocol: HTTPS
-      port: 8443
-      tls:
-        mode: Terminate
-        certificateRefs: [{kind: Secret, name: cluster-gramly-tech-tls}]
-      allowedRoutes: *observability-routes
     - name: hello-admin-https
       hostname: hello-admin.gramly.tech
       protocol: HTTPS

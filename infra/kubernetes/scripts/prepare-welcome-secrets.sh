@@ -85,6 +85,8 @@ kubectl -n gramly-crm create secret generic "${role_secret}" \
 kubectl -n gramly-crm label secret "${role_secret}" cnpg.io/reload=true --overwrite >/dev/null
 
 if kubectl -n "${target_namespace}" get secret gramly-welcome-runtime >/dev/null 2>&1; then
+  contact_registry_key="$(kubectl -n "${target_namespace}" get secret gramly-welcome-runtime \
+    -o jsonpath='{.data.WELCOME_CONTACT_REGISTRY_HMAC_KEY}' | base64 --decode)"
   token_keys="$(kubectl -n "${target_namespace}" get secret gramly-welcome-runtime \
     -o jsonpath='{.data.WELCOME_TOKEN_ENCRYPTION_KEYS}' | base64 --decode)"
   interface_secret="$(kubectl -n "${target_namespace}" get secret gramly-welcome-runtime \
@@ -100,6 +102,7 @@ if kubectl -n "${target_namespace}" get secret gramly-welcome-runtime >/dev/null
   existing_crypto_token="$(kubectl -n "${target_namespace}" get secret gramly-welcome-runtime \
     -o jsonpath='{.data.WELCOME_CRYPTO_PAY_API_TOKEN}' | base64 --decode)"
 else
+  contact_registry_key="${WELCOME_CONTACT_REGISTRY_HMAC_KEY:-}"
   fernet_key="$(openssl rand -base64 32 | tr '/+' '_-')"
   token_keys="{\"1\":\"${fernet_key}\"}"
   interface_secret="$(openssl rand -hex 32)"
@@ -110,6 +113,8 @@ else
   existing_crypto_token=""
   unset fernet_key
 fi
+# This independent key must never rotate with Telegram token encryption keys.
+[[ -n "${contact_registry_key}" ]] || contact_registry_key="$(openssl rand -hex 32)"
 [[ -n "${crypto_webhook_secret}" ]] || crypto_webhook_secret="$(openssl rand -hex 32)"
 view_bot_token="${WELCOME_VIEW_BOT_TOKEN:-${existing_view_token}}"
 view_bot_username="${WELCOME_VIEW_BOT_USERNAME:-${existing_view_username}}"
@@ -136,6 +141,7 @@ runtime_args=(
   "--from-literal=WELCOME_CRYPTO_PAY_WEBHOOK_SECRET=${crypto_webhook_secret}"
   "--from-literal=WELCOME_PUBLIC_WEBHOOK_BASE_URL=${WELCOME_PUBLIC_WEBHOOK_BASE_URL:-https://gramly.tech/welcome/client}"
   "--from-literal=WELCOME_TOKEN_ENCRYPTION_KEYS=${token_keys}"
+  "--from-literal=WELCOME_CONTACT_REGISTRY_HMAC_KEY=${contact_registry_key}"
   "--from-literal=WELCOME_VALKEY_URL=${WELCOME_VALKEY_URL}"
   "--from-literal=WELCOME_S3_ENDPOINT_URL=${WELCOME_S3_ENDPOINT_URL}"
   "--from-literal=WELCOME_S3_REGION_NAME=${WELCOME_S3_REGION_NAME}"
@@ -154,6 +160,6 @@ kubectl -n gramly-crm get secret gramly-crm-registry -o json \
        del(.metadata.creationTimestamp, .metadata.resourceVersion, .metadata.uid, .metadata.managedFields)' \
   | kubectl apply -f - >/dev/null
 
-unset database_password token_keys interface_secret crypto_webhook_secret crypto_pay_token \
+unset database_password contact_registry_key token_keys interface_secret crypto_webhook_secret crypto_pay_token \
   existing_crypto_token WELCOME_S3_SECRET_ACCESS_KEY
 echo "Welcome ${environment} database role, runtime, and registry secrets are ready."

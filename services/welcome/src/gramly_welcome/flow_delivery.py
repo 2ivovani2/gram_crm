@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, case, exists, func, or_, select, update
+from sqlalchemy import and_, case, exists, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
@@ -29,6 +29,7 @@ from .models import (
     DeliveryOperation,
     FlowChannelAssignment,
     FlowDelivery,
+    FlowReceipt,
     ManagedBot,
     WelcomeMedia,
     WelcomeMessageVersion,
@@ -249,6 +250,16 @@ async def schedule_content_flow(
     target_expires_at: datetime | None = None,
     max_timeline_seconds: int | None = None,
 ) -> int | None:
+    # Serialize replay with atomic receipt creation/raw-history removal.
+    await session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),
+                          {"key": "flow:" + str(bot.id) + ":" + event_key})
+    prior = await session.scalar(select(FlowReceipt.source_id).where(
+        FlowReceipt.bot_id == bot.id, FlowReceipt.event_key == event_key,
+        FlowReceipt.expires_at > datetime.now(UTC),
+    ))
+    if prior is not None:
+        # Archived IDs cannot be attached to a new JoinRequest/Activation FK.
+        return None
     assignment_exists = exists(
         select(FlowChannelAssignment.id).where(
             FlowChannelAssignment.flow_id == ContentFlow.id,

@@ -6,7 +6,5 @@ resources:
   - gramly-platform-dashboard.yaml
   - gramly-welcome-alerts.yaml
   - gramly-welcome-dashboard.yaml
-  - rbac.yaml
   - routes.yaml
-  - headlamp-network-policy.yaml
   - tls.yaml

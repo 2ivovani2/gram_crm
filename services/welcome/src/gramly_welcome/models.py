@@ -15,6 +15,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    LargeBinary,
     Numeric,
     String,
     Text,
@@ -1055,6 +1056,8 @@ class FlowChannelAssignment(Base):
 class FlowDelivery(Base):
     __tablename__ = "flow_delivery"
     __table_args__ = (
+        Index("ix_flow_terminal_retention", text("coalesce(completed_at,created_at)"), "id",
+              postgresql_where=text("status IN ('completed','partial','failed','cancelled','unreachable')")),
         Index("ix_flow_delivery_dashboard_version_created", "version_id", "created_at", postgresql_include=["status"]),
         Index("ix_flow_delivery_dashboard_completed_bot", "bot_id", "version_id", "channel_id", postgresql_where=text("status = 'completed'")),
         UniqueConstraint("bot_id", "event_key", name="uq_flow_delivery_bot_event"),
@@ -1078,6 +1081,7 @@ class FlowDelivery(Base):
     status: Mapped[str] = mapped_column(String(16), default="scheduled", index=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    retention_expired_window: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
 
 
 class DeliveryOperation(Base):
@@ -1219,9 +1223,9 @@ class AdImpression(Base):
     owner_id: Mapped[int] = mapped_column(ForeignKey("owner.id", ondelete="CASCADE"), index=True)
     bot_id: Mapped[int] = mapped_column(ForeignKey("managed_bot.id", ondelete="CASCADE"), index=True)
     channel_id: Mapped[int] = mapped_column(ForeignKey("channel.id", ondelete="CASCADE"), index=True)
-    contact_id: Mapped[int] = mapped_column(ForeignKey("contact.id", ondelete="CASCADE"), index=True)
-    flow_delivery_id: Mapped[int] = mapped_column(
-        ForeignKey("flow_delivery.id", ondelete="CASCADE"), index=True
+    contact_id: Mapped[int | None] = mapped_column(ForeignKey("contact.id", ondelete="SET NULL"), index=True)
+    flow_delivery_id: Mapped[int | None] = mapped_column(
+        ForeignKey("flow_delivery.id", ondelete="SET NULL"), index=True
     )
     operation_id: Mapped[int | None] = mapped_column(
         ForeignKey("delivery_operation.id", ondelete="SET NULL"), index=True
@@ -1640,6 +1644,8 @@ class InboxEvent(Base):
     __tablename__ = "inbox_event"
     actor_id: Mapped[int | None] = mapped_column(BigInteger)
     __table_args__ = (
+        Index("ix_inbox_completed_retention", text("coalesce(processed_at,received_at)"), "id",
+              postgresql_where=text("status='completed'")),
         UniqueConstraint("source_key", "update_id", name="uq_inbox_source_update"),
         Index("ix_inbox_owner_actor_open", "actor_id", "update_id",
               postgresql_where=text("bot_id IS NULL AND status IN ('pending','retry','processing')")),
@@ -1812,3 +1818,82 @@ class DashboardSnapshot(Base):
     key: Mapped[str] = mapped_column(String(64), primary_key=True)
     payload: Mapped[dict[str, Any]] = mapped_column(JSONB)
     collected_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class ContactRegistry(Base):
+    """Stable Telegram bot/user HMAC only; never names, links or dialog rights."""
+    __tablename__ = "contact_registry"
+    digest: Mapped[bytes] = mapped_column(LargeBinary(32), primary_key=True)
+    bot_telegram_id: Mapped[int] = mapped_column(BigInteger, index=True)
+    first_seen_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class ContactRegistryCounter(Base):
+    __tablename__ = "contact_registry_counter"
+    bot_telegram_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    registered: Mapped[int] = mapped_column(BigInteger, default=0)
+
+
+class ContactRegistryState(Base):
+    __tablename__ = "contact_registry_state"
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
+    key_fingerprint: Mapped[str] = mapped_column(String(64))
+    cursor: Mapped[int] = mapped_column(BigInteger, default=0)
+    complete: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class DeliveryHistoryDaily(Base):
+    __tablename__ = "delivery_history_daily"
+    bot_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    channel_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    version_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), primary_key=True)
+    count: Mapped[int] = mapped_column(BigInteger)
+    kind: Mapped[str] = mapped_column(String(16), default="welcome")
+    expired_window_count: Mapped[int] = mapped_column(BigInteger, default=0)
+    __table_args__ = (Index("ix_delivery_history_daily_day", "day"),)
+
+
+class DeliveryOperationHistoryDaily(Base):
+    __tablename__ = "delivery_operation_history_daily"
+    bot_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    channel_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    version_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), primary_key=True)
+    count: Mapped[int] = mapped_column(BigInteger)
+    __table_args__ = (Index("ix_delivery_operation_history_daily_day", "day"),)
+
+
+class FlowReceipt(Base):
+    __tablename__ = "flow_receipt"
+    bot_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    event_key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    source_id: Mapped[int] = mapped_column(BigInteger)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class LegacyHistoryDaily(Base):
+    __tablename__ = "legacy_history_daily"
+    bot_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    source_kind: Mapped[str] = mapped_column(String(32), primary_key=True)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    status: Mapped[str] = mapped_column(String(16), primary_key=True)
+    count: Mapped[int] = mapped_column(BigInteger)
+
+
+class InboxReceipt(Base):
+    __tablename__ = "inbox_receipt"
+    source_key: Mapped[str] = mapped_column(String(96), primary_key=True)
+    update_id: Mapped[int] = mapped_column(BigInteger, primary_key=True, autoincrement=False)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class JobReceipt(Base):
+    __tablename__ = "job_receipt"
+    dedupe_key: Mapped[str] = mapped_column(String(128), primary_key=True)
+    source_kind: Mapped[str] = mapped_column(String(32))
+    source_id: Mapped[int] = mapped_column(BigInteger)
+    expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
+    __table_args__ = (Index("ix_job_receipt_source", "source_kind", "source_id", unique=True),)

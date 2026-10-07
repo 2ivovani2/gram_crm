@@ -20,7 +20,6 @@ helm upgrade traefik-public traefik/traefik \
 kubectl apply -f "${infra_dir}/platform/gateway/public-gateway.yaml"
 kubectl apply -f "${infra_dir}/platform/gateway/public-http-redirect.yaml"
 kubectl apply -f "${infra_dir}/base/welcome-web/network-policy.yaml"
-kubectl apply -f "${infra_dir}/apps/observability/headlamp-network-policy.yaml"
 
 while read -r namespace route listener; do
   # Keep the old private parent during the DNS/cache transition. Retirement
@@ -36,7 +35,6 @@ gramly-crm gramly-crm-private crm-https
 devtools forgejo git-https
 devtools vikunja tasks-https
 observability grafana grafana-https
-observability headlamp cluster-https
 gramly-welcome gramly-welcome-admin hello-admin-https
 ROUTES
 

@@ -80,10 +80,8 @@ from .models import (
     ContentFlow,
     ContentFlowVersion,
     ContentStep,
-    DeliveryOperation,
     FinancialLedgerEntry,
     FlowChannelAssignment,
-    FlowDelivery,
     LearningVideo,
     LearningVideoProgress,
     ManagedBot,
@@ -97,6 +95,7 @@ from .models import (
     Withdrawal,
 )
 from .required_channel import check_required_membership
+from .retention_stats import contacts_ever_query, delivery_history, operation_history, registry_ready
 from .rotation import set_priority_channel
 from .telegram_auth import TelegramInitDataError, verify_init_data
 from .telegram_delivery import probe_persistent_write
@@ -468,14 +467,15 @@ async def dashboard(user: CurrentUserDep, session: SessionDep) -> dict[str, obje
         )
         or 0
     )
+    history = delivery_history()
     deliveries = (
         await session.execute(
             select(
-                func.count(FlowDelivery.id),
-                func.count(FlowDelivery.id).filter(FlowDelivery.status == "completed"),
-                func.count(FlowDelivery.id).filter(FlowDelivery.status.in_(("failed", "partial"))),
+                func.coalesce(func.sum(history.c.count), 0),
+                func.coalesce(func.sum(history.c.count).filter(history.c.status == "completed"), 0),
+                func.coalesce(func.sum(history.c.count).filter(history.c.status.in_(("failed", "partial"))), 0),
             )
-            .join(ManagedBot, ManagedBot.id == FlowDelivery.bot_id)
+            .join(ManagedBot, ManagedBot.id == history.c.bot_id)
             .where(ManagedBot.owner_id == owner_id)
         )
     ).one()
@@ -487,10 +487,14 @@ async def dashboard(user: CurrentUserDep, session: SessionDep) -> dict[str, obje
         )
         or 0
     )
+    contacts_ever = None
+    if await registry_ready(session, get_settings().contact_registry_hmac_key):
+        contacts_ever = int(await session.scalar(select(contacts_ever_query(owner_id))) or 0)
     return {
         "bots": bots,
         "channels": channels,
         "contacts": contacts,
+        "contacts_ever": contacts_ever,
         "deliveries": int(deliveries[0]),
         "delivered": int(deliveries[1]),
         "delivery_errors": int(deliveries[2]),
@@ -1505,21 +1509,22 @@ async def rotation_priority(
 @router.get("/analytics")
 async def analytics(user: CurrentUserDep, session: SessionDep) -> dict[str, object]:
     owner_id = user.auth.owner.id
+    history = delivery_history()
+    operation_rows = operation_history()
     deliveries = (
         await session.execute(
-            select(FlowDelivery.status, func.count(FlowDelivery.id))
-            .join(ManagedBot, ManagedBot.id == FlowDelivery.bot_id)
+            select(history.c.status, func.sum(history.c.count))
+            .join(ManagedBot, ManagedBot.id == history.c.bot_id)
             .where(ManagedBot.owner_id == owner_id)
-            .group_by(FlowDelivery.status)
+            .group_by(history.c.status)
         )
     ).all()
     operations = (
         await session.execute(
-            select(DeliveryOperation.status, func.count(DeliveryOperation.id))
-            .join(FlowDelivery, FlowDelivery.id == DeliveryOperation.flow_delivery_id)
-            .join(ManagedBot, ManagedBot.id == FlowDelivery.bot_id)
+            select(operation_rows.c.status, func.sum(operation_rows.c.count))
+            .join(ManagedBot, ManagedBot.id == operation_rows.c.bot_id)
             .where(ManagedBot.owner_id == owner_id)
-            .group_by(DeliveryOperation.status)
+            .group_by(operation_rows.c.status)
         )
     ).all()
     impressions = int(

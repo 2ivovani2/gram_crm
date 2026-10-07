@@ -11,6 +11,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from .audience import answer_challenge, resubscribe, unsubscribe, verify_subscribe_token
 from .bot_diagnostics import record_incident
 from .channel_approval import approval_not_before, approval_settings, channel_approval_enabled
+from .config import get_settings
 from .flow_delivery import assigned_content_flow_timeline, close_temporary_delivery, schedule_content_flow
 from .join_activation import (
     activation_token_valid,
@@ -43,6 +44,7 @@ from .models import (
     ManagedBot,
 )
 from .repository import close_open_join_request
+from .retention_stats import register_contacts
 from .rotation import (
     record_rotation_conversion,
     schedule_rotation_recommendation,
@@ -206,7 +208,14 @@ async def _upsert_contact(
         )
         .returning(Contact.id)
     )
-    return int(await session.scalar(statement))
+    contact_id = int(await session.scalar(statement))
+    registry_key = get_settings().contact_registry_hmac_key
+    if registry_key:
+        identity = (await session.execute(select(ManagedBot.telegram_id, Contact.first_seen_at)
+            .join(Contact, Contact.bot_id == ManagedBot.id)
+            .where(Contact.id == contact_id, ManagedBot.id == bot_id))).one()
+        await register_contacts(session, [(identity[0], int(user["id"]), identity[1])], registry_key)
+    return contact_id
 
 
 async def _upsert_channel(session: AsyncSession, bot_id: int, chat: dict[str, Any]) -> int:

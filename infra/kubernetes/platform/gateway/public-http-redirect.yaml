@@ -13,7 +13,6 @@ spec:
     - git.gramly.tech
     - tasks.gramly.tech
     - grafana.gramly.tech
-    - cluster.gramly.tech
     - hello-admin.gramly.tech
   rules:
     - filters:

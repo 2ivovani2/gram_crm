@@ -1,6 +1,7 @@
 """Validate public service routing preserves the application authentication edge."""
 from pathlib import Path
 import subprocess
+import sys
 
 import yaml
 
@@ -17,7 +18,6 @@ expected = {
     "git.gramly.tech": ("devtools", "forgejo", "apps/devtools/forgejo.yaml"),
     "tasks.gramly.tech": ("devtools", "vikunja", "apps/devtools/vikunja.yaml"),
     "grafana.gramly.tech": ("observability", "kube-prometheus-stack-grafana", "apps/observability/routes.yaml"),
-    "cluster.gramly.tech": ("observability", "observability-oauth2-proxy", "apps/observability/routes.yaml"),
     "hello-admin.gramly.tech": ("gramly-welcome", "gramly-welcome-admin-auth", "base/welcome-web/routes.yaml"),
 }
 gateway = next(d for d in documents("platform/gateway/public-gateway.yaml")
@@ -142,3 +142,17 @@ print("Public SSO, Telegram ingress and production pull-secret contracts passed.
 # Rules without the Helm release selector silently disappear from Prometheus.
 welcome_rules = documents("apps/observability/gramly-welcome-alerts.yaml")[0]
 assert welcome_rules["metadata"]["labels"].get("release") == "kube-prometheus-stack"
+
+# Retired cluster UI must not return through any active deployment entry point.
+for directory in (INFRA / "apps", INFRA / "platform", INFRA / "bootstrap"):
+    for path in directory.rglob("*"):
+        if path.is_file():
+            assert "cluster.gramly.tech" not in path.read_text(), path
+            assert "headlamp" not in path.read_text().lower(), path
+assert "helm upgrade --install headlamp" not in (INFRA / "scripts/deploy-observability.sh").read_text()
+assert "observability-oauth2-proxy" not in (INFRA / "apps/identity/configure-observability-oidc.sh").read_text()
+
+subprocess.run([sys.executable, str(ROOT / "ops/ci/test_retire_headlamp.py")], check=True)
+subprocess.run([sys.executable, str(ROOT / "ops/ci/test_retention_operator.py")], check=True)
+for relative in ("ops/welcome/retention_release_gates.py", "ops/welcome/retention_staging_smoke.py", "infra/kubernetes/scripts/verify-welcome-retention.py"):
+    compile((ROOT / relative).read_text(), relative, "exec")

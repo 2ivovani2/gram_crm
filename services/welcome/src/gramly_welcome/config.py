@@ -45,6 +45,7 @@ class Settings(BaseSettings):
     owner_database_pool_size: int = Field(default=8, ge=4, le=16)
     raw_event_retention_days: int = Field(default=7, ge=1, le=30)
     technical_retention_days: int = Field(default=180, ge=7, le=730)
+    contact_registry_hmac_key: str = ""
     token_encryption_keys: str = ""
     telegram_api_base_url: str = "https://api.telegram.org"
     valkey_url: str = "redis://redis:6379/1"

@@ -1,0 +1,470 @@
+from __future__ import annotations
+
+import asyncio
+import os
+from collections.abc import AsyncIterator
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import uuid4
+
+import pytest
+from sqlalchemy import func, select, text
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+
+from gramly_welcome import maintenance
+from gramly_welcome.models import (
+    Base,
+    Channel,
+    Contact,
+    ContentFlow,
+    ContentFlowVersion,
+    ContentStep,
+    DeliveryOperation,
+    DeliveryOperationHistoryDaily,
+    FeatureFlag,
+    FlowDelivery,
+    FlowReceipt,
+    InboxEvent,
+    InboxReceipt,
+    ManagedBot,
+    Owner,
+)
+from gramly_welcome.retention_cleanup import archive_batch, prune_contacts
+from gramly_welcome.retention_stats import backfill_contact_registry, contacts_ever_query
+
+DATABASE_URL = os.getenv("WELCOME_TEST_DATABASE_URL")
+pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="Isolated PostgreSQL required")
+KEY = "isolated-contact-registry-key-32-bytes-long"
+
+
+@pytest.fixture
+async def store() -> AsyncIterator[Any]:
+    assert DATABASE_URL
+    schema = "retention_" + uuid4().hex
+    engine = create_async_engine(DATABASE_URL, connect_args={"server_settings": {"search_path": schema}})
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        async with engine.begin() as conn:
+            await conn.execute(text(f'CREATE SCHEMA "{schema}"'))
+            await conn.run_sync(Base.metadata.create_all)
+        async with sessions() as session, session.begin():
+            session.add(Owner(id=1, telegram_id=1))
+            await session.flush()
+            session.add(
+                ManagedBot(
+                    id=1,
+                    public_id=uuid4(),
+                    owner_id=1,
+                    telegram_id=10,
+                    display_name="Isolated",
+                    token_ciphertext="isolated",
+                    path_secret="isolated",
+                    webhook_secret="isolated",
+                )
+            )
+            await session.flush()
+            session.add_all(
+                [
+                    Channel(id=1, bot_id=1, telegram_id=-1, title="Isolated"),
+                    ContentFlow(id=1, bot_id=1, name="Welcome", kind="welcome"),
+                    Contact(id=1, bot_id=1, telegram_id=20, bot_started=True),
+                    Contact(
+                        id=2, bot_id=1, telegram_id=21, last_seen_at=datetime.now(UTC) - timedelta(days=9)
+                    ),
+                ]
+            )
+            await session.flush()
+            session.add(
+                ContentFlowVersion(id=1, flow_id=1, version=1, status="published", author_telegram_id=1)
+            )
+            await session.flush()
+            session.add(ContentStep(id=1, version_id=1, position=0, payload={}))
+        yield sessions
+    finally:
+        async with engine.begin() as conn:
+            await conn.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
+        await engine.dispose()
+
+
+async def test_leaf_dependencies_archive_atomic_and_live_chains_survive(store: Any) -> None:
+    now = datetime.now(UTC)
+    old = now - timedelta(days=9)
+    async with store() as session, session.begin():
+        session.add_all(
+            [
+                FlowDelivery(
+                    id=1,
+                    bot_id=1,
+                    channel_id=1,
+                    contact_id=1,
+                    version_id=1,
+                    event_key="old",
+                    status="completed",
+                    created_at=old,
+                    completed_at=old,
+                ),
+                FlowDelivery(
+                    id=2,
+                    bot_id=1,
+                    channel_id=1,
+                    contact_id=1,
+                    version_id=1,
+                    event_key="live",
+                    status="processing",
+                    created_at=old,
+                ),
+            ]
+        )
+        await session.flush()
+        session.add(
+            DeliveryOperation(
+                id=1,
+                flow_delivery_id=1,
+                step_id=1,
+                position=0,
+                operation_type="text",
+                status="sent",
+                due_at=old,
+                payload={"text": "private"},
+            )
+        )
+        await session.flush()
+        session.add_all(
+            [
+                DeliveryOperation(
+                    id=2,
+                    flow_delivery_id=1,
+                    step_id=1,
+                    position=1,
+                    depends_on_operation_id=1,
+                    operation_type="text",
+                    status="cancelled",
+                    error="join_request_window_expired",
+                    due_at=old,
+                ),
+                DeliveryOperation(
+                    id=3,
+                    flow_delivery_id=2,
+                    step_id=1,
+                    position=0,
+                    operation_type="text",
+                    status="retry",
+                    due_at=old,
+                ),
+            ]
+        )
+    async with store() as session, session.begin():
+        assert await archive_batch(session, "operations", now, limit=2) == 2
+    async with store() as session:
+        assert set(await session.scalars(select(DeliveryOperation.id))) == {1, 3}
+    async with store() as session, session.begin():
+        assert await archive_batch(session, "operations", now, limit=2) == 2
+    async with store() as session:
+        async with session.begin():
+            assert await archive_batch(session, "flows", now) == 1
+            await session.rollback()
+    async with store() as session:
+        assert await session.get(FlowDelivery, 1)
+        assert await session.scalar(select(func.count()).select_from(FlowReceipt)) == 0
+    async with store() as session, session.begin():
+        assert await archive_batch(session, "flows", now) == 1
+        assert await archive_batch(session, "flows", now) == 0
+    async with store() as session:
+        assert await session.get(FlowDelivery, 2)
+        assert await session.get(DeliveryOperation, 3)
+        assert await session.scalar(select(func.sum(DeliveryOperationHistoryDaily.count))) == 2
+        row = (
+            await session.execute(text("SELECT count,expired_window_count,kind FROM delivery_history_daily"))
+        ).one()
+        assert row == (1, 1, "welcome")
+        assert await session.get(FlowReceipt, (1, "old"))
+
+
+async def test_archive_skips_busy_identity_and_receipt_replay(store: Any) -> None:
+    now = datetime.now(UTC)
+    async with store() as session, session.begin():
+        session.add(
+            InboxEvent(
+                source_key="bot:1",
+                update_id=123,
+                payload={"private": True},
+                status="completed",
+                received_at=now - timedelta(days=9),
+            )
+        )
+    async with store() as blocker, blocker.begin():
+        await blocker.execute(text("SELECT pg_advisory_xact_lock(hashtextextended('inbox:bot:1:123',0))"))
+        async with asyncio.timeout(1), store() as session, session.begin():
+            assert await archive_batch(session, "inbox", now) == 0
+    async with store() as session, session.begin():
+        assert await archive_batch(session, "inbox", now) == 1
+        assert await session.get(InboxReceipt, ("bot:1", 123))
+        assert await archive_batch(session, "inbox", now) == 0
+
+
+async def test_contact_registry_count_survives_pruning_and_private_contacts_stay(store: Any) -> None:
+    now = datetime.now(UTC)
+    async with store() as session, session.begin():
+        assert await backfill_contact_registry(session, KEY) == 2
+        assert await backfill_contact_registry(session, KEY) == 0
+        assert await session.scalar(select(contacts_ever_query())) == 2
+        assert await prune_contacts(session, now, KEY) == 1
+        assert await session.scalar(select(contacts_ever_query())) == 2
+    async with store() as session:
+        assert await session.get(Contact, 1)
+        assert await session.get(Contact, 2) is None
+
+
+async def test_disabled_cleanup_keeps_history_and_persists_fair_daily_checkpoint(
+    store: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    now = datetime.now(UTC)
+    async with store() as session, session.begin():
+        session.add(FeatureFlag(key="history_cleanup", enabled=False, config={}))
+        session.add(
+            InboxEvent(
+                source_key="bot:1",
+                update_id=500,
+                payload={"isolated": True},
+                status="completed",
+                received_at=now - timedelta(days=9),
+            )
+        )
+        session.add(
+            FlowDelivery(
+                id=1,
+                bot_id=1,
+                channel_id=1,
+                contact_id=1,
+                version_id=1,
+                event_key="kept",
+                status="completed",
+                created_at=now - timedelta(days=9),
+            )
+        )
+    monkeypatch.setattr(maintenance, "independent_session", store)
+    monkeypatch.setattr(maintenance, "get_settings", lambda: SimpleNamespace(contact_registry_hmac_key=""))
+    monkeypatch.setattr(maintenance, "cleanup_media", AsyncMock(return_value=0))
+    monkeypatch.setattr(maintenance, "ObjectStorage", lambda _settings: None)
+    monkeypatch.setattr(maintenance, "ensure_weekly_snapshot", AsyncMock())
+    await maintenance.maintain()
+    async with store() as session:
+        assert await session.get(FlowDelivery, 1)
+        assert await session.scalar(select(func.count()).select_from(InboxEvent)) == 1
+        flag = await session.get(FeatureFlag, "history_cleanup")
+        assert flag and not flag.enabled and not flag.config["last_guard_safe"]
+        assert flag.config["daily"] and "cursor" in flag.config
+
+
+async def test_five_bounded_batches_on_fifteen_thousand_operations(store: Any) -> None:
+    import json
+    from time import monotonic
+
+    now = datetime.now(UTC)
+    async with store() as session, session.begin():
+        await session.execute(
+            text("""INSERT INTO flow_delivery(id,bot_id,channel_id,contact_id,version_id,event_key,status,created_at,completed_at,retention_expired_window)
+        SELECT n+100,1,1,1,1,'isolated-load:'||n,'completed',:old,:old,false FROM generate_series(1,5000) n"""),
+            {"old": now - timedelta(days=9)},
+        )
+        await session.execute(
+            text("""INSERT INTO delivery_operation(id,flow_delivery_id,step_id,position,operation_type,payload,media,status,attempts,due_at,error,created_at,depends_on_operation_id)
+        SELECT 100000+n*3+p,n+100,1,p,'text','{}','[]','sent',1,:old,'',:old,
+        CASE WHEN p>0 THEN 100000+n*3+p-1 ELSE NULL END
+        FROM generate_series(1,5000) n CROSS JOIN generate_series(0,2) p"""),
+            {"old": now - timedelta(days=9)},
+        )
+        await session.execute(text("ANALYZE flow_delivery"))
+        await session.execute(text("ANALYZE delivery_operation"))
+    durations = []
+    removed = 0
+    for _ in range(5):
+        started = monotonic()
+        async with asyncio.timeout(2.5), store() as session, session.begin():
+            await session.execute(text("SET LOCAL statement_timeout='2s'"))
+            removed += await archive_batch(session, "operations", now) // 2
+        durations.append(monotonic() - started)
+    assert removed == 2500
+    async with store() as session:
+        plan = await session.scalar(
+            text("EXPLAIN (FORMAT JSON) SELECT id FROM delivery_operation WHERE flow_delivery_id=101")
+        )
+        names = []
+
+        def visit(node: dict[str, Any]) -> None:
+            if node.get("Index Name"):
+                names.append(node["Index Name"])
+            for child in node.get("Plans", []):
+                visit(child)
+
+        visit(plan[0]["Plan"])
+        assert "ix_delivery_operation_flow_delivery_id" in names
+    print(
+        json.dumps(
+            {
+                "isolated": True,
+                "initial_operations": 15000,
+                "removed_operations": removed,
+                "batch_seconds": [round(value, 3) for value in durations],
+                "five_minute_capacity_ops_per_second": round(removed / 300, 3),
+                "indexes": names,
+            }
+        )
+    )
+
+
+async def test_terminal_dependencies_release_only_obsolete_contacts(store: Any) -> None:
+    from gramly_welcome.models import (
+        AdCreative,
+        AdImpression,
+        JoinRequest,
+        JoinRequestActivation,
+        LegacyHistoryDaily,
+    )
+    from gramly_welcome.retention_cleanup import TERMINAL_REFERENCES, detach_contact_ads, prune_terminal
+
+    now = datetime.now(UTC)
+    old = now - timedelta(days=9)
+    async with store() as session, session.begin():
+        session.add_all(
+            [
+                JoinRequest(
+                    id=1,
+                    bot_id=1,
+                    channel_id=1,
+                    contact_id=2,
+                    telegram_update_id=101,
+                    status="approved",
+                    created_at=old,
+                    processed_at=old,
+                ),
+                JoinRequest(
+                    id=2,
+                    bot_id=1,
+                    channel_id=1,
+                    contact_id=1,
+                    telegram_update_id=102,
+                    status="pending",
+                    created_at=old,
+                ),
+            ]
+        )
+        await session.flush()
+        session.add(
+            JoinRequestActivation(
+                id=1,
+                public_id=uuid4(),
+                join_request_id=1,
+                bot_id=1,
+                contact_id=2,
+                token_digest="isolated",
+                status="granted",
+                due_at=old,
+                expires_at=old,
+                granted_at=old,
+                created_at=old,
+            )
+        )
+        session.add(AdCreative(id=1, name="Isolated", text="Isolated", entities=[]))
+        await session.flush()
+        session.add(
+            AdImpression(
+                id=1,
+                public_token=uuid4(),
+                creative_id=1,
+                owner_id=1,
+                bot_id=1,
+                channel_id=1,
+                contact_id=2,
+                flow_delivery_id=None,
+                status="sent",
+                selected_at=old,
+                shown_at=old,
+                links=[],
+            )
+        )
+    async with store() as session, session.begin():
+        assert await prune_terminal(session, "join_request", now) == 0
+        assert await prune_terminal(session, "join_request_activation", now) == 1
+        assert await prune_terminal(session, "join_request", now) == 1
+        for category in TERMINAL_REFERENCES:
+            assert await prune_terminal(session, category, now) == 0
+        assert await detach_contact_ads(session, now) == 1
+        assert await backfill_contact_registry(session, KEY) == 2
+        assert await backfill_contact_registry(session, KEY) == 0
+        assert await prune_contacts(session, now, KEY) == 1
+    async with store() as session:
+        assert await session.get(Contact, 1)
+        assert await session.get(Contact, 2) is None
+        assert await session.get(JoinRequest, 2)
+        ad = await session.get(AdImpression, 1)
+        assert ad and ad.contact_id is None and ad.status == "sent"
+        assert await session.scalar(select(func.sum(LegacyHistoryDaily.count))) == 1
+
+
+async def test_legacy_greeting_compaction_is_atomic_and_keeps_event_receipt(store: Any) -> None:
+    from gramly_welcome.models import GreetingDelivery, LegacyHistoryDaily
+    from gramly_welcome.retention_cleanup import prune_terminal
+
+    now = datetime.now(UTC)
+    old = now - timedelta(days=9)
+    async with store() as session, session.begin():
+        session.add(
+            GreetingDelivery(
+                id=1,
+                bot_id=1,
+                channel_id=1,
+                contact_id=1,
+                event_key="legacy:123",
+                status="sent",
+                due_at=old,
+                sent_at=old,
+                created_at=old,
+            )
+        )
+    async with store() as session, session.begin():
+        assert await prune_terminal(session, "greeting_delivery", now) == 1
+        await session.rollback()
+    async with store() as session:
+        assert await session.get(GreetingDelivery, 1)
+        assert await session.get(FlowReceipt, (1, "legacy:123")) is None
+        assert await session.scalar(select(func.count()).select_from(LegacyHistoryDaily)) == 0
+    async with store() as session, session.begin():
+        assert await prune_terminal(session, "greeting_delivery", now) == 1
+        assert await prune_terminal(session, "greeting_delivery", now) == 0
+        assert await session.get(FlowReceipt, (1, "legacy:123"))
+        assert await session.scalar(select(func.sum(LegacyHistoryDaily.count))) == 1
+
+
+async def test_partitioned_job_history_ctid_is_bounded_by_partition(store: Any) -> None:
+    from gramly_welcome.models import JobReceipt
+
+    now = datetime.now(UTC)
+    async with store() as session, session.begin():
+        await session.execute(
+            text("""CREATE TABLE delivery_job_history (
+          id bigint NOT NULL, source_kind text NOT NULL, source_id bigint NOT NULL,
+          status text NOT NULL, finished_at timestamptz NOT NULL
+        ) PARTITION BY RANGE(finished_at)""")
+        )
+        for name, start, end in (("older", "2020-01-01", "2021-01-01"), ("old", "2021-01-01", "2022-01-01")):
+            await session.execute(
+                text(
+                    f"CREATE TABLE history_{name} PARTITION OF delivery_job_history FOR VALUES FROM ('{start}') TO ('{end}')"
+                )
+            )
+        await session.execute(
+            text("""INSERT INTO delivery_job_history VALUES
+          (1,'delivery_operation',100,'completed','2020-01-01'),
+          (2,'delivery_operation',101,'completed','2021-01-01')""")
+        )
+        # Both partition-local ctids are (0,1); only one row may be deleted.
+        assert await archive_batch(session, "job_history", now, limit=1) == 1
+        assert await session.scalar(text("SELECT count(*) FROM delivery_job_history")) == 1
+        assert await session.get(JobReceipt, "delivery_operation:100")
+        assert await session.get(JobReceipt, "delivery_operation:101") is None
+        assert await archive_batch(session, "job_history", now, limit=1) == 1
+        assert await session.get(JobReceipt, "delivery_operation:101")

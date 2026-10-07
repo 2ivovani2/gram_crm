@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 import json
 from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from sqlalchemy import delete, select, text
 
@@ -38,15 +39,17 @@ async def unreferenced_keys(keys: list[str]) -> list[str]:
     return safe
 
 
-async def cleanup_media(storage: ObjectStorage, *, limit: int = 20) -> int:
+async def cleanup_media(storage: ObjectStorage, *, limit: int = 20, session_maker: Any = None) -> int:
     removed = 0
+    maker = session_maker or independent_session
     cutoff = datetime.now(UTC) - timedelta(days=1)
-    async with independent_session() as session:
+    async with asyncio.timeout(2.5), maker() as session, session.begin():
+        await session.execute(text("SET LOCAL statement_timeout = '2s'"))
         ids = list(await session.scalars(select(EditorMedia.id).where(EditorMedia.created_at < cutoff)
                                         .order_by(EditorMedia.cleanup_checked_at.asc().nullsfirst(), EditorMedia.created_at).limit(limit)))
     for media_id in ids:
         key = None
-        async with asyncio.timeout(2.5), independent_session() as session, session.begin():
+        async with asyncio.timeout(2.5), maker() as session, session.begin():
             await session.execute(text("SET LOCAL statement_timeout = '2s'"))
             await session.execute(text("SET LOCAL lock_timeout = '1s'"))
             asset = await session.scalar(select(EditorMedia).where(EditorMedia.id == media_id)
@@ -75,7 +78,9 @@ async def cleanup_media(storage: ObjectStorage, *, limit: int = 20) -> int:
             asset.upload_status = "deleting"
         # Consumers require ready assets. Object I/O holds no database locks.
         await storage.delete_many([key])
-        async with independent_session() as session, session.begin():
+        async with asyncio.timeout(2.5), maker() as session, session.begin():
+            await session.execute(text("SET LOCAL statement_timeout = '2s'"))
+            await session.execute(text("SET LOCAL lock_timeout = '1s'"))
             await session.execute(delete(EditorMedia).where(EditorMedia.id == media_id,
                                                             EditorMedia.upload_status == "deleting"))
         removed += 1

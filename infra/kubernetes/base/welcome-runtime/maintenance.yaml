@@ -2,14 +2,18 @@ apiVersion: batch/v1
 kind: CronJob
 metadata: {name: gramly-welcome-maintenance, namespace: gramly-welcome}
 spec:
-  schedule: "17 3 * * *"
+  schedule: "*/5 * * * *"
   concurrencyPolicy: Forbid
   successfulJobsHistoryLimit: 2
   failedJobsHistoryLimit: 3
   jobTemplate:
     spec:
+      activeDeadlineSeconds: 60
+      backoffLimit: 0
       ttlSecondsAfterFinished: 86400
       template:
+        metadata:
+          labels: {app.kubernetes.io/name: gramly-welcome-maintenance}
         spec:
           restartPolicy: Never
           automountServiceAccountToken: false
@@ -20,7 +24,28 @@ spec:
               image: WELCOME_IMAGE_PLACEHOLDER
               command: [welcome-maintenance]
               envFrom: [{secretRef: {name: gramly-welcome-runtime}}]
+              env:
+                - name: WELCOME_DATABASE_URL
+                  valueFrom: {secretKeyRef: {name: gramly-welcome-runtime, key: WELCOME_OWNER_DATABASE_URL}}
+                - {name: WELCOME_DATABASE_POOL_SIZE, value: "1"}
+                - {name: WELCOME_DATABASE_MAX_OVERFLOW, value: "0"}
               securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, readOnlyRootFilesystem: true}
               resources:
                 requests: {cpu: 50m, memory: 64Mi}
                 limits: {cpu: 500m, memory: 256Mi}
+
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: allow-maintenance-prometheus, namespace: gramly-welcome}
+spec:
+  podSelector:
+    matchLabels: {app.kubernetes.io/name: gramly-welcome-maintenance}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector:
+            matchLabels: {kubernetes.io/metadata.name: observability}
+          podSelector:
+            matchLabels: {app.kubernetes.io/name: prometheus}
+      ports: [{protocol: TCP, port: 9090}]

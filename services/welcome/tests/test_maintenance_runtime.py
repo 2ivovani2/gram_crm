@@ -5,11 +5,11 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import delete
+from sqlalchemy import delete, text
 from sqlalchemy.dialects import postgresql
 
 from gramly_welcome import maintenance
-from gramly_welcome.models import EventLog
+from gramly_welcome.models import EventLog, InboxEvent
 
 
 async def test_maintenance_commits_reconciliation_before_failed_retention_and_ddl(
@@ -66,17 +66,19 @@ async def test_maintenance_commits_reconciliation_before_failed_retention_and_dd
         raw_event_retention_days=7, technical_retention_days=90,
     ))
 
-    await maintenance.maintain()
+    await maintenance.reconcile_inbox_sources()
+    await maintenance._batches("inbox_event", delete(InboxEvent))
+    await maintenance._batches("event_log", delete(EventLog))
+    with pytest.raises(TimeoutError):
+        await maintenance._transaction(text(maintenance.PARTITION_MAINTENANCE_SQL))
 
     first_delete = next(index for index, item in enumerate(events) if item.startswith("DELETE"))
     assert events.index("commit:1") < first_delete
     assert events[:3] == ["begin:1", "SET LOCAL lock_timeout = '1s'", "SET LOCAL statement_timeout = '2s'"]
     assert any(item.startswith("DELETE FROM event_log") for item in events)
     ddl = next(index for index, item in enumerate(events) if "DO $$" in item)
-    archive = next(index for index, item in enumerate(events) if "WITH archived AS" in item)
-    assert ddl < archive
-    assert events[archive - 3].startswith("begin:")  # DDL rolled back before archive begins.
-    snapshot.assert_awaited_once()
+    assert events[ddl - 3].startswith("begin:")
+    assert events[-1].startswith("rollback:")
 
 
 async def test_retention_is_bounded_per_commit_and_per_run(monkeypatch: pytest.MonkeyPatch) -> None:
