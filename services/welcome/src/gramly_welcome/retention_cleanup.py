@@ -142,13 +142,7 @@ async def archive_batch(session: AsyncSession, category: str, now: datetime, *, 
         "job_history": JOB_HISTORY,
     }[category]
     # Each operation can also clear one terminal ad pointer. Both count toward the cap.
-    size = (
-        min(limit // 2, 500)
-        if category == "operations"
-        else min(limit, 100)
-        if category == "flows"
-        else limit
-    )
+    size = min(limit // 2, 500) if category == "operations" else limit
     result = int(
         await session.scalar(
             text(statement),

@@ -1088,6 +1088,10 @@ class DeliveryOperation(Base):
     __tablename__ = "delivery_operation"
     __table_args__ = (
         Index(
+            "ix_delivery_operation_media_gin", "media", postgresql_using="gin",
+            postgresql_ops={"media": "jsonb_path_ops"},
+        ),
+        Index(
             "ix_delivery_operation_expired_window", "flow_delivery_id",
             postgresql_where=text("error = 'join_request_window_expired'"),
         ),
@@ -1501,6 +1505,11 @@ class BroadcastRecipient(Base):
 class ChannelMembership(Base):
     __tablename__ = "channel_membership"
     __table_args__ = (
+        Index(
+            "ix_channel_membership_left_retention", "id", "left_at",
+            postgresql_include=["contact_id", "channel_id"],
+            postgresql_where=text("status='left' AND left_at IS NOT NULL"),
+        ),
         UniqueConstraint("channel_id", "contact_id", name="uq_channel_membership_contact"),
         CheckConstraint("status IN ('active','left')", name="ck_channel_membership_status"),
     )

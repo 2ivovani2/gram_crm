@@ -9,7 +9,7 @@ from time import monotonic
 from typing import Any
 
 import pytest
-from sqlalchemy import delete, func, select, text, update
+from sqlalchemy import delete, event, func, select, text, update
 from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
@@ -18,6 +18,63 @@ from gramly_welcome.models import Base, InboxEvent, InboxSource, OwnerAction, Ow
 
 DATABASE_URL = os.getenv("WELCOME_TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="PostgreSQL test database required")
+
+
+async def test_maintenance_planner_settings_stay_in_its_pool_and_dispose_on_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    assert DATABASE_URL
+    settings = maintenance.get_settings().model_copy(update={
+        "database_url": DATABASE_URL, "owner_database_url": None,
+        "database_pool_size": 1, "database_max_overflow": 0,
+    })
+    original_build = maintenance.build_engine
+    application = original_build(settings)
+    created: list[Any] = []
+    disposed: list[bool] = []
+    states = text("SELECT current_setting('jit'),current_setting('enable_hashjoin'),"
+                  "current_setting('enable_mergejoin'),current_setting('enable_material')")
+
+    def build(current: Any) -> Any:
+        assert current.database_pool_size == 1 and current.database_max_overflow == 0
+        engine = original_build(current)
+        event.listen(engine.sync_engine, "engine_disposed", lambda _: disposed.append(True))
+        created.append(engine)
+        return engine
+
+    async def measure() -> None:
+        async with asyncio.timeout(2.5), maintenance.sessions() as session, session.begin():
+            await session.execute(text("SET LOCAL statement_timeout='2s'"))
+            await session.execute(text("SET LOCAL lock_timeout='1s'"))
+            assert tuple((await session.execute(states)).one()) == ("off",) * 4
+            pid = await session.scalar(text("SELECT pg_backend_pid()"))
+        # A pool rollback must not undo the connection's planner bootstrap, and
+        # its session settings must not replace a unit's two-second SQL limit.
+        async with asyncio.timeout(2.5), maintenance.sessions() as session, session.begin():
+            assert await session.scalar(text("SELECT pg_backend_pid()")) == pid
+            assert tuple((await session.execute(states)).one()) == ("off",) * 4
+            await session.execute(text("SET LOCAL statement_timeout='2s'"))
+            with pytest.raises(DBAPIError) as cancelled:
+                await session.execute(text("SELECT pg_sleep(3)"))
+            assert cancelled.value.orig.sqlstate == "57014"
+        await asyncio.sleep(10)
+
+    try:
+        async with application.connect() as connection:
+            before = tuple((await connection.execute(states)).one())
+        monkeypatch.setattr(maintenance, "build_engine", build)
+        monkeypatch.setattr(maintenance, "get_settings", lambda: settings)
+        monkeypatch.setattr(maintenance, "maintain", measure)
+        monkeypatch.setattr(maintenance, "RUN_SECONDS", 3)
+        with pytest.raises(TimeoutError):
+            await maintenance.bounded_run()
+        assert len(created) == 1 and disposed == [True]
+        assert maintenance._sessions.get() is None
+        assert created[0].pool.checkedout() == 0
+        async with application.connect() as connection:
+            assert tuple((await connection.execute(states)).one()) == before
+    finally:
+        await application.dispose()
 
 
 @pytest.fixture

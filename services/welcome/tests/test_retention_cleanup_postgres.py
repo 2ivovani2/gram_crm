@@ -26,6 +26,7 @@ from gramly_welcome.models import (
     FlowReceipt,
     InboxEvent,
     InboxReceipt,
+    JoinRequest,
     ManagedBot,
     Owner,
 )
@@ -200,6 +201,76 @@ async def test_archive_skips_busy_identity_and_receipt_replay(store: Any) -> Non
         assert await archive_batch(session, "inbox", now) == 1
         assert await session.get(InboxReceipt, ("bot:1", 123))
         assert await archive_batch(session, "inbox", now) == 0
+
+
+async def test_flow_batch_uses_weighted_1000_budget_and_rolls_back_all_counts(
+    store: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from time import monotonic
+
+    from gramly_welcome.models import DeliveryHistoryDaily
+
+    now = datetime.now(UTC)
+    old = now - timedelta(days=9)
+    async with store() as session, session.begin():
+        session.add_all([
+            FlowDelivery(id=n, bot_id=1, channel_id=1, contact_id=1, version_id=1,
+                         event_key=f"weighted-{n}", status="completed", created_at=old, completed_at=old)
+            for n in range(1, 1202)
+        ])
+        await session.flush()
+        session.add_all([
+            JoinRequest(id=n, bot_id=1, channel_id=1, contact_id=1, telegram_update_id=n,
+                        welcome_delivery_id=n, status="approved", created_at=old, processed_at=old)
+            for n in range(1, 1201)
+        ])
+        session.add(DeliveryOperation(id=1, flow_delivery_id=1201, step_id=1, position=0,
+                                     operation_type="message", status="scheduled", due_at=now))
+    async with store() as session:
+        schema = await session.scalar(text("SELECT current_schema()"))
+    scoped = create_async_engine(DATABASE_URL, pool_size=1, max_overflow=0,
+                                 connect_args={"server_settings": {"search_path": schema}})
+    settings = maintenance.get_settings().model_copy(update={"database_url": DATABASE_URL,
+                                                            "owner_database_url": None})
+    monkeypatch.setattr(maintenance, "build_engine", lambda _: scoped)
+    monkeypatch.setattr(maintenance, "get_settings", lambda: settings)
+    timings: list[float] = []
+
+    async def work() -> None:
+        # Both trial and committed batches use the real scoped connect hook.
+        async with asyncio.timeout(2.5), maintenance.sessions() as session, session.begin():
+            await session.execute(text("SET LOCAL statement_timeout='2s'"))
+            await session.execute(text("SET LOCAL lock_timeout='1s'"))
+            started = monotonic()
+            assert await archive_batch(session, "flows", now, limit=1000) == 1000
+            timings.append(monotonic() - started)
+            await session.rollback()
+        async with maintenance.sessions() as session:
+            assert await session.scalar(select(func.count()).select_from(FlowDelivery)) == 1201
+            assert await session.scalar(select(func.count()).select_from(FlowReceipt)) == 0
+            assert await session.scalar(select(func.coalesce(func.sum(DeliveryHistoryDaily.count), 0))) == 0
+            assert await session.scalar(select(func.count()).select_from(JoinRequest)
+                                        .where(JoinRequest.welcome_delivery_id.is_(None))) == 0
+        async with asyncio.timeout(2.5), maintenance.sessions() as session, session.begin():
+            await session.execute(text("SET LOCAL statement_timeout='2s'"))
+            await session.execute(text("SET LOCAL lock_timeout='1s'"))
+            started = monotonic()
+            assert await archive_batch(session, "flows", now, limit=1000) == 1000
+            timings.append(monotonic() - started)
+        async with maintenance.sessions() as session:
+            assert await session.scalar(select(func.count()).select_from(FlowDelivery)) == 701
+            assert await session.scalar(select(func.count()).select_from(FlowReceipt)) == 500
+            assert await session.scalar(select(func.sum(DeliveryHistoryDaily.count))) == 500
+            assert await session.scalar(select(func.count()).select_from(JoinRequest)) == 1200
+            assert await session.scalar(select(func.count()).select_from(JoinRequest)
+                                        .where(JoinRequest.welcome_delivery_id.is_(None))) == 500
+            assert await session.get(FlowDelivery, 1201)  # Its live operation prevents pruning.
+            assert await session.get(DeliveryOperation, 1)
+
+    monkeypatch.setattr(maintenance, "maintain", work)
+    await maintenance.bounded_run()
+    print({"synthetic_old_flows": 1200, "flow_deletes": 500, "child_pointer_updates": 500,
+           "physical_budget": 1000, "batch_seconds": timings})
 
 
 async def test_contact_registry_count_survives_pruning_and_private_contacts_stay(store: Any) -> None:

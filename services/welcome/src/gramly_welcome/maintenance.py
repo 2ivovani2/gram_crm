@@ -9,7 +9,7 @@ from time import monotonic
 from typing import Any
 
 import httpx
-from sqlalchemy import delete, exists, func, select, text, update
+from sqlalchemy import delete, event, exists, func, select, text, update
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from .business_metrics import ensure_weekly_snapshot
@@ -549,6 +549,17 @@ async def bounded_run() -> None:
             }
         )
     )
+
+    @event.listens_for(engine.sync_engine, "connect")
+    def configure_maintenance(connection: Any, _: Any) -> None:
+        async def configure(driver: Any) -> None:
+            async with asyncio.timeout(2.5):
+                for setting in ("jit", "enable_hashjoin", "enable_mergejoin", "enable_material"):
+                    await driver.execute(f"SET {setting}=off", timeout=2)
+
+        # This engine owns its only connection; application pools remain untouched.
+        connection.run_async(configure)
+
     token = _sessions.set(async_sessionmaker(engine, expire_on_commit=False))
     try:
         async with asyncio.timeout(RUN_SECONDS):
