@@ -1,4 +1,9 @@
-from gramly_welcome.maintenance import healthy_measurements
+import os
+
+import httpx
+import pytest
+
+from gramly_welcome.maintenance import healthy_measurements, replication_metrics_age_query
 
 
 def test_no_traffic_is_absent_and_diagnostics_are_required() -> None:
@@ -32,3 +37,35 @@ def test_no_traffic_is_absent_and_diagnostics_are_required() -> None:
         assert not healthy_measurements({key: value for key, value in values.items() if key != name})
         assert not healthy_measurements({**values, name: None})
         assert not healthy_measurements({**values, name: float("nan")})
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not os.getenv("WELCOME_TEST_PROMETHEUS_URL"), reason="Read-only Prometheus required")
+async def test_replication_freshness_keeps_three_original_sample_ages() -> None:
+    cluster = 'namespace="gramly-crm",job="gramly-crm/gramly-crm-postgres"'
+    query = replication_metrics_age_query(cluster)
+    offsets = {
+        "cnpg_pg_replication_streaming_replicas": 15,
+        "cnpg_pg_stat_replication_replay_lag_seconds": 45,
+        "cnpg_pg_stat_replication_replay_diff_bytes": 75,
+    }
+    # Old original samples must remain old; labelling before timestamp would
+    # falsely turn each age into zero. All metric families share exporter labels.
+    for metric, seconds in offsets.items():
+        query = query.replace(f"{metric}{{{cluster}}}", f"{metric}{{{cluster}}} offset {seconds}s")
+    async with httpx.AsyncClient(base_url=os.environ["WELCOME_TEST_PROMETHEUS_URL"], timeout=5) as client:
+        response = await client.get("/api/v1/query", params={"query": query[4:-1]})
+        response.raise_for_status()
+        payload = response.json()
+        assert payload["status"] == "success"
+        ages = {row["metric"]["cnpg_measurement"]: float(row["value"][1])
+                for row in payload["data"]["result"]}
+        assert ages.keys() == offsets.keys()
+        for metric, seconds in offsets.items():
+            assert seconds <= ages[metric] < seconds + 60
+        assert ages[next(reversed(offsets))] > 60
+        response = await client.get("/api/v1/query", params={"query": query})
+        response.raise_for_status()
+        maximum = float(response.json()["data"]["result"][0]["value"][1])
+        assert maximum >= 75
+        assert max(ages.values()) <= maximum < max(ages.values()) + 5

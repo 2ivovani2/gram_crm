@@ -204,6 +204,18 @@ def healthy_measurements(values: dict[str, float | None]) -> bool:
     )
 
 
+def replication_metrics_age_query(cluster: str) -> str:
+    ages = " or ".join(
+        f'label_replace(time()-timestamp({metric}{{{cluster}}}), "cnpg_measurement", "{metric}", "", "")'
+        for metric in (
+            "cnpg_pg_replication_streaming_replicas",
+            "cnpg_pg_stat_replication_replay_lag_seconds",
+            "cnpg_pg_stat_replication_replay_diff_bytes",
+        )
+    )
+    return f"max({ages})"
+
+
 async def cleanup_safe(session: Any) -> bool:
     from .dashboard_collect import PROM, PROMETHEUS
 
@@ -219,7 +231,9 @@ async def cleanup_safe(session: Any) -> bool:
             "replication_streaming": f"max(cnpg_pg_replication_streaming_replicas{{{cluster}}})",
             "replication_lag_seconds": f"max(cnpg_pg_stat_replication_replay_lag_seconds{{{cluster}}})",
             "replication_lag_bytes": f"max(cnpg_pg_stat_replication_replay_diff_bytes{{{cluster}}})",
-            "replication_metrics_age": f'max(time()-timestamp({{__name__=~"cnpg_pg_replication_streaming_replicas|cnpg_pg_stat_replication_replay_lag_seconds|cnpg_pg_stat_replication_replay_diff_bytes",{cluster}}}))',
+            # Read original sample timestamps first; label functions would reset
+            # them. Distinct labels then keep all three ages in the union.
+            "replication_metrics_age": replication_metrics_age_query(cluster),
         }
     )
     for kind in ("active", "delivery", "terminal", "view"):
