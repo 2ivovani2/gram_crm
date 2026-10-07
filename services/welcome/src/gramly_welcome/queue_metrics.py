@@ -28,8 +28,8 @@ CACHE = "welcome:queue:terminal:v1"
 LOCK = CACHE + ":lock"
 
 
-def diagnostic_redis() -> Redis:
-    return cast(Redis, Redis.from_url(get_settings().valkey_url, socket_timeout=0.2, socket_connect_timeout=0.2))
+def diagnostic_redis(*, connect_timeout: float = 0.2) -> Redis:
+    return cast(Redis, Redis.from_url(get_settings().valkey_url, socket_timeout=0.2, socket_connect_timeout=connect_timeout))
 
 
 async def sample_active() -> None:

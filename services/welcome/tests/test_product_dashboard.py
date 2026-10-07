@@ -206,3 +206,23 @@ async def test_prometheus_is_one_bounded_allowlisted_request_and_nan_is_missing(
     assert result["series"]["owner_p95"][0]["value"] is None
     assert result["series"]["owner_p95"][1]["value"] == 1.5
     assert result["series"]["webhook_p99"] == []
+
+
+@pytest.mark.asyncio
+async def test_collector_allows_bounded_cold_cache_connect_without_changing_workers(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock, Mock
+
+    from gramly_welcome import dashboard_collect
+    from gramly_welcome.queue_metrics import diagnostic_redis
+
+    cache = AsyncMock()
+    cache.set.return_value = False
+    factory = Mock(return_value=cache)
+    monkeypatch.setattr(dashboard_collect, "diagnostic_redis", factory)
+    await dashboard_collect.collect()
+    factory.assert_called_once_with(connect_timeout=1)
+    worker_cache = diagnostic_redis()
+    assert worker_cache.connection_pool.connection_kwargs["socket_connect_timeout"] == 0.2
+    await worker_cache.aclose()

@@ -8,7 +8,7 @@ const number = (n: unknown) => n == null ? "—" : new Intl.NumberFormat("ru-RU"
 const exact = (n: unknown) => n == null ? "—" : String(n).replace(".",",");
 const at = (s: string) => new Intl.DateTimeFormat("ru-RU", {timeZone: "Europe/Minsk",dateStyle: "short",timeStyle: "short"}).format(new Date(s));
 const dateLabel = (s: unknown) => String(s).length > 10 ? at(String(s)) : String(s).slice(5).split("-").reverse().join(".");
-const statusNames: Record<string,string> = {completed:"Успешно",partial:"Частично",failed:"Ошибка",unreachable:"Недоступны",cancelled:"Отменено",scheduled:"Ожидают",processing:"В работе",sent:"Доставлено"};
+const statusNames: Record<string,string> = {completed:"Успешно",partial:"Частично",failed:"Ошибка",unreachable:"Недоступны",cancelled:"Отменено",scheduled:"Ожидают",retry:"Повторная попытка",processing:"В работе",sent:"Доставлено"};
 function Kpi({label,value,detail=""}:{label:string;value:unknown;detail?:string}) {return <div className="pulse-kpi"><span>{label}</span><strong>{number(value)}</strong><small>{detail}</small></div>}
 function Panel({title,block,children}:{title:string;block?:Block;children:React.ReactNode}) {return <section className="pulse-panel"><header><h2>{title}</h2><small>{block?.collected_at ? `${block.stale?"Данные устарели · ":""}${at(block.collected_at)} · Минск` : "Данные пока недоступны"}</small></header>{block?.data ? children : <p className="pulse-empty">Сбор ещё не завершён или источник недоступен. Повторите загрузку позже.</p>}</section>}
 function daily(rows: Row[], days: number, until?: string): Row[] {

@@ -228,7 +228,8 @@ async def collect_prom(client: httpx.AsyncClient, product: str, hours: int, now:
 
 
 async def collect() -> None:
-    redis: Any = diagnostic_redis()
+    # Cold TLS setup in the 200m collector takes longer than the warm worker budget.
+    redis: Any = diagnostic_redis(connect_timeout=1)
     lock = "welcome:dashboard:collector-lock"
     token = uuid4().hex
     engine = build_engine(
