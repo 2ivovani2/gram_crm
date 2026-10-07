@@ -4,15 +4,18 @@ from __future__ import annotations
 
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from typing import Any
 
-from sqlalchemy import case, func, or_, select
+from sqlalchemy import and_, case, func, or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
+from sqlalchemy.sql.elements import ColumnElement
 from sqlalchemy.sql.selectable import Select
 
 from .audience import reachable_contacts as reachable_contacts
 from .business_metrics import live_business_metrics
 from .models import (
+    AdImpression,
     Channel,
     Contact,
     ContentFlow,
@@ -354,4 +357,27 @@ async def legacy_dashboard(
         },
     }
 
+
+
+
+def ad_operation_condition() -> ColumnElement[bool]:
+    # Advertising is the final suffix of a flow. The existing FK anchors its first call;
+    # old single-call advertisements retain exactly the same membership.
+    first = aliased(DeliveryOperation)
+    first_position = (select(first.position).where(first.id == AdImpression.operation_id)
+                      .correlate(AdImpression).scalar_subquery())
+    return and_(AdImpression.flow_delivery_id == DeliveryOperation.flow_delivery_id,
+                DeliveryOperation.position >= first_position)
+
+
+def advertising_delivery_status(period: ColumnElement[bool]) -> tuple[Any, Any]:
+    priorities = ("failed", "cancelled", "processing", "retry", "scheduled", "sent")
+    calls = (select(AdImpression.id.label("impression_id"),
+        func.min(case(*[(DeliveryOperation.status == value, i) for i, value in enumerate(priorities)],
+                      else_=4)).label("priority"))
+        .join(DeliveryOperation, ad_operation_condition()).where(period)
+        .group_by(AdImpression.id).subquery())
+    delivery_status = case((AdImpression.status.in_(("sent", "failed", "cancelled")), AdImpression.status),
+        *[(calls.c.priority == i, value) for i, value in enumerate(priorities)], else_=AdImpression.status)
+    return calls, delivery_status
 

@@ -9,12 +9,16 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from pydantic import model_validator
-from sqlalchemy import Integer, and_, case, cast, func, select, true
+from sqlalchemy import Integer, and_, cast, func, select, true
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy.orm import aliased
-from sqlalchemy.sql.elements import ColumnElement
 
+from .admin_dashboard_metrics import (
+    ad_operation_condition as ad_operation_condition,
+)
+from .admin_dashboard_metrics import (
+    advertising_delivery_status as advertising_delivery_status,
+)
 from .content_compiler import AttachmentSpec, CompiledOperation, compile_step
 from .message_catalog import CatalogStep
 from .metrics import AD_CLICKS, AD_DELIVERIES
@@ -144,15 +148,6 @@ async def choose_ad(session: AsyncSession, *, owner_id: int, bot_id: int, channe
     return ScheduledAd(impression=impression, operations=operations)
 
 
-def ad_operation_condition() -> ColumnElement[bool]:
-    # Advertising is the final suffix of a flow. The existing FK anchors its first call;
-    # old single-call advertisements retain exactly the same membership.
-    first = aliased(DeliveryOperation)
-    first_position = (select(first.position).where(first.id == AdImpression.operation_id)
-                      .correlate(AdImpression).scalar_subquery())
-    return and_(AdImpression.flow_delivery_id == DeliveryOperation.flow_delivery_id,
-                DeliveryOperation.position >= first_position)
-
 
 async def mark_ad_operation(session: AsyncSession, operation_id: int, *, status: str, error: str = "") -> None:
     impression = await session.scalar(select(AdImpression).join(DeliveryOperation, ad_operation_condition())
@@ -191,18 +186,6 @@ async def record_ad_click(session: AsyncSession, public_token: uuid.UUID, button
     await session.commit()
     AD_CLICKS.inc()
     return destination
-
-
-def advertising_delivery_status(period: ColumnElement[bool]) -> tuple[Any, Any]:
-    priorities = ("failed", "cancelled", "processing", "retry", "scheduled", "sent")
-    calls = (select(AdImpression.id.label("impression_id"),
-        func.min(case(*[(DeliveryOperation.status == value, i) for i, value in enumerate(priorities)],
-                      else_=4)).label("priority"))
-        .join(DeliveryOperation, ad_operation_condition()).where(period)
-        .group_by(AdImpression.id).subquery())
-    delivery_status = case((AdImpression.status.in_(("sent", "failed", "cancelled")), AdImpression.status),
-        *[(calls.c.priority == i, value) for i, value in enumerate(priorities)], else_=AdImpression.status)
-    return calls, delivery_status
 
 
 async def ad_statistics(session: AsyncSession, days: int = 30) -> list[dict[str, Any]]:

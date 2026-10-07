@@ -226,3 +226,14 @@ async def test_collector_allows_bounded_cold_cache_connect_without_changing_work
     worker_cache = diagnostic_redis()
     assert worker_cache.connection_pool.connection_kwargs["socket_connect_timeout"] == 0.2
     await worker_cache.aclose()
+
+
+def test_collector_sql_helpers_do_not_load_editor_dependencies() -> None:
+    import os
+    import subprocess
+    import sys
+
+    subprocess.run(
+        [sys.executable, "-c", "import sys; from gramly_welcome.admin_dashboard_metrics import advertising_delivery_status, legacy_dashboard; assert 'gramly_welcome.message_catalog' not in sys.modules; assert 'gramly_welcome.advertising' not in sys.modules"],
+        env=os.environ.copy(), check=True,
+    )

@@ -126,7 +126,7 @@ async def sample(session: AsyncSession, product: str, block: str, params: dict[s
         data["series"] = await rows(session, "payments_series", params)
         return data
     if block == "advertising":
-        from .advertising import advertising_delivery_status
+        from .admin_dashboard_metrics import advertising_delivery_status
 
         condition = (AdImpression.selected_at >= params["since"]) & (
             AdImpression.selected_at < params["until"]
