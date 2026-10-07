@@ -6,6 +6,7 @@ resources:
   - workers.yaml
   - owner.yaml
   - maintenance.yaml
+  - dashboard-collector.yaml
   - view-collector.yaml
   - view-monitor.yaml
   - view-health.yaml

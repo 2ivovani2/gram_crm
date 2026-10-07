@@ -34,6 +34,7 @@ from aiogram.types import (
 from sqlalchemy import delete, func, select
 from sqlalchemy.dialects.postgresql import insert
 
+from . import view_analysis
 from .bot_ui import plain_markup, plain_text
 from .config import get_settings
 from .crypto import TokenKeyring
@@ -1011,6 +1012,20 @@ async def _global_top_posts(chat_id: int, owner_id: int, metric: str, page: int 
 
 
 async def _analyze(chat_id: int, owner_id: int, query: str) -> list[int]:
+    count = min(MAX_CHANNELS, len(parse_targets(query)))
+    view_analysis.prepare(count)
+    current = view_analysis.observation.get()
+    if current:
+        current.depth += 1
+    try:
+        ids = await _analyze_impl(chat_id, owner_id, query)
+        return ids
+    finally:
+        if current:
+            current.depth -= 1
+
+
+async def _analyze_impl(chat_id: int, owner_id: int, query: str) -> list[int]:
     targets = parse_targets(query)
     if not targets:
         await _send(
@@ -1141,6 +1156,7 @@ async def _analyze(chat_id: int, owner_id: int, query: str) -> list[int]:
             await view_bot().delete_message(chat_id, progress.message_id)
         except TelegramAPIError:
             pass
+    view_analysis.result(succeeded, failed)
     return successful_ids
 
 
@@ -1188,16 +1204,27 @@ async def _public_channel_data(username: str) -> tuple[int, str, str, int, datet
 
 async def _analyze_private(chat_id: int, owner_id: int, channel_id: int, *, post_id: int | None = None,
                            send_card: bool = True, send_errors: bool = True) -> bool:
+    view_analysis.prepare(1)
+    success = await _analyze_private_impl(chat_id, owner_id, channel_id, post_id=post_id,
+                                        send_card=send_card, send_errors=send_errors)
+    current = view_analysis.observation.get()
+    if not current or not current.depth:
+        view_analysis.result(int(success), int(not success))
+    return success
+
+
+async def _analyze_private_impl(chat_id: int, owner_id: int, channel_id: int, *, post_id: int | None = None,
+                                send_card: bool = True, send_errors: bool = True) -> bool:
     from .models import ViewPrivateChannel
 
-    if not await _reserve_analysis(owner_id):
-        if send_errors:
-            await _send(chat_id, "Слишком частые запросы. Повторите анализ через 10 секунд.")
-        return False
     if not await analytics_available():
         if send_errors:
             await _send(chat_id, "<b>Анализ временно приостановлен</b>\nРабочих аккаунтов меньше трёх.",
                         icon="warning")
+        return False
+    if not await _reserve_analysis(owner_id):
+        if send_errors:
+            await _send(chat_id, "Слишком частые запросы. Повторите анализ через 10 секунд.")
         return False
     async with session_factory() as session:
         linked = await session.scalar(select(ViewPrivateChannel).where(
@@ -1237,6 +1264,10 @@ _analysis_reservations: ContextVar[set[int] | None] = ContextVar("view_analysis_
 async def _reserve_analysis(owner_id: int) -> bool:
     reservations = _analysis_reservations.get()
     if reservations is not None and owner_id in reservations:
+        current = view_analysis.observation.get()
+        if current and current.targets and not current.accepted:
+            async with session_factory() as session, session.begin():
+                await view_analysis.accept(session, owner_id, datetime.now(UTC))
         return True
     now = datetime.now(UTC)
     async with session_factory() as session, session.begin():
@@ -1250,8 +1281,9 @@ async def _reserve_analysis(owner_id: int) -> bool:
         )
         if state is None:
             raise RuntimeError("View request state was not created")
-        if state.last_analysis_at and state.last_analysis_at > now - timedelta(seconds=10):
+        if state.last_analysis_at and state.last_analysis_at > now - timedelta(seconds=10) and not await view_analysis.recovered(session, owner_id):
             return False
+        await view_analysis.accept(session, owner_id, now)
         state.last_analysis_at = now
         state.updated_at = now
         if reservations is not None:
@@ -1547,14 +1579,22 @@ async def _send_hello_promo(chat_id: int) -> None:
         logger.warning("Gramly Hello offer was not delivered chat_id=%s", chat_id)
 
 
-async def process_view_update(payload: dict[str, Any]) -> None:
+async def process_view_update(payload: dict[str, Any], *, attempt_number: int = 1) -> None:
     # One admission per Telegram update, shared by every member of a bounded
     # mixed public/private batch. Different updates still contend in PostgreSQL.
     token = _analysis_reservations.set(set())
+    current = view_analysis.start(int(payload.get("update_id") or 0), attempt_number)
+    analytics_token = view_analysis.observation.set(current)
+    interrupted = True
     try:
         await _process_view_update(payload)
+        interrupted = False
     finally:
-        _analysis_reservations.reset(token)
+        try:
+            await view_analysis.finish(current, interrupted)
+        finally:
+            view_analysis.observation.reset(analytics_token)
+            _analysis_reservations.reset(token)
 
 
 async def _process_view_update(payload: dict[str, Any]) -> None:
@@ -1891,6 +1931,7 @@ async def _process_view_update(payload: dict[str, Any]) -> None:
         if not items:
             await _send(chat_id, "Коллекция пуста или недоступна.")
         else:
+            view_analysis.prepare(len(items))
             public = [item for item in items if item.username]
             private = [item for item in items if not item.username]
             if public:
@@ -1969,7 +2010,9 @@ async def _process_view_update(payload: dict[str, Any]) -> None:
             "<b>GramlyView</b>\nАналитика Telegram-каналов.\n\n"
             "<blockquote>Отправьте @username, ссылку на пост, приглашение в закрытый канал "
             "или список ссылок — из любого раздела бота. Покажем текстовый отчёт, "
-            "а картинку можно открыть по кнопке.</blockquote>",
+            "а картинку можно открыть по кнопке.</blockquote>\n\n"
+            "<b>ВАЖНО: АНАЛИЗИРУЕМ ТОЛЬКО ОТКРЫТЫЕ КАНАЛЫ И ЗАКРЫТЫЕ КАНАЛЫ, "
+            "В КОТОРЫЕ МОЖНО ВСТУПИТЬ ПО ССЫЛКЕ БЕЗ ОДОБРЕНИЯ АДМИНИСТРАТОРА.</b>",
             keyboard=_menu(), icon="wave",
         )
     elif private_origin_id:

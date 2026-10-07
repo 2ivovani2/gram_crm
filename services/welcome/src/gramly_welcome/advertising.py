@@ -193,9 +193,7 @@ async def record_ad_click(session: AsyncSession, public_token: uuid.UUID, button
     return destination
 
 
-async def ad_statistics(session: AsyncSession, days: int = 30) -> list[dict[str, Any]]:
-    period = true() if days == 0 else AdImpression.selected_at >= datetime.now(UTC) - timedelta(days=days)
-    # One aggregate per logical advertisement, even when Telegram splits its media.
+def advertising_delivery_status(period: ColumnElement[bool]) -> tuple[Any, Any]:
     priorities = ("failed", "cancelled", "processing", "retry", "scheduled", "sent")
     calls = (select(AdImpression.id.label("impression_id"),
         func.min(case(*[(DeliveryOperation.status == value, i) for i, value in enumerate(priorities)],
@@ -204,6 +202,13 @@ async def ad_statistics(session: AsyncSession, days: int = 30) -> list[dict[str,
         .group_by(AdImpression.id).subquery())
     delivery_status = case((AdImpression.status.in_(("sent", "failed", "cancelled")), AdImpression.status),
         *[(calls.c.priority == i, value) for i, value in enumerate(priorities)], else_=AdImpression.status)
+    return calls, delivery_status
+
+
+async def ad_statistics(session: AsyncSession, days: int = 30) -> list[dict[str, Any]]:
+    period = true() if days == 0 else AdImpression.selected_at >= datetime.now(UTC) - timedelta(days=days)
+    # One aggregate per logical advertisement, even when Telegram splits its media.
+    calls, delivery_status = advertising_delivery_status(period)
     rows = (await session.execute(select(AdCreative,
         *[func.count(AdImpression.id).filter(delivery_status == value).label(value)
           for value in ("sent", "scheduled", "processing", "retry", "failed", "cancelled")],

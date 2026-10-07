@@ -1,0 +1,175 @@
+from __future__ import annotations
+
+import asyncio
+import os
+import uuid
+from datetime import UTC, datetime
+from types import SimpleNamespace
+from typing import Any, cast
+
+import pytest
+from sqlalchemy import select
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
+
+from gramly_welcome import dashboard_snapshots, view_analysis
+from gramly_welcome.dashboard_collect import period
+from gramly_welcome.models import Owner, ViewAnalysisRequest
+
+
+def test_dashboard_period_uses_minsk_midnight_including_today() -> None:
+    now = datetime(2026, 10, 7, 22, 30, tzinfo=UTC)
+    assert period(7, now) == datetime(2026, 10, 1, 21, tzinfo=UTC)
+    assert period(30, now) == datetime(2026, 9, 8, 21, tzinfo=UTC)
+
+
+@pytest.mark.asyncio
+async def test_fifty_cached_dashboard_requests_never_run_sql(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Cache:
+        async def mget(self, keys: list[str]) -> list[str]:
+            import json
+
+            return [json.dumps({"data": {}, "collected_at": datetime.now(UTC).isoformat()}) for _ in keys]
+
+        async def aclose(self) -> None:
+            pass
+
+    class NoSQL:
+        async def scalars(self, _query: Any) -> None:
+            pytest.fail("HTTP cache hit attempted database analytics")
+
+    monkeypatch.setattr(dashboard_snapshots, "diagnostic_redis", Cache)
+    result = await asyncio.gather(
+        *(dashboard_snapshots.read_dashboard(cast(AsyncSession, NoSQL()), "hello", 30) for _ in range(50))
+    )
+    assert all(row["product"] == "hello" for row in result)
+
+
+@pytest.mark.asyncio
+async def test_cache_and_database_outage_returns_unknown_not_zero(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sqlalchemy.exc import SQLAlchemyError
+
+    class Broken:
+        async def mget(self, _keys: list[str]) -> None:
+            raise OSError("cache offline")
+
+        async def aclose(self) -> None:
+            pass
+
+    class NoDatabase:
+        async def scalars(self, _query: Any) -> None:
+            raise SQLAlchemyError("database offline")
+
+        async def rollback(self) -> None:
+            pass
+
+    monkeypatch.setattr(dashboard_snapshots, "diagnostic_redis", Broken)
+    result = await dashboard_snapshots.read_dashboard(NoDatabase(), "view", 90)  # type: ignore[arg-type]
+    assert result["blocks"]["users"] == {"data": None, "collected_at": None, "stale": True}  # type: ignore[index]
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(not os.getenv("WELCOME_TEST_DATABASE_URL"), reason="PostgreSQL required")
+async def test_receipt_deduplicates_recovery_and_fences_old_completion(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    engine = create_async_engine(os.environ["WELCOME_TEST_DATABASE_URL"])
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    nonce = uuid.uuid4().int % 1_000_000_000
+    owner_id = 0
+    try:
+        async with sessions() as session, session.begin():
+            owner = Owner(telegram_id=-nonce)
+            session.add(owner)
+            await session.flush()
+            owner_id = owner.id
+        monkeypatch.setattr(view_analysis, "session_factory", sessions)
+        first = view_analysis.start(-nonce)
+        first.targets = 3
+        token = view_analysis.observation.set(first)
+        async with sessions() as session, session.begin():
+            await view_analysis.accept(session, owner_id, datetime.now(UTC))
+        first.successful = 3
+        await view_analysis.finish(first, True)
+        second = view_analysis.start(-nonce, 2)
+        second.targets = 3
+        view_analysis.observation.set(second)
+        async with sessions() as session, session.begin():
+            assert await view_analysis.recovered(session, owner_id)
+            await view_analysis.accept(session, owner_id, datetime.now(UTC))
+        stale = view_analysis.start(-nonce, 1)
+        stale.targets = 3
+        view_analysis.observation.set(stale)
+        async with sessions() as session, session.begin():
+            await view_analysis.accept(session, owner_id, datetime.now(UTC))
+        assert not stale.accepted
+        view_analysis.observation.set(second)
+        await view_analysis.finish(first, False)
+        async with sessions() as session:
+            row = await session.get(ViewAnalysisRequest, -nonce)
+            assert row and row.status == "processing" and row.attempt == second.attempt
+        second.successful = 2
+        second.failed = 1
+        await view_analysis.finish(second, False)
+        await view_analysis.finish(first, False)
+        async with sessions() as session:
+            rows = (
+                await session.scalars(
+                    select(ViewAnalysisRequest).where(ViewAnalysisRequest.update_id == -nonce)
+                )
+            ).all()
+            assert len(rows) == 1 and rows[0].status == "partial" and rows[0].target_count == 3
+        view_analysis.observation.reset(token)
+    finally:
+        if owner_id:
+            from sqlalchemy import delete
+
+            async with sessions() as session, session.begin():
+                await session.execute(delete(Owner).where(Owner.id == owner_id))
+        await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_view_home_explains_admission_without_sending_telegram(monkeypatch: pytest.MonkeyPatch) -> None:
+    from gramly_welcome import view_bot
+
+    class Session:
+        async def __aenter__(self) -> Session:
+            return self
+
+        async def __aexit__(self, *_args: Any) -> None:
+            pass
+
+        async def get(self, *_args: Any) -> None:
+            return None
+
+        def begin(self) -> Session:
+            return self
+
+    sent = []
+
+    async def owner(*_args: Any, **_kwargs: Any) -> Any:
+        return SimpleNamespace(id=1)
+
+    async def gate(*_args: Any, **_kwargs: Any) -> bool:
+        return True
+
+    async def send(_chat: int, message: str, **_kwargs: Any) -> None:
+        sent.append(message)
+
+    monkeypatch.setattr(view_bot, "session_factory", Session)
+    monkeypatch.setattr(view_bot, "owner_from_telegram", owner)
+    monkeypatch.setattr(view_bot, "_gate", gate)
+    monkeypatch.setattr(view_bot, "_send", send)
+    monkeypatch.setattr(view_bot, "get_settings", lambda: SimpleNamespace(interface_bot_username="hello_bot"))
+    await view_bot.process_view_update(
+        {
+            "update_id": 123,
+            "message": {
+                "from": {"id": 1, "is_bot": False, "first_name": "Test"},
+                "chat": {"id": 1},
+                "text": "/start",
+            },
+        }
+    )
+    assert "БЕЗ ОДОБРЕНИЯ АДМИНИСТРАТОРА" in sent[0]
+    assert "ВАЖНО: АНАЛИЗИРУЕМ ТОЛЬКО ОТКРЫТЫЕ КАНАЛЫ" in sent[0]

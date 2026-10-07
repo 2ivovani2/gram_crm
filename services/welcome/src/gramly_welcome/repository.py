@@ -26,6 +26,7 @@ from .models import (
     OwnerNotification,
     QueueStatus,
     RotationRecommendation,
+    ViewAnalysisRequest,
     WelcomeMedia,
     WelcomeMessageVersion,
 )
@@ -285,7 +286,14 @@ async def retry_inbox_event(
             last_error=error[:500],
         )
     )
-    if not dead and cast(CursorResult[tuple[int]], result).rowcount:
+    changed = cast(CursorResult[tuple[int]], result).rowcount
+    if dead and changed and event.source_key == "view":
+        await session.execute(update(ViewAnalysisRequest).where(
+            ViewAnalysisRequest.update_id == event.update_id,
+            ViewAnalysisRequest.status == "processing",
+            ViewAnalysisRequest.attempt_number <= event.attempts,
+        ).values(status="failed", completed_at=datetime.now(UTC)))
+    if not dead and changed:
         await session.execute(
             update(InboxSource)
             .where(InboxSource.source_key == event.source_key)

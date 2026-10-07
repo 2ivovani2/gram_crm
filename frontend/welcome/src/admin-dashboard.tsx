@@ -1,103 +1,58 @@
-import React from "react";
+import React, {useState} from "react";
+import "./admin-dashboard.css";
 
-type DashboardData = {
-  as_of: string;
-  range_days: number;
-  owners: { total: number; new: number };
-  bots: { active: number; inactive: number };
-  owners_with_bots: number;
-  high_activity_owners: { count: number; threshold: number; window_start: string };
-  audience: { unique_people: number; bot_subscriptions: number; all_contacts: number };
-  payment_metrics: {
-    paid_count: number; gross_rub: string; paying_owners: number; refund_count: number;
-    refund_rub: string; net_rub: string;
-    by_provider: Record<string, { count: number; gross_rub: string }>;
-  };
-  activation_funnel: {
-    owners: number; with_bot: number; with_channel: number;
-    with_published_welcome: number; with_completed_delivery: number;
-  };
-  delivery_health: { completed: number; partial: number; failed: number; send_failed?: number; unreachable?: number; cancelled?: number; expired_join_windows: number };
-  growth_series: {
-    payments: Array<{ date: string; count: number; gross_rub: string }>;
-    new_consents: Array<{ date: string; count: number }>;
-  };
-};
-
-const formatNumber = (value: number) => new Intl.NumberFormat("ru-RU").format(value);
-const formatRub = (value: string | number) => `${new Intl.NumberFormat("ru-RU", { maximumFractionDigits: 2 }).format(Number(value))} ₽`;
-const providerName: Record<string, string> = { crypto_pay: "Crypto Pay", telegram_stars: "Telegram Stars", manual: "Ручные" };
-
-function Kpi({ label, value, detail, meaning, onOpen }: {
-  label: string; value: string; detail: string; meaning: string; onOpen?: () => void;
-}) {
-  return <article className="dashboard-kpi" title={meaning}>
-    <span>{label}</span><strong>{value}</strong><small>{detail}</small>
-    {onOpen && <button type="button" onClick={onOpen}>Открыть список <span aria-hidden="true">↗</span></button>}
-    <p className="dashboard-definition">{meaning}</p>
-  </article>;
+type Row = Record<string, string | number | null>;
+type Block = {data: any; collected_at: string | null; stale: boolean};
+type DashboardData = {product: string; range_days: number; timezone: string; blocks: Record<string, Block>};
+const number = (n: unknown) => n == null ? "—" : new Intl.NumberFormat("ru-RU", {maximumFractionDigits: 2}).format(Number(n));
+const at = (s: string) => new Intl.DateTimeFormat("ru-RU", {timeZone: "Europe/Minsk",dateStyle: "short",timeStyle: "short"}).format(new Date(s));
+const dateLabel = (s: unknown) => String(s).length > 10 ? at(String(s)) : String(s).slice(5).split("-").reverse().join(".");
+const statusNames: Record<string,string> = {completed:"Успешно",partial:"Частично",failed:"Ошибка",unreachable:"Недоступны",cancelled:"Отменено",scheduled:"Ожидают",processing:"В работе",sent:"Доставлено"};
+function Kpi({label,value,detail=""}:{label:string;value:unknown;detail?:string}) {return <div className="pulse-kpi"><span>{label}</span><strong>{number(value)}</strong><small>{detail}</small></div>}
+function Panel({title,block,children}:{title:string;block?:Block;children:React.ReactNode}) {return <section className="pulse-panel"><header><h2>{title}</h2><small>{block?.collected_at ? `${block.stale?"Данные устарели · ":""}${at(block.collected_at)} · Минск` : "Данные пока недоступны"}</small></header>{block?.data ? children : <p className="pulse-empty">Сбор ещё не завершён или источник недоступен. Повторите загрузку позже.</p>}</section>}
+function daily(rows: Row[], days: number, until?: string): Row[] {
+  const end = until ? new Date(until) : new Date();
+  const minsk = new Date(end.getTime()+3*3600000);const result:Row[]=[];
+  for(let i=days-1;i>=0;i--){const d=new Date(Date.UTC(minsk.getUTCFullYear(),minsk.getUTCMonth(),minsk.getUTCDate()-i));const date=d.toISOString().slice(0,10);result.push({date,...rows.find(row=>row.date===date)})}
+  return result;
 }
-
-function Trend({ label, items, value }: {
-  label: string; items: Array<{ date: string; count: number }>; value: (item: { date: string; count: number }) => string;
-}) {
-  const max = Math.max(1, ...items.map(item => item.count));
-  return <div className="dashboard-trend"><h3>{label}</h3>
-    {items.length ? <div className="dashboard-bars" role="img" aria-label={`${label}: ${items.map(item => `${item.date} — ${value(item)}`).join(", ")}`}>
-      {items.map(item => <span key={item.date} title={`${item.date}: ${value(item)}`} style={{ height: `${Math.max(4, item.count / max * 100)}%` }} />)}
-    </div> : <p>За этот период событий нет.</p>}
+function grouped(rows:Row[], dimension:string):{rows:Row[];keys:string[]} {const by=new Map<string,Row>();const keys=new Set<string>();for(const r of rows){const date=String(r.date);const key=String(r[dimension]);keys.add(key);const row=by.get(date)||{date};row[key]=Number(row[key]||0)+Number(r.value);by.set(date,row)}return {rows:[...by.values()],keys:[...keys]};}
+function Chart({title,rows,keys,labels,unit="",unknownBefore}:{title:string;rows:Row[];keys:string[];labels:Record<string,string>;unit?:string;unknownBefore?:string}) {
+  const available=(row:Row)=>!unknownBefore || String(row.date)>=new Date(new Date(unknownBefore).getTime()+3*3600000).toISOString().slice(0,10);
+  const max=Math.max(1,...rows.flatMap(row=>available(row)?keys.map(key=>Number(row[key]||0)):[]));
+  const [focused,setFocused]=useState<number|null>(null);
+  const width=680,height=190,left=52,bottom=160;const x=(i:number)=>left+i*(width-left-18)/Math.max(1,rows.length-1);const y=(v:number)=>bottom-v/max*(bottom-16);
+  return <div className="pulse-chart"><h3>{title}{unit&&<small> · {unit}</small>}</h3><div className="pulse-legend">{keys.map((key,i)=><span key={key}><i className={`pulse-color c${i%5}`}/>{labels[key]||key}</span>)}</div>
+    {!rows.length ? <p className="pulse-empty">Измерений пока нет.</p> : <><svg viewBox={`0 0 ${width} ${height}`} role="img" aria-label={title}><title>{title}</title>{[0,.5,1].map(n=><g key={n}><line x1={left} x2={width-18} y1={y(n*max)} y2={y(n*max)} className="pulse-grid"/><text x={left-8} y={y(n*max)+4} textAnchor="end">{number(n*max)}</text></g>)}
+      {keys.map((key,j)=>{const pieces:string[]=[];let segment="";rows.forEach((row,i)=>{if(!available(row)||row[key]===null){if(segment)pieces.push(segment);segment=""}else segment+=`${segment?"L":"M"}${x(i)},${y(Number(row[key]||0))} `});if(segment)pieces.push(segment);return pieces.map((d,i)=><path key={`${key}-${i}`} d={d} className={`pulse-line c${j%5}`}/>);})}
+      {keys.map((key,j)=>rows.filter(available).map((row)=>{const i=rows.indexOf(row);return row[key]===null?null:<circle key={`${key}-${i}`} cx={x(i)} cy={y(Number(row[key]||0))} r={rows.length<=90?2:1} className={`pulse-point c${j%5}`}/>}))}
+      {[0,Math.floor((rows.length-1)/2),rows.length-1].filter((v,i,a)=>a.indexOf(v)===i).map(i=><text key={i} x={x(i)} y={height-8} textAnchor={i===0?"start":i===rows.length-1?"end":"middle"}>{dateLabel(rows[i].date)}</text>)}
+      {rows.map((row,i)=><rect key={i} x={x(i)-Math.max(2,(width-left)/rows.length/2)} y={0} width={Math.max(4,(width-left)/rows.length)} height={bottom} fill="transparent" tabIndex={0} onFocus={()=>setFocused(i)} onBlur={()=>setFocused(null)} onMouseEnter={()=>setFocused(i)} onMouseLeave={()=>setFocused(null)} aria-label={`${dateLabel(row.date)}: ${keys.map(k=>`${labels[k]||k} ${available(row)?number(row[k]===null?null:row[k]??0):"нет измерения"}`).join(", ")}`}><title>{`${dateLabel(row.date)}: ${keys.map(k=>`${labels[k]||k}: ${available(row)?number(row[k]===null?null:row[k]??0):"нет измерения"}`).join(", ")}`}</title></rect>)}
+    </svg><div className="pulse-chart-value" aria-live="polite">{focused!==null ? `${dateLabel(rows[focused].date)} · ${keys.map(k=>`${labels[k]||k}: ${available(rows[focused])?number(rows[focused][k]===null?null:rows[focused][k]??0):"нет измерения"}`).join(" · ")}` : "Наведите на график или выберите дату клавиатурой"}</div>
+    <details><summary>Таблица значений</summary><div className="pulse-table-scroll"><table><thead><tr><th scope="col">Дата</th>{keys.map(k=><th scope="col" key={k}>{labels[k]||k}</th>)}</tr></thead><tbody>{rows.map((r,i)=><tr key={i}><th scope="row">{dateLabel(r.date)}</th>{keys.map(k=><td key={k}>{available(r)?number(r[k]===null?null:r[k]??0):"—"}</td>)}</tr>)}</tbody></table></div></details></>}
   </div>;
 }
-
-export function AdminDashboard({ data, days, setDays, busy, error, retry, openOwners, openInvoices }: {
-  data: DashboardData | null; days: number; setDays(value: number): void; busy: boolean;
-  error: string; retry(): void; openOwners(segment: string): void; openInvoices(status: string): void;
-}) {
-  const payments = data?.payment_metrics;
-  const funnel = data?.activation_funnel;
-  const health = data?.delivery_health;
-  const audience = data?.audience;
-  return <section className="admin-dashboard" aria-busy={busy}>
-    <div className="dashboard-toolbar">
-      <div><b>Показатели продукта</b><small>Текущие значения и события за выбранный период</small></div>
-      <div className="period-control" role="group" aria-label="Период аналитики">
-        {[7, 30, 90].map(value => <button type="button" key={value} aria-pressed={days === value} className={days === value ? "active" : ""} onClick={() => setDays(value)}>{value} дней</button>)}
-      </div>
-    </div>
-    {error && <div className="dashboard-error" role="alert"><span>Не удалось обновить аналитику: {error}</span><button type="button" onClick={retry}>Повторить</button></div>}
-    {!data ? <div className="dashboard-loading" role="status">{busy ? "Загружаем показатели…" : "Показатели пока недоступны."}</div> : <>
-      <div className="dashboard-asof" aria-live="polite">{busy ? "Обновляем… · " : ""}На сегодня · обновлено {new Intl.DateTimeFormat("ru-RU", { dateStyle: "short", timeStyle: "short" }).format(new Date(data.as_of))}</div>
-      <div className="dashboard-kpis">
-        <Kpi label="Подключённые боты" value={formatNumber(data.bots.active)} detail={`${formatNumber(data.bots.inactive)} отключено · на сегодня`} meaning="Боты с активным подключением. Отключённые показаны отдельно." onOpen={() => openOwners("with_bot")}/>
-        <Kpi label="Владельцы с ботом" value={formatNumber(data.owners_with_bots)} detail={`из ${formatNumber(data.owners.total)} владельцев · на сегодня`} meaning="Уникальные владельцы хотя бы одного активного бота." onOpen={() => openOwners("with_bot")}/>
-        <Kpi label="100+ контактов за неделю" value={formatNumber(data.high_activity_owners.count)} detail="Скользящие 7 суток" meaning="Владельцы, с минимум 100 новыми доступными контактами за последние семь суток. Человек учитывается один раз у каждого владельца." onOpen={() => openOwners("high_activity")}/>
-        <Kpi label="Оплаты" value={formatNumber(payments?.paid_count || 0)} detail={`${formatRub(payments?.gross_rub || 0)} · ${formatNumber(payments?.paying_owners || 0)} плательщиков за ${days} дней`} meaning="Подтверждённые платежи, включая впоследствии возвращённые. Бесплатный Business не считается оплатой." onOpen={() => openInvoices("settled")}/>
-        <Kpi label="Доступная аудитория" value={formatNumber(audience?.unique_people || 0)} detail={`${formatNumber(audience?.bot_subscriptions || 0)} подписок на ботов · на сегодня`} meaning="Уникальные люди, начавшие личный диалог с активным клиентским ботом, без отписки или блокировки. Gramly не может писать им от своего имени." onOpen={() => openOwners("with_audience")}/>
-      </div>
-      <div className="dashboard-sections">
-        <article className="dashboard-panel dashboard-funnel"><header><span>01 · Активация</span><h2>Путь к первому приветствию</h2><p>Текущий статус владельцев, не историческая когорта</p></header>
-          {[
-            ["Регистрация", funnel?.owners || 0], ["Подключили бота", funnel?.with_bot || 0],
-            ["Добавили канал", funnel?.with_channel || 0], ["Опубликовали приветствие", funnel?.with_published_welcome || 0],
-            ["Первая успешная доставка", funnel?.with_completed_delivery || 0],
-          ].map(([label, count]) => <div className="dashboard-funnel-row" key={label}><span>{label}</span><b>{formatNumber(Number(count))}</b><i style={{ width: `${Number(count) / Math.max(1, funnel?.owners || 0) * 100}%` }} /></div>)}
-          <button type="button" className="dashboard-panel-link" onClick={() => openOwners("all")}>Посмотреть владельцев ↗</button>
-        </article>
-        <article className="dashboard-panel"><header><span>02 · Динамика</span><h2>Оплаты и новые согласия</h2><p>События за {days} дней. Новые согласия не равны размеру текущей базы.</p></header>
-          <Trend label="Оплаченные счета по дням" items={data.growth_series.payments} value={item => `${item.count} оплат`}/>
-          <Trend label="Подтверждённые согласия по дням" items={data.growth_series.new_consents} value={item => `${item.count} человек`}/>
-        </article>
-        <article className="dashboard-panel"><header><span>03 · Качество</span><h2>Доставка приветствий</h2><p>Цепочки, созданные за {days} дней</p></header>
-          <div className="dashboard-health"><div><b>{formatNumber(health?.completed || 0)}</b><span>Успешно</span></div><div><b>{formatNumber(health?.partial || 0)}</b><span>Часть отправлена</span></div><div className="alert"><b>{formatNumber((health?.send_failed ?? health?.failed) || 0)}</b><span>Ошибка отправки</span></div><div><b>{formatNumber(health?.unreachable || 0)}</b><span>Нельзя написать первым</span></div><div><b>{formatNumber(health?.cancelled || 0)}</b><span>Отменено</span></div><div className="alert"><b>{formatNumber(health?.expired_join_windows || 0)}</b><span>Истекло окно заявки</span></div></div>
-          <p className="dashboard-footnote">«Нельзя написать первым» — у бота нет адреса для отправки: обычно человек вступил без заявки и не запускал бота. Истёкшее окно заявки может также входить в частично отправленные или отменённые цепочки.</p>
-        </article>
-      </div>
-      <div className="dashboard-detail-row">
-        <article><span>База контактов</span><b>{formatNumber(audience?.all_contacts || 0)}</b><small>Все записи, включая заявки без согласия</small></article>
-        <article><span>Возвраты за период</span><b>{formatNumber(payments?.refund_count || 0)}</b><small>{formatRub(payments?.refund_rub || 0)}</small></article>
-        <article><span>Чистая сумма</span><b>{formatRub(payments?.net_rub || 0)}</b><small>Оплаты минус возвраты за период; RUB-эквивалент. Может быть отрицательной при возврате старой оплаты.</small></article>
-        <article><span>Способы оплаты</span><div>{Object.entries(payments?.by_provider || {}).length ? Object.entries(payments?.by_provider || {}).map(([provider, item]) => <small key={provider}>{providerName[provider] || provider}: {item.count} · {formatRub(item.gross_rub)}</small>) : <small>За период оплат нет</small>}</div></article>
-      </div>
-    </>}
-  </section>;
+const healthNames:Record<string,string>={owner_p95:"Ответ owner p95",greeting_p95:"Приветствие p95",greeting_p99:"Приветствие p99",webhook_p99:"Webhook p99",queue_age:"Возраст очереди",queue_depth:"Операций в очереди",failures:"Ошибки",expired:"Истечения доступа",ready:"Неготовые реплики",restarts:"Новые перезапуски",diagnostics_age:"Возраст диагностики",last_collection_age:"Возраст последнего сбора",paused:"Пауза ради Hello"};
+export function AdminDashboard({data,days,setDays,product,setProduct,busy,error,retry,openOwners,openInvoices}: {data:DashboardData|null;days:number;setDays(v:number):void;product:string;setProduct(v:string):void;busy:boolean;error:string;retry():void;openOwners?(v:string):void;openInvoices?(v:string):void}) {
+ const [technical,setTechnical]=useState("24h");const b=data?.blocks||{};const users=b.users?.data,usage=b.usage?.data,finance=b.finance?.data,ads=b.advertising?.data;const view=data?.product==="view";const actualDays=data?.range_days||days;
+ const totals=(usage?.totals||[]) as Row[];const total=(status:string)=>totals.filter(r=>r.status===status).reduce((a,r)=>a+Number(r.value),0);const kinds=(kind:string)=>totals.filter(r=>r.kind===kind).reduce((a,r)=>a+Number(r.value),0);
+ const usageSeries=grouped(usage?.series||[],view?"kind":"status");const outcomeSeries=grouped(usage?.series||[],"status");const adSeries=grouped(ads?.series||[],"status");const health=b[`reliability:${technical}`];
+ const chartDays=actualDays;const usersUntil=b.users?.collected_at||undefined;const usageUntil=b.usage?.collected_at||undefined;
+ return <section className="admin-dashboard product-pulse" aria-busy={busy}>
+ <div className="pulse-toolbar"><div className="pulse-products" role="group" aria-label="Продукт">{["hello","view"].map(p=><button key={p} aria-pressed={product===p} onClick={()=>setProduct(p)}>Gramly {p==="hello"?"Hello":"View"}</button>)}</div><div className="period-control" role="group" aria-label="Период аналитики">{[7,30,90].map(value=><button key={value} className={days===value?"active":""} aria-pressed={days === value} onClick={()=>setDays(value)}>{value} дней</button>)}</div><button className="button ghost" disabled={busy} onClick={retry}>{busy?"Обновляем…":"Обновить"}</button></div>
+ {error&&<div role="alert" className="dashboard-error">Не удалось обновить показатели. {error}<button onClick={retry}>Повторить</button></div>}
+ {!data?<p role="status">{busy?"Загружаем показатели…":"Показатели пока недоступны."}</p>:<><p className="pulse-range">Gramly {view?"View":"Hello"} · {actualDays} дней · дневные границы по Минску{busy?" · Обновляем…":""}{data.product!==product||data.range_days!==days?" · Показан предыдущий результат":""}</p>
+ {!view&&<nav className="pulse-links" aria-label="Связанные разделы"><button className="button ghost" onClick={()=>openOwners&&openOwners("high_activity")}>Активные владельцы</button><button className="button ghost" onClick={()=>openOwners&&openOwners("with_audience")}>Владельцы с аудиторией</button><button className="button ghost" onClick={()=>openInvoices&&openInvoices("settled")}>Оплаченные инвойсы</button></nav>}
+ <Panel title="Пользователи" block={b.users}><div className="pulse-kpis"><Kpi label="Всего" value={users?.total} detail="Использовали этот продукт"/><Kpi label="Новые за период" value={users?.new}/><Kpi label="Активные за период" value={users?.active} detail="Хотя бы одно обращение"/></div><Chart title="Новые пользователи по дням" rows={daily(users?.series||[],chartDays,usersUntil)} keys={["value"]} labels={{value:"Пользователи"}}/></Panel>
+ <Panel title={view?"Анализы каналов и сеток":"Приветствия"} block={b.usage}>{view?<><div className="pulse-kpis"><Kpi label="Анализы канала" value={kinds("channel")}/><Kpi label="Анализы сеток" value={kinds("network")}/><Kpi label="Каналов в запросах" value={totals.reduce((a,r)=>a+Number(r.targets||0),0)} detail="В пределах лимита 20 на запрос"/></div><p className="pulse-note">Учёт принятых запросов с {usage?.tracking_since?at(usage.tracking_since):"начала сбора"}. Повторы worker не увеличивают счётчик; более ранняя история отсутствует.</p></>:null}
+ <div className="pulse-kpis">{!view&&<><Kpi label="Активные боты" value={usage?.bots}/><Kpi label="Активные каналы" value={usage?.channels}/><Kpi label="Доступная аудитория" value={usage?.audience} detail="Уникальные люди"/></>}</div>
+ <div className="pulse-kpis">{(view?["processing","completed","partial","failed"]:["completed","partial","failed","unreachable","cancelled","scheduled","processing"]).map(s=><Kpi key={s} label={statusNames[s]} value={total(s)}/>)}</div>
+ <Chart title={view?"Принятые запросы по дням":"Объём и результаты приветствий"} rows={daily(usageSeries.rows,chartDays,usageUntil)} keys={usageSeries.keys.length?usageSeries.keys:view?["channel","network"]:["completed","failed"]} labels={view?{channel:"Канал",network:"Сетка"}:statusNames} unknownBefore={view?usage?.tracking_since:undefined}/>
+ {view?<Chart title="Результаты анализов" rows={daily(outcomeSeries.rows,chartDays,usageUntil)} keys={outcomeSeries.keys.length?outcomeSeries.keys:["completed","partial","failed"]} labels={statusNames} unknownBefore={usage?.tracking_since}/>:<Chart title="Первые личные запуски клиентских ботов" rows={daily(usage?.dialogs||[],chartDays,usageUntil)} keys={["value"]} labels={{value:"Запуски"}}/>}</Panel>
+ {!view&&<div className="pulse-columns"><Panel title="Business и оплаты" block={b.finance}><div className="pulse-kpis"><Kpi label="Действующий Business" value={usage?.business}/><Kpi label="Оплаты" value={finance?.paid_count}/><Kpi label="Сумма оплат, ₽" value={finance?.gross_rub}/><Kpi label="Возвраты, ₽" value={finance?.refund_rub}/><Kpi label="Чистая сумма, ₽" value={finance?.net_rub}/></div><Chart title="Оплаты по дням" rows={daily(finance?.series||[],chartDays,b.finance?.collected_at||undefined)} keys={["rub"]} labels={{rub:"Сумма оплат"}} unit="₽"/></Panel>
+ <Panel title="Реклама после приветствий" block={b.advertising}><div className="pulse-kpis">{["sent","scheduled","cancelled","failed"].map(s=><Kpi key={s} label={statusNames[s]} value={(ads?.totals||[]).filter((r:Row)=>r.status===s).reduce((a:number,r:Row)=>a+Number(r.value),0)}/>)}<Kpi label="Переходы" value={ads?.clicks}/><Kpi label="CTR, %" value={ads?.ctr} detail="Доставки хотя бы с одним переходом"/></div><p className="pulse-note">Одна реклама с несколькими медиа — одна доставка. Показатели относятся к объявлениям, поставленным в очередь за период.</p><Chart title="Результаты рекламных доставок" rows={daily(adSeries.rows,chartDays,b.advertising?.collected_at||undefined)} keys={adSeries.keys.length?adSeries.keys:["sent","cancelled"]} labels={statusNames}/></Panel></div>}
+ <div className="period-control" role="group" aria-label="Период надёжности">{["24h","7d"].map(p=><button key={p} className={technical===p?"active":""} aria-pressed={technical===p} onClick={()=>setTechnical(p)}>{p==="24h"?"24 часа":"7 дней"}</button>)}</div><Panel title="Надёжность" block={health}><p className="pulse-note">История Prometheus ограничена семью днями. Пробелы и отсутствие измерения не означают ноль. {view&&health?.data?.pool?`Пул аккаунтов: ${health.data.pool.map((r:Row)=>`${r.status} — ${r.value}`).join(", ")}.`:""}</p>
+ <div className="pulse-health-grid">{Object.entries(health?.data?.series||{}).map(([name,points])=>{const values=points as {at:number;value:number|null}[];const latest=values.at(-1)?.value;const diagnosticAge=health?.data?.series?.diagnostics_age?.at(-1)?.value;const stale=health?.stale||!values.length||latest==null||diagnosticAge==null||diagnosticAge>600;const threshold:Record<string,number>={owner_p95:5,greeting_p95:5,greeting_p99:15,webhook_p99:.25,diagnostics_age:600};const danger=!stale&&threshold[name]!=null&&Number(latest)>threshold[name];return <div key={name} className={`pulse-health ${stale?"unknown":danger?"bad":""}`}><h3>{healthNames[name]||name}</h3><strong>{number(latest)}{name.includes("age")||name.includes("p95")||name.includes("p99")?" с":""}</strong><small>{stale?"Нет свежего измерения":danger?"Выше порога":threshold[name]!=null?`Порог ${number(threshold[name])} с`:"Последнее измерение"}</small><Chart title={healthNames[name]||name} rows={values.map(p=>({date:new Date(p.at*1000).toISOString(),value:p.value}))} keys={["value"]} labels={{value:healthNames[name]||name}}/></div>;})}</div></Panel>
+ </>}
+ </section>;
 }

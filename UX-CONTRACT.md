@@ -54,3 +54,11 @@
 | Form | `ChainComposer`, `RichEditor` and shared media/keyboard controls | Existing template editor | chain / advertising (one message with up to three files, no delays) | welcome-admin-advertising.spec.js, welcome-admin-catalog.spec.js |
 | Select/Listbox | Native HTML select | Existing template and keyboard editors | statistics period / keyboard action | browser keyboard and editor tests |
 | CRUD | `adminApi`, revision checks and `ExitDialog` | Admin template workflow and API contracts | create / edit / conflict / leave | welcome-admin-advertising.spec.js and PostgreSQL conflict tests |
+
+## Product overview
+
+- Hello and View have separate snapshots, users and usage. A viewer never triggers analytics SQL.
+- Product periods are 7/30/90 days with Minsk calendar boundaries. Technical history is 24h/7d.
+- Failed refresh keeps the previous product and period visibly labelled. Missing data is not zero.
+- View analysis history starts with instrumentation; worker retries do not create new requests.
+- Dashboard charts expose labelled axes, keyboard values and a data table.

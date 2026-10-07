@@ -36,6 +36,7 @@ dev = [
 ]
 
 [project.scripts]
+welcome-dashboard-collect = "gramly_welcome.dashboard_collect:run"
 welcome-api = "gramly_welcome.main:run"
 welcome-worker-events = "gramly_welcome.workers.events:run"
 welcome-worker-view = "gramly_welcome.workers.view:run"

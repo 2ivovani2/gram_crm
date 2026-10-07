@@ -32,7 +32,7 @@ logger = logging.getLogger(__name__)
 async def process_claimed_event(event: InboxEvent, worker_id: str, max_attempts: int) -> None:
     try:
         if getattr(event, "source_key", "interface") == "view":
-            await process_view_update(event.payload)
+            await process_view_update(event.payload, attempt_number=event.attempts)
             async with session_factory() as session:
                 async with session.begin():
                     await finish_inbox_event(session, event.id, worker_id)

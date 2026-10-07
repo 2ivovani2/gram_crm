@@ -1,0 +1,312 @@
+"""One bounded scheduled sampler; no dispatch, payload scans or HTTP cache warming."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+import math
+from datetime import UTC, datetime, timedelta
+from typing import Any
+from uuid import uuid4
+from zoneinfo import ZoneInfo
+
+import httpx
+from sqlalchemy import Date, func, select, text
+from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+
+from .audience import reachable_contacts
+from .config import get_settings
+from .dashboard_snapshots import snapshot_key
+from .db import build_engine
+from .models import AdImpression, Contact, DashboardSnapshot, ManagedBot
+from .queue_metrics import diagnostic_redis
+
+logger = logging.getLogger(__name__)
+PROMETHEUS = "http://kube-prometheus-stack-prometheus.observability:9090"
+DAY = "timezone('Europe/Minsk', {field})::date"
+QUERIES = {
+    "users": """SELECT count(*) AS total,count(*) FILTER(WHERE first_seen_at>=:since) AS new,
+    count(*) FILTER(WHERE last_seen_at>=:since) AS active FROM owner_service_activity WHERE service=:product""",
+    "new_users": "SELECT "
+    + DAY.format(field="first_seen_at")
+    + " AS date,count(*) AS value FROM owner_service_activity WHERE service=:product AND first_seen_at>=:since AND first_seen_at<:until GROUP BY 1 ORDER BY 1",
+    "hello_usage": """SELECT d.status,count(*) AS value FROM flow_delivery d JOIN content_flow_version v ON v.id=d.version_id
+    JOIN content_flow f ON f.id=v.flow_id WHERE f.kind='welcome' AND d.created_at>=:since AND d.created_at<:until GROUP BY d.status""",
+    "hello_series": "SELECT "
+    + DAY.format(field="d.created_at")
+    + " AS date,d.status,count(*) AS value FROM flow_delivery d JOIN content_flow_version v ON v.id=d.version_id JOIN content_flow f ON f.id=v.flow_id WHERE f.kind='welcome' AND d.created_at>=:since AND d.created_at<:until GROUP BY 1,2 ORDER BY 1",
+    "hello_inventory": """SELECT (SELECT count(*) FROM managed_bot WHERE is_active) AS bots,
+    (SELECT count(*) FROM channel WHERE is_active) AS channels,
+    (SELECT count(*) FROM subscription s JOIN plan p ON p.id=s.plan_id
+     WHERE p.slug='business' AND s.status='active' AND (s.ends_at IS NULL OR s.ends_at>:until)) AS business""",
+    "hello_dialogs": "SELECT "
+    + DAY.format(field="personal_dialog_started_at")
+    + " AS date,count(*) AS value FROM contact WHERE personal_dialog_started_at>=:since AND personal_dialog_started_at<:until GROUP BY 1 ORDER BY 1",
+    "view_usage": """SELECT kind,status,count(*) AS value,sum(target_count) AS targets FROM view_analysis_request
+    WHERE accepted_at>=:since AND accepted_at<:until GROUP BY kind,status""",
+    "view_series": "SELECT "
+    + DAY.format(field="accepted_at")
+    + " AS date,kind,status,count(*) AS value FROM view_analysis_request WHERE accepted_at>=:since AND accepted_at<:until GROUP BY 1,2,3 ORDER BY 1",
+    "view_tracking": "SELECT collected_at AS since FROM dashboard_snapshot WHERE key='view:tracking'",
+    "payments": """SELECT count(*) FILTER(WHERE status IN ('paid','refunded') AND paid_at>=:since AND paid_at<:until) AS paid_count,
+    coalesce(sum(amount_rub) FILTER(WHERE status IN ('paid','refunded') AND paid_at>=:since AND paid_at<:until),0) AS gross_rub,
+    count(*) FILTER(WHERE status='refunded' AND refunded_at>=:since AND refunded_at<:until) AS refund_count,
+    coalesce(sum(amount_rub) FILTER(WHERE status='refunded' AND refunded_at>=:since AND refunded_at<:until),0) AS refund_rub
+    FROM payment WHERE paid_at>=:since OR refunded_at>=:since""",
+    "payments_series": "SELECT "
+    + DAY.format(field="paid_at")
+    + " AS date,count(*) AS value,sum(amount_rub) AS rub FROM payment WHERE status IN ('paid','refunded') AND paid_at>=:since AND paid_at<:until GROUP BY 1 ORDER BY 1",
+}
+PROM: dict[str, dict[str, str]] = {
+    "hello": {
+        "owner_p95": 'histogram_quantile(0.95,sum by(le)(rate(welcome_owner_response_latency_seconds_bucket{namespace="gramly-welcome"}[5m])))',
+        "greeting_p95": 'histogram_quantile(0.95,sum by(le)(rate(welcome_urgent_schedule_lag_seconds_bucket{namespace="gramly-welcome"}[5m])))',
+        "greeting_p99": 'histogram_quantile(0.99,sum by(le)(rate(welcome_urgent_schedule_lag_seconds_bucket{namespace="gramly-welcome"}[5m])))',
+        "webhook_p99": 'histogram_quantile(0.99,sum by(le)(rate(welcome_webhook_duration_seconds_bucket{namespace="gramly-welcome",source!="view"}[5m])))',
+        "queue_age": 'max(welcome_oldest_pending_age_seconds{namespace="gramly-welcome"})',
+        "queue_depth": 'sum(max by(queue)(welcome_queue_depth{namespace="gramly-welcome",status="actionable"}))',
+        "failures": 'sum(increase(welcome_delivery_failure_reasons_total{namespace="gramly-welcome"}[5m]))',
+        "expired": 'sum(increase(welcome_join_request_greetings_total{namespace="gramly-welcome",result="expired"}[5m]))',
+        "ready": 'sum(kube_pod_status_ready{namespace="gramly-welcome",condition="false"} * on(namespace,pod) group_left() (kube_pod_status_phase{namespace="gramly-welcome",phase="Running"} == 1))',
+        "restarts": 'sum(increase(kube_pod_container_status_restarts_total{namespace="gramly-welcome"}[5m]))',
+        "diagnostics_age": 'time()-min(welcome_queue_metrics_updated_seconds{namespace="gramly-welcome",kind!="view"})',
+    },
+    "view": {
+        "queue_depth": 'max(welcome_view_queue_depth{namespace="gramly-welcome"})',
+        "queue_age": 'max(welcome_view_oldest_pending_age_seconds{namespace="gramly-welcome"})',
+        "failures": 'max(welcome_view_collection_failures_last_hour{namespace="gramly-welcome"})',
+        "last_collection_age": 'max(welcome_view_last_success_age_seconds{namespace="gramly-welcome"})',
+        "paused": 'max(welcome_view_hello_paused{namespace="gramly-welcome"})',
+        "diagnostics_age": 'time()-min(welcome_queue_metrics_updated_seconds{namespace="gramly-welcome",kind="view"})',
+    },
+}
+
+
+def period(days: int, now: datetime) -> datetime:
+    local = now.astimezone(ZoneInfo("Europe/Minsk"))
+    return (local.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=days - 1)).astimezone(
+        UTC
+    )
+
+
+async def rows(session: AsyncSession, name: str, params: dict[str, Any]) -> list[dict[str, Any]]:
+    return [dict(row) for row in (await session.execute(text(QUERIES[name]), params)).mappings()]
+
+
+async def sample(session: AsyncSession, product: str, block: str, params: dict[str, Any]) -> dict[str, Any]:
+    if block == "users":
+        return {
+            **(await rows(session, "users", params))[0],
+            "series": await rows(session, "new_users", params),
+        }
+    if block == "usage":
+        data: dict[str, Any] = {
+            "totals": await rows(session, product + "_usage", params),
+            "series": await rows(session, product + "_series", params),
+        }
+        if product == "hello":
+            data.update((await rows(session, "hello_inventory", params))[0])
+            data["audience"] = int(
+                await session.scalar(
+                    select(func.count(func.distinct(Contact.telegram_id)))
+                    .join(ManagedBot, ManagedBot.id == Contact.bot_id)
+                    .where(*reachable_contacts())
+                )
+                or 0
+            )
+            data["dialogs"] = await rows(session, "hello_dialogs", params)
+        else:
+            data["tracking_since"] = (await rows(session, "view_tracking", params))[0]["since"]
+        return data
+    if block == "finance":
+        data = (await rows(session, "payments", params))[0]
+        data["net_rub"] = data["gross_rub"] - data["refund_rub"]
+        data["series"] = await rows(session, "payments_series", params)
+        return data
+    if block == "advertising":
+        from .advertising import advertising_delivery_status
+
+        condition = (AdImpression.selected_at >= params["since"]) & (
+            AdImpression.selected_at < params["until"]
+        )
+        calls, status = advertising_delivery_status(condition)
+        day = func.cast(func.timezone("Europe/Minsk", AdImpression.selected_at), Date)
+        values = (
+            (
+                await session.execute(
+                    select(
+                        day.label("date"),
+                        status.label("status"),
+                        func.count(AdImpression.id).label("value"),
+                        func.count(AdImpression.id)
+                        .filter((status == "sent") & AdImpression.first_clicked_at.is_not(None))
+                        .label("clicked"),
+                        func.coalesce(func.sum(AdImpression.click_count).filter(status == "sent"), 0).label(
+                            "clicks"
+                        ),
+                    )
+                    .outerjoin(calls, calls.c.impression_id == AdImpression.id)
+                    .where(condition)
+                    .group_by(day, status)
+                    .order_by(day)
+                )
+            )
+            .mappings()
+            .all()
+        )
+        totals: dict[str, int] = {}
+        for row in values:
+            totals[row["status"]] = totals.get(row["status"], 0) + row["value"]
+        sent = totals.get("sent", 0)
+        clicked = sum(row["clicked"] for row in values)
+        return {
+            "totals": [{"status": key, "value": value} for key, value in totals.items()],
+            "series": [dict(row) for row in values],
+            "clicks": sum(row["clicks"] for row in values),
+            "delivered": sent,
+            "clicked_deliveries": clicked,
+            "ctr": 100 * clicked / sent if sent else None,
+        }
+    from .admin_api import _dashboard_uncached
+
+    return await _dashboard_uncached(None, session, int(params["days"]))  # type: ignore[arg-type]
+
+
+async def publish(sessions: Any, redis: Any, key: str, data: dict[str, Any], now: datetime) -> None:
+    data = json.loads(json.dumps(data, default=str))
+    async with asyncio.timeout(2.5), sessions() as session, session.begin():
+        await session.execute(text("SET LOCAL statement_timeout='2s'"))
+        await session.execute(
+            insert(DashboardSnapshot)
+            .values(key=key, payload=data, collected_at=now)
+            .on_conflict_do_update(
+                index_elements=[DashboardSnapshot.key], set_={"payload": data, "collected_at": now}
+            )
+        )
+    try:
+        await redis.set(
+            "welcome:dashboard:" + key, json.dumps({"data": data, "collected_at": now.isoformat()}), ex=86400
+        )
+    except Exception:
+        logger.warning("Dashboard cache write unavailable")
+
+
+async def collect_prom(client: httpx.AsyncClient, product: str, hours: int, now: datetime) -> dict[str, Any]:
+    series: dict[str, Any] = {}
+    # Fixed allowlist, <=200 points/series; failures preserve previous series/block.
+    for name, query in PROM[product].items():
+        async with asyncio.timeout(2.5):
+            response = await client.get(
+                PROMETHEUS + "/api/v1/query_range",
+                params={
+                    "query": query,
+                    "start": (now - timedelta(hours=hours)).timestamp(),
+                    "end": now.timestamp(),
+                    "step": math.ceil(hours * 3600 / 199),
+                    "timeout": "2s",
+                },
+            )
+            response.raise_for_status()
+            body = response.json()
+            if body.get("status") != "success":
+                raise RuntimeError("Prometheus query failed")
+            points = body["data"]["result"]
+            series[name] = (
+                [
+                    {"at": float(at), "value": float(value) if math.isfinite(float(value)) else None}
+                    for at, value in points[0]["values"]
+                ]
+                if points
+                else []
+            )
+    return {"series": series, "range_hours": hours}
+
+
+async def collect() -> None:
+    redis: Any = diagnostic_redis()
+    lock = "welcome:dashboard:collector-lock"
+    token = uuid4().hex
+    engine = build_engine(
+        get_settings().model_copy(update={"database_pool_size": 1, "database_max_overflow": 0})
+    )
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    try:
+        if not await redis.set(lock, token, nx=True, ex=300):
+            return
+        now = datetime.now(UTC)
+        for product in ("hello", "view"):
+            for days in (7, 30, 90):
+                params = {"since": period(days, now), "until": now, "product": product, "days": days}
+                blocks = (
+                    ("users", "usage", "finance", "advertising", "legacy")
+                    if product == "hello"
+                    else ("users", "usage")
+                )
+                for block in blocks:
+                    try:
+                        async with asyncio.timeout(2.5), sessions() as session, session.begin():
+                            await session.execute(text("SET TRANSACTION READ ONLY"))
+                            await session.execute(text("SET LOCAL statement_timeout='2s'"))
+                            data = await sample(session, product, block, params)
+                            data["period_start"] = params["since"]
+                            data["period_end"] = now
+                        await publish(sessions, redis, snapshot_key(product, days, block), data, now)
+                    except Exception as exc:
+                        logger.warning(
+                            "Dashboard block stale product=%s block=%s class=%s",
+                            product,
+                            block,
+                            type(exc).__name__,
+                        )
+        async with httpx.AsyncClient(timeout=2, limits=httpx.Limits(max_connections=1)) as client:
+            for product in ("hello", "view"):
+                for label, hours in (("24h", 24), ("7d", 168)):
+                    try:
+                        async with asyncio.timeout(2.5):
+                            data = await collect_prom(client, product, hours, now)
+                        if product == "view":
+                            async with asyncio.timeout(2.5), sessions() as session, session.begin():
+                                await session.execute(text("SET LOCAL statement_timeout='2s'"))
+                                data["pool"] = [
+                                    dict(row)
+                                    for row in (
+                                        await session.execute(
+                                            text(
+                                                "SELECT status,count(*) AS value FROM view_mtproto_account GROUP BY status"
+                                            )
+                                        )
+                                    ).mappings()
+                                ]
+                        await publish(
+                            sessions, redis, snapshot_key(product, 30, "reliability:" + label), data, now
+                        )
+                    except Exception as exc:
+                        logger.warning(
+                            "Dashboard reliability stale product=%s class=%s", product, type(exc).__name__
+                        )
+        # Bounded maintenance; a failed cleanup does not block serving snapshots.
+        async with asyncio.timeout(2.5), sessions() as session, session.begin():
+            await session.execute(text("SET LOCAL statement_timeout='2s'"))
+            await session.execute(
+                text(
+                    "DELETE FROM view_analysis_request WHERE update_id IN (SELECT update_id FROM view_analysis_request WHERE accepted_at<now()-interval '120 days' ORDER BY accepted_at LIMIT 1000)"
+                )
+            )
+    finally:
+        try:
+            await redis.eval(
+                "if redis.call('GET',KEYS[1])==ARGV[1] then return redis.call('DEL',KEYS[1]) end",
+                1,
+                lock,
+                token,
+            )
+        finally:
+            await redis.aclose()
+            await engine.dispose()
+
+
+def run() -> None:
+    logging.basicConfig(level=logging.INFO)
+    asyncio.run(collect())

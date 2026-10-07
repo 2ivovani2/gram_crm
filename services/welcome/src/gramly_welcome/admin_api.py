@@ -3,7 +3,6 @@ from __future__ import annotations
 import asyncio
 import csv
 import io
-import time
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
@@ -1123,10 +1122,6 @@ def _subscription_is_business(subscription: Subscription | None, plan: Plan | No
     return subscription.ends_at is None or subscription.ends_at > datetime.now(UTC)
 
 
-_dashboard_cache: dict[int, tuple[float, dict[str, object]]] = {}
-_dashboard_cache_lock = asyncio.Lock()
-
-
 async def _dashboard_uncached(
     _admin: AdminDep,
     session: SessionDep,
@@ -1252,22 +1247,11 @@ async def _dashboard_uncached(
 
 
 @router.get("/dashboard")
-async def dashboard(
-    _admin: AdminDep,
-    session: SessionDep,
-    days: int = 30,
-) -> dict[str, object]:
-    days = max(7, min(days, 90))
-    cached = _dashboard_cache.get(days)
-    if cached and cached[0] > time.monotonic():
-        return cached[1]
-    async with _dashboard_cache_lock:
-        cached = _dashboard_cache.get(days)
-        if cached and cached[0] > time.monotonic():
-            return cached[1]
-        result = await _dashboard_uncached(_admin, session, days)
-        _dashboard_cache[days] = (time.monotonic() + 30, result)
-        return result
+async def dashboard(_admin: AdminDep, session: SessionDep, days: int = 30, product: str = "hello") -> dict[str, object]:
+    if days not in (7, 30, 90) or product not in ("hello", "view"):
+        raise HTTPException(status_code=422, detail="Unsupported dashboard product or period")
+    from .dashboard_snapshots import read_dashboard
+    return await read_dashboard(session, product, days)
 
 
 @router.get("/owners")
