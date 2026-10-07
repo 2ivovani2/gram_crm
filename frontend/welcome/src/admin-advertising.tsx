@@ -59,7 +59,7 @@ export default function AdminAdvertising({ onLeaveGuard }: { onLeaveGuard: (guar
     return () => window.removeEventListener("beforeunload", warn);
   }, [dirty]);
   const save = async (): Promise<boolean> => {
-    const problem = !draft.name.trim() ? "Укажите название сообщения." : validateChain(chainOf(draft), 1, 1);
+    const problem = !draft.name.trim() ? "Укажите название сообщения." : validateChain(chainOf(draft), 1, 3);
     if (problem) { setError(problem); if (!draft.name.trim()) document.getElementById("advertising-name")?.focus(); return false; }
     setBusy(true); setError(""); setNotice("");
     try {
@@ -141,7 +141,7 @@ export default function AdminAdvertising({ onLeaveGuard }: { onLeaveGuard: (guar
             onChange={e => { setDraft(current => ({ ...current, name: e.target.value })); setNotice(""); }}/>
         </fieldset>
         <div className="composer-layout"><fieldset className="workspace-fields" disabled={busy}>
-          <ChainComposer key={`${draft.id ?? draft.spec.localId ?? "new"}:${draft.revision}`} value={chainOf(draft)} scope="admin" variant="advertising" maxSteps={1} maxFiles={1} allowSubscribe={false}
+          <ChainComposer key={`${draft.id ?? draft.spec.localId ?? "new"}:${draft.revision}`} value={chainOf(draft)} scope="admin" variant="advertising" maxSteps={1} maxFiles={3} allowSubscribe={false}
             problem={error} onBusyChange={setUploading} onChange={chain => { setDraft(current => ({ ...current, spec: chain.steps[0] })); setNotice(""); }}/>
         </fieldset><div className="ad-preview"><h3>В Telegram</h3><ChainPreview chain={chainOf(draft)} scope="admin" variant="advertising"/></div></div>
         {hasPremium(chainOf(draft)) && <p className="composer-notice">Премиум-эмодзи сохраняются. Их отображение зависит от возможностей клиентского бота в Telegram.</p>}

@@ -1900,25 +1900,25 @@ async def _advertising_media(spec: AdvertisingStep, settings: Settings) -> None:
     if not spec.attachments:
         return
     from .storage import ObjectStorage
-    media = spec.attachments[0]
     storage = ObjectStorage(settings)
-    try:
-        obj = await asyncio.wait_for(asyncio.to_thread(storage.client.get_object,
-            Bucket=storage.bucket, Key=media.storage_key, Range="bytes=0-31"), timeout=5)
+    for media in spec.attachments:
         try:
-            data = await asyncio.to_thread(obj["Body"].read, 32)
-        finally:
-            obj["Body"].close()
-    except Exception:
-        raise HTTPException(503, "Файл недоступен. Повторите загрузку и сохранение.") from None
-    from .catalog_media import identify
-    _, mime, kinds = identify(data, media.original_name)
-    if media.media_type not in kinds:
-        raise HTTPException(422, "Тип вложения не соответствует загруженному файлу")
-    total = int(obj.get("ContentRange", "").rsplit("/", 1)[-1] or obj["ContentLength"])
-    if not 0 < total <= min(settings.media_max_bytes, 20 * 1024 * 1024):
-        raise HTTPException(422, "Файл должен быть от 1 байта до 20 МБ")
-    media.size, media.mime_type = total, mime
+            obj = await asyncio.wait_for(asyncio.to_thread(storage.client.get_object,
+                Bucket=storage.bucket, Key=media.storage_key, Range="bytes=0-31"), timeout=5)
+            try:
+                data = await asyncio.to_thread(obj["Body"].read, 32)
+            finally:
+                obj["Body"].close()
+        except Exception:
+            raise HTTPException(503, "Файл недоступен. Повторите загрузку и сохранение.") from None
+        from .catalog_media import identify
+        _, mime, kinds = identify(data, media.original_name)
+        if media.media_type not in kinds:
+            raise HTTPException(422, "Тип вложения не соответствует загруженному файлу")
+        total = int(obj.get("ContentRange", "").rsplit("/", 1)[-1] or obj["ContentLength"])
+        if not 0 < total <= min(settings.media_max_bytes, 20 * 1024 * 1024):
+            raise HTTPException(422, "Файл должен быть от 1 байта до 20 МБ")
+        media.size, media.mime_type = total, mime
 
 
 @router.post("/advertising/state")

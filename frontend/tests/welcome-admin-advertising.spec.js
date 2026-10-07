@@ -26,7 +26,7 @@ for (const width of [390, 430, 1440]) test(`advertising editor, single choice, t
     if (path === "/advertising" && route.request().method() === "POST") {
       const payload = route.request().postDataJSON();
       expect(payload.spec.delay_after_seconds).toBe(0);
-      expect(payload.spec.attachments).toHaveLength(1);
+      expect(payload.spec.attachments).toHaveLength(items.length === 0 ? 3 : 1);
       expect(payload.spec.payload.entities.some(e => e.custom_emoji_id === "123456789")).toBe(true);
       expect(payload.spec.keyboard.rows[0]).toHaveLength(2);
       expect(payload.spec.localId).toBeUndefined();
@@ -63,8 +63,15 @@ for (const width of [390, 430, 1440]) test(`advertising editor, single choice, t
   await page.getByRole("button", { name: "Добавить рядом" }).click();
   await page.getByLabel("Название кнопки").nth(1).fill("Вторая");
   await page.getByLabel("Ссылка", { exact: true }).nth(1).fill("https://gramly.tech/second");
-  await page.getByLabel("Добавить файл", { exact: true }).setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: png });
-  await expect(page.locator(".media-item")).toHaveCount(1);
+  const mediaInput = page.getByLabel("Добавить файлы", { exact: true });
+  await mediaInput.setInputFiles([1, 2, 3, 4].map(i => ({ name: `photo${i}.png`, mimeType: "image/png", buffer: png })));
+  await expect(page.getByRole("alert")).toContainText("осталось мест для 3 файлов");
+  await expect(page.locator(".media-item")).toHaveCount(0);
+  await mediaInput.setInputFiles([1, 2, 3].map(i => ({ name: `photo${i}.png`, mimeType: "image/png", buffer: png })));
+  await expect(page.locator(".media-item")).toHaveCount(3);
+  await expect(page.getByText("Максимум три файла, до 20 МБ каждый.", { exact: true })).toBeVisible();
+  await page.getByRole("button", { name: "Раньше", exact: true }).nth(1).click();
+  await page.screenshot({ path: `/private/tmp/gramly-advertising-three-media-${width}.png`, fullPage: true });
   await page.getByRole("button", { name: "Сохранить сообщение", exact: true }).click();
   await expect(page.locator(".ad-metrics div").filter({ has: page.getByText("Отправлено", { exact: true }) })).toContainText("20");
   await expect(page.getByLabel("Внутреннее название")).toHaveCount(0);
@@ -87,7 +94,7 @@ for (const width of [390, 430, 1440]) test(`advertising editor, single choice, t
   await page.getByRole("button", { name: "Добавить рядом" }).click();
   await page.getByLabel("Название кнопки").nth(1).fill("Два");
   await page.getByLabel("Ссылка", { exact: true }).nth(1).fill("https://gramly.tech/two");
-  await page.getByLabel("Добавить файл", { exact: true }).setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: png });
+  await page.getByLabel("Добавить файлы", { exact: true }).setInputFiles({ name: "photo.png", mimeType: "image/png", buffer: png });
   await page.getByRole("button", { name: "Сохранить сообщение", exact: true }).click();
   await expect(page.getByRole("radio", { name: "Общее сообщение", exact: true })).toBeChecked();
   await page.getByRole("radio", { name: "Второе сообщение", exact: true }).check();

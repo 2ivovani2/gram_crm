@@ -106,30 +106,46 @@ async def schedule(sessions: Any, key: str = "join-request:test", **kwargs: Any)
         return delivery_id
 
 
+@pytest.mark.parametrize("media_count", [0, 3])
 @pytest.mark.parametrize("plan", ["free", "business"])
-@pytest.mark.parametrize("outcome", ["sent", "client_failed", "ad_failed", "ad_expired"])
-async def test_order_and_customer_outcome(database: Any, plan: str, outcome: str) -> None:
+@pytest.mark.parametrize("outcome", ["sent", "client_failed", "ad_failed", "ad_tail_failed", "ad_expired"])
+async def test_order_and_customer_outcome(database: Any, plan: str, outcome: str, media_count: int) -> None:
     if plan == "business":
         async with database() as session, session.begin():
             session.add(Subscription(owner_id=1, plan_id=2, source="manual", status="active",
                 starts_at=datetime.now(UTC)-timedelta(days=1), ends_at=datetime.now(UTC)+timedelta(days=1)))
+    if media_count:
+        async with database() as session, session.begin():
+            creative = await session.get(AdCreative, 1)
+            assert creative
+            creative.spec = {**creative.spec, "attachments": [
+                {"media_type": "photo", "storage_key": "catalog/uploads/" + str(i) * 64 + ".png", "payload": {}}
+                for i in range(media_count)]}
     delivery_id = await schedule(database)
     async with database() as session:
         operations = list(await session.scalars(select(DeliveryOperation).order_by(DeliveryOperation.position)))
-        assert [op.payload["text"] for op in operations] == ["client one", "client two", "one"]
+        assert [op.payload["text"] for op in operations[:2]] == ["client one", "client two"]
+        assert [op.operation_type for op in operations[2:]] == (["media_group", "photo"] if media_count else ["text"])
+        assert sum(len(op.media) for op in operations[2:]) == media_count
         ad = await session.scalar(select(AdImpression))
-        assert ad and ad.operation_id == operations[-1].id
+        assert ad and ad.operation_id == operations[2].id
         preview = await flow_delivery.compile_preview_operations(session, [ContentStep(id=1, payload={"type":"text","text":"client"})])
         assert len(preview) == 1 and preview[0].payload["text"] == "client"
-    for index in range(3):
+    for index in range(len(operations)):
         async with database() as session:
             claimed = await flow_delivery.claim_operation_batch(session, worker_id="test", limit=10, lease_seconds=30)
             assert [op.id for op in claimed] == [operations[index].id]
+            context = await flow_delivery.load_operation_context(session, operations[index].id)
+            assert context and context.is_ad == (index >= 2)
+            if index >= 2:
+                stats = (await ad_statistics(session))[1]["stats"]
+                assert stats["processing"] == 1 and stats["sent"] == 0
         async with database() as session:
             if outcome == "ad_expired" and index == 2:
                 assert await flow_delivery.cancel_delivery_operations(session, delivery_id, reason="join_request_window_expired") == "completed"
                 break
-            success = not ((outcome == "client_failed" and index == 1) or (outcome == "ad_failed" and index == 2))
+            success = not ((outcome == "client_failed" and index == 1) or (outcome == "ad_failed" and index == 2) or
+                           (outcome == "ad_tail_failed" and index == len(operations) - 1))
             await flow_delivery.finish_operation(session, operations[index].id, "test", success=success, error="synthetic" if not success else "")
             assert await flow_delivery.finish_operation(session, operations[index].id, "test", success=success) is None
         if not success:
@@ -139,7 +155,7 @@ async def test_order_and_customer_outcome(database: Any, plan: str, outcome: str
         impression = await session.scalar(select(AdImpression))
         assert delivery and impression
         assert delivery.status == ("partial" if outcome == "client_failed" else "completed")
-        assert impression.status == {"sent":"sent", "client_failed":"cancelled", "ad_failed":"failed", "ad_expired":"cancelled"}[outcome]
+        assert impression.status == {"sent":"sent", "client_failed":"cancelled", "ad_failed":"failed", "ad_tail_failed":"failed", "ad_expired":"cancelled"}[outcome]
         stats = (await ad_statistics(session))[1]["stats"]
         assert stats[impression.status] == 1 and stats["scheduled"] == 0
 
@@ -223,21 +239,29 @@ async def test_admin_conflict_and_old_toggle_blocked(database: Any, monkeypatch:
         assert old_toggle.value.status_code == 409
 
 
+@pytest.mark.parametrize("media_count", [0, 3])
 @pytest.mark.parametrize("condition", ["ready", "blocked", "expired", "cancelled"])
 async def test_worker_with_fake_telegram_never_sends_cancelled_ads(
-    database: Any, monkeypatch: pytest.MonkeyPatch, condition: str,
+    database: Any, monkeypatch: pytest.MonkeyPatch, condition: str, media_count: int,
 ) -> None:
     from types import SimpleNamespace
 
     from sqlalchemy import update
 
     from gramly_welcome.workers import delivery as worker
+    if media_count:
+        async with database() as session, session.begin():
+            creative = await session.get(AdCreative, 1)
+            assert creative
+            creative.spec = {**creative.spec, "attachments": [
+                {"media_type": "photo", "storage_key": "catalog/uploads/" + str(i) * 64 + ".png", "payload": {}}
+                for i in range(media_count)]}
     delivery_id = await schedule(database, target_chat_id=20, target_expires_at=datetime.now(UTC)+timedelta(minutes=5))
     async with database() as session, session.begin():
         impression = await session.scalar(select(AdImpression))
         assert impression and impression.operation_id
         operation_id = impression.operation_id
-        await session.execute(update(DeliveryOperation).where(DeliveryOperation.id != operation_id).values(status="sent"))
+        await session.execute(update(DeliveryOperation).where(DeliveryOperation.position < 2).values(status="sent"))
         if condition == "blocked":
             contact = await session.get(Contact, 1)
             assert contact
@@ -256,7 +280,63 @@ async def test_worker_with_fake_telegram_never_sends_cancelled_ads(
     await worker._process_operation(operation_id, worker_id="synthetic", settings=Settings(),
         limiter=cast(Any, SimpleNamespace(acquire=AsyncMock(return_value=True))),
         storage=cast(Any, SimpleNamespace()), keyring=cast(Any, SimpleNamespace()))
-    assert fake_send.await_count == (1 if condition == "ready" else 0)
+    if media_count and condition == "ready":
+        async with database() as session:
+            await session.execute(update(DeliveryOperation).where(DeliveryOperation.status == "scheduled")
+                .values(due_at=datetime.now(UTC)-timedelta(seconds=1)))
+            await session.commit()
+            tail = await flow_delivery.claim_operation_batch(session, worker_id="synthetic", limit=10, lease_seconds=30)
+            assert len(tail) == 1
+        await worker._process_operation(tail[0].id, worker_id="synthetic", settings=Settings(),
+            limiter=cast(Any, SimpleNamespace(acquire=AsyncMock(return_value=True))),
+            storage=cast(Any, SimpleNamespace()), keyring=cast(Any, SimpleNamespace()))
+    assert fake_send.await_count == ((2 if media_count else 1) if condition == "ready" else 0)
     async with database() as session:
         assert (await session.get(FlowDelivery, delivery_id)).status == "completed"
         assert (await session.scalar(select(AdImpression))).status == ("sent" if condition == "ready" else "cancelled")
+
+
+async def test_media_retry_only_claims_unfinished_part_and_snapshot_survives_edit(database: Any) -> None:
+    async with database() as session, session.begin():
+        creative = await session.get(AdCreative, 1)
+        assert creative
+        creative.spec = {**creative.spec, "attachments": [
+            {"media_type": "photo", "storage_key": "catalog/uploads/" + str(i) * 64 + ".png", "payload": {}}
+            for i in range(3)]}
+    delivery_id = await schedule(database)
+    async with database() as session:
+        operations = list(await session.scalars(select(DeliveryOperation).order_by(DeliveryOperation.position)))
+        media_snapshot = [item for op in operations for item in op.media]
+        assert len(media_snapshot) == 3
+        creative = await session.get(AdCreative, 1)
+        assert creative
+        creative.spec = spec("edited")
+        await update_advertising_state(session, enabled=False, creative_id=2, expected_revision=0)
+        await session.commit()
+    for op in operations[:-1]:
+        async with database() as session:
+            assert [item.id for item in await flow_delivery.claim_operation_batch(session, worker_id="test", limit=10, lease_seconds=30)] == [op.id]
+            await flow_delivery.finish_operation(session, op.id, "test", success=True)
+    async with database() as session:
+        last = operations[-1]
+        assert [item.id for item in await flow_delivery.claim_operation_batch(session, worker_id="test", limit=10, lease_seconds=30)] == [last.id]
+        await flow_delivery.defer_operation(session, last.id, "test", delay_seconds=1, error="telegram_429")
+        stats = (await ad_statistics(session))[1]["stats"]
+        assert stats["retry"] == 1 and stats["sent"] == 0
+        impression = await session.scalar(select(AdImpression))
+        assert impression and await record_ad_click(session, impression.public_token, 0) is None
+        operation = await session.get(DeliveryOperation, last.id)
+        assert operation
+        operation.due_at = datetime.now(UTC)-timedelta(seconds=1)
+        operation.lease_expires_at = datetime.now(UTC)-timedelta(seconds=1)
+        await session.commit()
+    async with database() as session:
+        assert [item.id for item in await flow_delivery.claim_operation_batch(session, worker_id="recovered", limit=10, lease_seconds=30)] == [last.id]
+        await flow_delivery.finish_operation(session, last.id, "recovered", success=True)
+        assert await flow_delivery.finish_operation(session, last.id, "test", success=False) is None
+        stats = (await ad_statistics(session))[1]["stats"]
+        assert stats["sent"] == 1 and stats["retry"] == stats["cancelled"] == stats["failed"] == 0
+        assert (await session.get(FlowDelivery, delivery_id)).status == "completed"
+        assert await record_ad_click(session, impression.public_token, 0) == "https://gramly.tech/one"
+        refreshed = list(await session.scalars(select(DeliveryOperation).order_by(DeliveryOperation.position)))
+        assert [item for op in refreshed for item in op.media] == media_snapshot

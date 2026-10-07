@@ -40,7 +40,7 @@
 
 ## Shared welcome advertising
 
-- Hello-admin advertising reuses the template message editor: one message, at most one file, URL buttons and Telegram entities.
+- Hello-admin advertising reuses the template message editor: one logical message, at most three files, URL buttons and Telegram entities.
 - One library message is selected independently of the global toggle. The toggle applies to Free and Business and starts disabled.
 - New welcome deliveries snapshot the selected message and links. Edits, selection changes and disabling do not change queued operations.
 - Advertising is hidden from customer previews and follows only successful client welcome operations. Its failure does not make the client greeting unsuccessful.
@@ -51,6 +51,6 @@
 
 | Capability | Canonical owner | Source of truth | Allowed variants | Verification |
 |---|---|---|---|---|
-| Form | `ChainComposer`, `RichEditor` and shared media/keyboard controls | Existing template editor | chain / advertising (one message and file, no delays) | welcome-admin-advertising.spec.js, welcome-admin-catalog.spec.js |
+| Form | `ChainComposer`, `RichEditor` and shared media/keyboard controls | Existing template editor | chain / advertising (one message with up to three files, no delays) | welcome-admin-advertising.spec.js, welcome-admin-catalog.spec.js |
 | Select/Listbox | Native HTML select | Existing template and keyboard editors | statistics period / keyboard action | browser keyboard and editor tests |
 | CRUD | `adminApi`, revision checks and `ExitDialog` | Admin template workflow and API contracts | create / edit / conflict / leave | welcome-admin-advertising.spec.js and PostgreSQL conflict tests |

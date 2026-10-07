@@ -9,7 +9,7 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 
-from .advertising import choose_ad, mark_ad_operation
+from .advertising import ad_operation_condition, choose_ad, mark_ad_operation
 from .audience import build_subscribe_token
 from .commercial import access_for_owner
 from .config import get_settings
@@ -395,20 +395,24 @@ async def schedule_content_flow(
             public_service_base_url=get_settings().public_service_base_url,
         )
         if scheduled_ad is not None:
-            operation = DeliveryOperation(
-                flow_delivery_id=delivery_id,
-                step_id=steps[-1].id,
-                depends_on_operation_id=previous_operation_id,
-                position=operation_position,
-                operation_type=scheduled_ad.operation.operation_type,
-                payload=scheduled_ad.operation.payload,
-                media=scheduled_ad.operation.media,
-                status="scheduled",
-                due_at=due_at,
-            )
-            session.add(operation)
-            await session.flush()
-            scheduled_ad.impression.operation_id = operation.id
+            for item in scheduled_ad.operations:
+                operation = DeliveryOperation(
+                    flow_delivery_id=delivery_id,
+                    step_id=steps[-1].id,
+                    depends_on_operation_id=previous_operation_id,
+                    position=operation_position,
+                    operation_type=item.operation_type,
+                    payload=item.payload,
+                    media=item.media,
+                    status="scheduled",
+                    due_at=due_at,
+                )
+                session.add(operation)
+                await session.flush()
+                if scheduled_ad.impression.operation_id is None:
+                    scheduled_ad.impression.operation_id = operation.id
+                previous_operation_id = operation.id
+                operation_position += 1
     return int(delivery_id)
 
 
@@ -542,7 +546,7 @@ async def load_operation_context(session: AsyncSession, operation_id: int) -> Op
         .join(ManagedBot, ManagedBot.id == FlowDelivery.bot_id)
         .join(Channel, Channel.id == FlowDelivery.channel_id)
         .join(Contact, Contact.id == FlowDelivery.contact_id)
-        .outerjoin(AdImpression, AdImpression.operation_id == DeliveryOperation.id)
+        .outerjoin(AdImpression, ad_operation_condition())
         .where(DeliveryOperation.id == operation_id))).tuples().one_or_none()
     return OperationContext(*row) if row is not None else None
 
@@ -670,7 +674,7 @@ async def _delivery_counts(session: AsyncSession, delivery_id: int) -> tuple[dic
     rows = (await session.execute(select(DeliveryOperation.status,
         func.count(DeliveryOperation.id),
         func.count(DeliveryOperation.id).filter(AdImpression.id.is_(None)))
-        .outerjoin(AdImpression, AdImpression.operation_id == DeliveryOperation.id)
+        .outerjoin(AdImpression, ad_operation_condition())
         .where(DeliveryOperation.flow_delivery_id == delivery_id)
         .group_by(DeliveryOperation.status))).all()
     return ({str(status): int(total) for status, total, _ in rows},

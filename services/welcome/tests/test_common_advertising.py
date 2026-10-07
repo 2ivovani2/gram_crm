@@ -24,7 +24,9 @@ def test_compilation_preserves_emoji_media_and_all_links() -> None:
         "mime_type": "image/png", "size": 70, "payload": {}}
     creative = AdCreative(name="Promo", revision=1, spec=spec(attachments=[attachment]))
     token = uuid.uuid4()
-    operation, links = compile_ad(creative, token, "https://gramly.tech/welcome")
+    operations, links = compile_ad(creative, token, "https://gramly.tech/welcome")
+    operation = operations[0]
+    assert len(operations) == 1
     assert operation.operation_type == "photo" and len(operation.media) == 1
     assert operation.media[0]["payload"]["caption_entities"][0]["custom_emoji_id"] == "123456"
     assert operation.payload["keyboard"]["rows"][0][1]["value"].endswith(f"/{token}/1")
@@ -42,10 +44,51 @@ def test_compilation_preserves_emoji_media_and_all_links() -> None:
     {"attachments": [{"media_type": "photo", "storage_key": "catalog/../../owner/file"}]},
     {"attachments": [{"media_type": "photo", "storage_key": "welcome-bots/private/file"}]},
     {"attachments": [{"media_type": "sticker", "storage_key": "catalog/uploads/" + "a" * 64 + ".webp"}]},
-    {"attachments": [{"media_type": "photo", "storage_key": "catalog/uploads/" + "a" * 64 + ".png"}] * 2},
+    {"attachments": [{"media_type": "photo", "storage_key": "catalog/uploads/" + "a" * 64 + ".png"}] * 4},
     {"keyboard": {"kind": "inline", "rows": [[{"text": "x", "action_type": "subscribe", "value": ""}]]}},
     {"keyboard": {"kind": "inline", "rows": [[{"text": "x", "action_type": "url", "value": "javascript:alert(1)"}]]}},
 ])
 def test_server_rejects_invalid_single_message(invalid: dict[str, Any]) -> None:
     with pytest.raises(ValidationError):
         AdvertisingStep.model_validate(spec(**invalid))
+
+
+@pytest.mark.parametrize("count", [2, 3])
+@pytest.mark.parametrize("buttons", [False, True])
+def test_multiple_media_preserves_text_emoji_order_and_tracking(count: int, buttons: bool) -> None:
+    attachments = [{"media_type": kind, "storage_key": "catalog/uploads/" + str(i) * 64 + ".png",
+                    "payload": {}} for i, kind in enumerate(("photo", "video", "photo")[:count])]
+    creative = AdCreative(name="Album", revision=1,
+                          spec=spec(attachments=attachments, **({} if buttons else {"keyboard": None})))
+    operations, links = compile_ad(creative, uuid.uuid4(), "https://gramly.tech/welcome")
+    media = [item for operation in operations for item in operation.media]
+    assert [item["storage_key"] for item in media] == [item["storage_key"] for item in attachments]
+    assert media[0]["payload"]["caption"] == "Привет ⭐"
+    assert media[0]["payload"]["caption_entities"][0]["custom_emoji_id"] == "123456"
+    assert len(links) == (2 if buttons else 0)
+    assert ("keyboard" in operations[-1].payload) == buttons
+    assert all("keyboard" not in operation.payload for operation in operations[:-1])
+    if not buttons:
+        assert len(operations) == 1 and operations[0].operation_type == "media_group"
+
+
+async def test_every_advertising_attachment_is_checked(monkeypatch: pytest.MonkeyPatch) -> None:
+    import io
+    from types import SimpleNamespace
+    from unittest.mock import Mock
+
+    from fastapi import HTTPException
+
+    from gramly_welcome import admin_api, storage
+    from gramly_welcome.config import Settings
+
+    attachments = [{"media_type": "photo", "original_name": "photo.png",
+                    "storage_key": "catalog/uploads/" + str(i) * 64 + ".png"} for i in range(3)]
+    bodies = [io.BytesIO(b"\x89PNG\r\n\x1a\n"), io.BytesIO(b"invalid")]
+    client = SimpleNamespace(get_object=Mock(side_effect=[{"Body": body, "ContentLength": 70} for body in bodies]))
+    monkeypatch.setattr(storage, "ObjectStorage", lambda settings: SimpleNamespace(client=client, bucket="isolated"))
+    with pytest.raises(HTTPException) as error:
+        await admin_api._advertising_media(AdvertisingStep.model_validate(spec(attachments=attachments)), Settings())
+    assert error.value.status_code == 422
+    assert [call.kwargs["Key"] for call in client.get_object.call_args_list] == [item["storage_key"] for item in attachments[:2]]
+    assert all(body.closed for body in bodies)

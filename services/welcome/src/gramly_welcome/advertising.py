@@ -9,9 +9,11 @@ from typing import Any
 from urllib.parse import urlsplit
 
 from pydantic import model_validator
-from sqlalchemy import Integer, and_, cast, func, select, true
+from sqlalchemy import Integer, and_, case, cast, func, select, true
 from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy.orm import aliased
+from sqlalchemy.sql.elements import ColumnElement
 
 from .content_compiler import AttachmentSpec, CompiledOperation, compile_step
 from .message_catalog import CatalogStep
@@ -23,9 +25,9 @@ AD_FLAG = "welcome_advertising"
 
 class AdvertisingStep(CatalogStep):
     @model_validator(mode="after")
-    def single_message(self) -> AdvertisingStep:
-        if self.delay_after_seconds or len(self.attachments) > 1:
-            raise ValueError("Реклама содержит одно сообщение, максимум один файл и не имеет задержки")
+    def single_step(self) -> AdvertisingStep:
+        if self.delay_after_seconds or len(self.attachments) > 3:
+            raise ValueError("Реклама содержит одно сообщение, максимум три файла и не имеет задержки")
         if self.payload.get("sequence") is not None or self.payload.get("items") is not None:
             raise ValueError("Составные сообщения не поддерживаются в рекламе")
         for media in self.attachments:
@@ -36,17 +38,17 @@ class AdvertisingStep(CatalogStep):
         if self.keyboard and any(b["action_type"] != "url" for row in self.keyboard["rows"] for b in row):
             raise ValueError("Реклама поддерживает только кнопки со ссылками")
         operations = compile_step(self.payload, [AttachmentSpec(**m.model_dump()) for m in self.attachments], self.keyboard)
-        if len(operations) != 1 or operations[0].operation_type not in {
-            "text", "photo", "video", "animation", "document", "audio", "voice",
-        }:
-            raise ValueError("Реклама должна отправляться одним Telegram-сообщением")
+        if not operations or any(operation.operation_type not in {
+            "text", "photo", "video", "animation", "document", "audio", "voice", "media_group",
+        } for operation in operations):
+            raise ValueError("Недопустимый формат рекламного сообщения")
         return self
 
 
 @dataclass(frozen=True)
 class ScheduledAd:
     impression: AdImpression
-    operation: CompiledOperation
+    operations: list[CompiledOperation]
 
 
 # Keep the old text/CTA reader for historical creatives and old tracking links.
@@ -112,7 +114,7 @@ async def update_advertising_state(session: AsyncSession, *, enabled: bool, crea
     return advertising_state(flag)
 
 
-def compile_ad(creative: AdCreative, token: uuid.UUID, base_url: str) -> tuple[CompiledOperation, list[dict[str, Any]]]:
+def compile_ad(creative: AdCreative, token: uuid.UUID, base_url: str) -> tuple[list[CompiledOperation], list[dict[str, Any]]]:
     step = AdvertisingStep.model_validate(creative_spec(creative))
     keyboard = deepcopy(step.keyboard)
     links: list[dict[str, Any]] = []
@@ -121,8 +123,8 @@ def compile_ad(creative: AdCreative, token: uuid.UUID, base_url: str) -> tuple[C
             for button in row:
                 links.append({"text": button["text"], "url": button["value"], "clicks": 0})
                 button["value"] = f"{base_url.rstrip('/')}/ad/{token}/{len(links) - 1}"
-    operation = compile_step(step.payload, [AttachmentSpec(**m.model_dump()) for m in step.attachments], keyboard)[0]
-    return operation, links
+    operations = compile_step(step.payload, [AttachmentSpec(**m.model_dump()) for m in step.attachments], keyboard)
+    return operations, links
 
 
 async def choose_ad(session: AsyncSession, *, owner_id: int, bot_id: int, channel_id: int,
@@ -134,22 +136,36 @@ async def choose_ad(session: AsyncSession, *, owner_id: int, bot_id: int, channe
     if creative is None:
         return None
     token = uuid.uuid4()
-    operation, links = compile_ad(creative, token, public_service_base_url)
+    operations, links = compile_ad(creative, token, public_service_base_url)
     impression = AdImpression(public_token=token, creative_id=creative.id, creative_revision=creative.revision,
         owner_id=owner_id, bot_id=bot_id, channel_id=channel_id, contact_id=contact_id,
         flow_delivery_id=flow_delivery_id, status="scheduled", destination_url="", links=links)
     session.add(impression)
-    return ScheduledAd(impression=impression, operation=operation)
+    return ScheduledAd(impression=impression, operations=operations)
+
+
+def ad_operation_condition() -> ColumnElement[bool]:
+    # Advertising is the final suffix of a flow. The existing FK anchors its first call;
+    # old single-call advertisements retain exactly the same membership.
+    first = aliased(DeliveryOperation)
+    first_position = (select(first.position).where(first.id == AdImpression.operation_id)
+                      .correlate(AdImpression).scalar_subquery())
+    return and_(AdImpression.flow_delivery_id == DeliveryOperation.flow_delivery_id,
+                DeliveryOperation.position >= first_position)
 
 
 async def mark_ad_operation(session: AsyncSession, operation_id: int, *, status: str, error: str = "") -> None:
-    impression = await session.scalar(select(AdImpression).where(
-        AdImpression.operation_id == operation_id).with_for_update())
+    impression = await session.scalar(select(AdImpression).join(DeliveryOperation, ad_operation_condition())
+        .where(DeliveryOperation.id == operation_id).with_for_update(of=AdImpression))
     if impression is None or impression.status in {"sent", "failed", "cancelled"}:
         return
-    impression.status, impression.error = status, error[:500]
     if status == "sent":
+        unfinished = await session.scalar(select(DeliveryOperation.id).join(AdImpression, ad_operation_condition())
+            .where(AdImpression.id == impression.id, DeliveryOperation.status != "sent").limit(1))
+        if unfinished is not None:
+            return
         impression.shown_at = datetime.now(UTC)
+    impression.status, impression.error = status, error[:500]
     AD_DELIVERIES.labels(status).inc()
 
 
@@ -179,7 +195,15 @@ async def record_ad_click(session: AsyncSession, public_token: uuid.UUID, button
 
 async def ad_statistics(session: AsyncSession, days: int = 30) -> list[dict[str, Any]]:
     period = true() if days == 0 else AdImpression.selected_at >= datetime.now(UTC) - timedelta(days=days)
-    delivery_status = func.coalesce(DeliveryOperation.status, AdImpression.status)
+    # One aggregate per logical advertisement, even when Telegram splits its media.
+    priorities = ("failed", "cancelled", "processing", "retry", "scheduled", "sent")
+    calls = (select(AdImpression.id.label("impression_id"),
+        func.min(case(*[(DeliveryOperation.status == value, i) for i, value in enumerate(priorities)],
+                      else_=4)).label("priority"))
+        .join(DeliveryOperation, ad_operation_condition()).where(period)
+        .group_by(AdImpression.id).subquery())
+    delivery_status = case((AdImpression.status.in_(("sent", "failed", "cancelled")), AdImpression.status),
+        *[(calls.c.priority == i, value) for i, value in enumerate(priorities)], else_=AdImpression.status)
     rows = (await session.execute(select(AdCreative,
         *[func.count(AdImpression.id).filter(delivery_status == value).label(value)
           for value in ("sent", "scheduled", "processing", "retry", "failed", "cancelled")],
@@ -187,7 +211,7 @@ async def ad_statistics(session: AsyncSession, days: int = 30) -> list[dict[str,
         func.coalesce(func.sum(AdImpression.click_count), 0).label("clicks"),
         func.max(AdImpression.shown_at).label("last_sent_at"))
         .outerjoin(AdImpression, and_(AdImpression.creative_id == AdCreative.id, period))
-        .outerjoin(DeliveryOperation, DeliveryOperation.id == AdImpression.operation_id)
+        .outerjoin(calls, calls.c.impression_id == AdImpression.id)
         .group_by(AdCreative.id).order_by(AdCreative.id.desc()))).all()
     link = func.jsonb_array_elements(AdImpression.links).table_valued("value").lateral()
     value = cast(link.c.value, JSONB)
