@@ -12,6 +12,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from gramly_welcome import maintenance
+from gramly_welcome.config import get_settings
 from gramly_welcome.models import (
     Base,
     Channel,
@@ -210,6 +211,7 @@ async def test_flow_batch_uses_weighted_1000_budget_and_rolls_back_all_counts(
 
     from gramly_welcome.models import DeliveryHistoryDaily
 
+    assert DATABASE_URL
     now = datetime.now(UTC)
     old = now - timedelta(days=9)
     async with store() as session, session.begin():
@@ -230,7 +232,7 @@ async def test_flow_batch_uses_weighted_1000_budget_and_rolls_back_all_counts(
         schema = await session.scalar(text("SELECT current_schema()"))
     scoped = create_async_engine(DATABASE_URL, pool_size=1, max_overflow=0,
                                  connect_args={"server_settings": {"search_path": schema}})
-    settings = maintenance.get_settings().model_copy(update={"database_url": DATABASE_URL,
+    settings = get_settings().model_copy(update={"database_url": DATABASE_URL,
                                                             "owner_database_url": None})
     monkeypatch.setattr(maintenance, "build_engine", lambda _: scoped)
     monkeypatch.setattr(maintenance, "get_settings", lambda: settings)

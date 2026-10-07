@@ -14,6 +14,8 @@ from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from gramly_welcome import maintenance
+from gramly_welcome.config import get_settings
+from gramly_welcome.db import build_engine
 from gramly_welcome.models import Base, InboxEvent, InboxSource, OwnerAction, OwnerReply
 
 DATABASE_URL = os.getenv("WELCOME_TEST_DATABASE_URL")
@@ -24,11 +26,11 @@ async def test_maintenance_planner_settings_stay_in_its_pool_and_dispose_on_time
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     assert DATABASE_URL
-    settings = maintenance.get_settings().model_copy(update={
+    settings = get_settings().model_copy(update={
         "database_url": DATABASE_URL, "owner_database_url": None,
         "database_pool_size": 1, "database_max_overflow": 0,
     })
-    original_build = maintenance.build_engine
+    original_build = build_engine
     application = original_build(settings)
     created: list[Any] = []
     disposed: list[bool] = []
@@ -56,7 +58,7 @@ async def test_maintenance_planner_settings_stay_in_its_pool_and_dispose_on_time
             await session.execute(text("SET LOCAL statement_timeout='2s'"))
             with pytest.raises(DBAPIError) as cancelled:
                 await session.execute(text("SELECT pg_sleep(3)"))
-            assert cancelled.value.orig.sqlstate == "57014"
+            assert getattr(cancelled.value.orig, "sqlstate", None) == "57014"
         await asyncio.sleep(10)
 
     try:

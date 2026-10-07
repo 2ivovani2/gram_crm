@@ -33,7 +33,7 @@ async def test_media_index_recovers_invalid_build_and_covers_all_delivery_states
         "media_index_migration", Path(__file__).parents[1] / "alembic/versions/0051_retention_query_indexes.py",
     )
     assert spec and spec.loader
-    migration = importlib.util.module_from_spec(spec)
+    migration: Any = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
 
     def migrate(connection: Any, direction: str) -> None:
@@ -110,7 +110,7 @@ async def test_old_left_membership_index_keeps_active_recent_and_protected_rows(
         "retention_index_migration", Path(__file__).parents[1] / "alembic/versions/0051_retention_query_indexes.py",
     )
     assert spec and spec.loader
-    migration = importlib.util.module_from_spec(spec)
+    migration: Any = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
 
     def migrate(connection: Any) -> None:
