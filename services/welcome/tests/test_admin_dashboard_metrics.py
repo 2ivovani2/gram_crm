@@ -3,6 +3,7 @@ from __future__ import annotations
 import os
 import uuid
 from datetime import UTC, datetime, timedelta
+from typing import Any, cast
 
 import pytest
 from sqlalchemy import delete, func, select
@@ -171,7 +172,7 @@ async def test_legacy_reuses_one_daily_scan_and_preserves_live_and_archived_metr
             async with sessions() as session,session.begin():
                 await session.execute(text("SET TRANSACTION READ ONLY"))
                 await session.execute(text("SET LOCAL statement_timeout='2s'"))
-                result=await legacy_dashboard(session,days)
+                result=cast(dict[str, Any], await legacy_dashboard(session,days))
             completed=4 if days==7 else 5
             assert result["delivery_health"]["completed"]==completed
             assert result["delivery_health"]["partial"]==3
@@ -186,7 +187,7 @@ async def test_legacy_reuses_one_daily_scan_and_preserves_live_and_archived_metr
             assert channel
             channel.is_active=False
         async with sessions() as session:
-            assert (await legacy_dashboard(session,7))["activation_funnel"]["with_completed_delivery"]==1
+            assert cast(dict[str, Any], await legacy_dashboard(session,7))["activation_funnel"]["with_completed_delivery"]==1
     finally:
         async with engine.begin() as connection:
             await connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
