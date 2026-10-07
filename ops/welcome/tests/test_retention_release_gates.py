@@ -22,8 +22,9 @@ KEY = "isolated-retention-gate-stable-secret-key"
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("stop", ["budget", "unsafe_guard", "unavailable_guard", "batch_limit"])
 async def test_reverification_invalidates_complete_checkpoint_until_all_new_contacts_checked(
-    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str], stop: str,
 ) -> None:
     schema = "retention_gate_" + uuid.uuid4().hex
     url = os.environ["WELCOME_TEST_DATABASE_URL"]
@@ -64,20 +65,37 @@ async def test_reverification_invalidates_complete_checkpoint_until_all_new_cont
         await gates.main()
         assert json.loads(capsys.readouterr().out.splitlines()[-1])["complete"] is True
 
-        # More than the five-batch budget arrives after a completed reconciliation.
+        # Late contacts must invalidate completion, even if a guard or budget
+        # interrupts the new pass before its final exact counter reconciliation.
+        batch_limit = 100 if stop == "batch_limit" else 5
+        last_user = batch_limit * 1000 + 2
         now = datetime.now(UTC)
         async with factory() as session, session.begin():
             await session.execute(insert(Contact), [
-                {"bot_id": bot.id, "telegram_id": user} for user in range(2, 5003)
+                {"bot_id": bot.id, "telegram_id": user} for user in range(2, last_user + 1)
             ])
-            for first in range(2, 5003, 1000):
+            for first in range(2, last_user + 1, 1000):
                 await register_contacts(session, [
-                    (bot.telegram_id, user, now) for user in range(first, min(first + 1000, 5003))
+                    (bot.telegram_id, user, now) for user in range(first, min(first + 1000, last_user + 1))
                 ], KEY)
+        safe.reset_mock()
+        clock = gates.monotonic
+        if stop == "budget":
+            ticks = iter([0] * 7 + [42])
+            monkeypatch.setattr(gates, "monotonic", lambda: next(ticks, 42))
+        elif stop == "batch_limit":
+            monkeypatch.setattr(gates, "monotonic", lambda: 0)
+        else:
+            safe.side_effect = [True, False if stop == "unsafe_guard" else TimeoutError()]
         await gates.main()
         summary = json.loads(capsys.readouterr().out)
-        assert summary["batches"] == 5 and summary["processed"] == 5000
+        assert summary["batches"] == batch_limit and summary["processed"] == batch_limit * 1000
         assert summary["complete"] is False
+        assert summary.get("guard_paused", False) == (stop in {"unsafe_guard", "unavailable_guard"})
+        assert safe.await_count == (20 if stop == "batch_limit" else 1 if stop == "budget" else 2)
+        guard_calls = safe.await_count
+        monkeypatch.setattr(gates, "monotonic", clock)
+        safe.side_effect = None
         async with factory() as session:
             flag = await session.get(FeatureFlag, "history_cleanup")
             assert flag and not flag.enabled and not flag.config["registry_verified"]
@@ -88,7 +106,7 @@ async def test_reverification_invalidates_complete_checkpoint_until_all_new_cont
         gates.MODE = "enable"
         with pytest.raises(AssertionError, match="Verification gates incomplete"):
             await gates.main()
-        safe.assert_not_awaited()
+        assert safe.await_count == guard_calls
         gates.MODE = "verify"
         await gates.main()
         summary = json.loads(capsys.readouterr().out)

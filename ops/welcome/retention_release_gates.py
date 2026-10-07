@@ -56,9 +56,29 @@ async def main():
     started = monotonic()
     summary = {"mode": MODE, "source_revision": REVISION, "batches": 0, "processed": 0}
     if MODE in {"seed", "verify"}:
-        for _ in range(5):
+        for batch in range(100 if MODE == "verify" else 5):
             if monotonic() - started >= 42:
                 break
+            if MODE == "verify" and batch % 5 == 0:
+                try:
+                    async with asyncio.timeout(2.5), session_factory() as session, session.begin():
+                        await session.execute(text("SET TRANSACTION READ ONLY"))
+                        await bounds(session)
+                        safe = await cleanup_safe(session)
+                except Exception:  # noqa: BLE001 - unavailable guards must fail closed
+                    safe = False
+                if not safe:
+                    async with asyncio.timeout(2.5), session_factory() as session, session.begin():
+                        await bounds(session)
+                        flag = await flag_locked(session)
+                        assert not flag.enabled, "Cleanup must remain disabled during verification"
+                        config = dict(flag.config)
+                        checkpoint = {**config.get("registry_reconciliation", {}), "complete": False}
+                        flag.config = {**config, "registry_verified": False, "registry_reconciliation": checkpoint}
+                    summary.update(guard_paused=True, complete=False)
+                    break
+                if monotonic() - started >= 42:
+                    break
             async with (
                 asyncio.timeout(2.5),
                 session_factory() as session,
