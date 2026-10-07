@@ -6,7 +6,7 @@ import asyncio
 import json
 import logging
 import math
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -175,7 +175,9 @@ async def sample(session: AsyncSession, product: str, block: str, params: dict[s
 
 
 async def publish(sessions: Any, redis: Any, key: str, data: dict[str, Any], now: datetime) -> None:
-    data = json.loads(json.dumps(data, default=str))
+    data = json.loads(
+        json.dumps(data, default=lambda value: value.isoformat() if isinstance(value, date) else str(value))
+    )
     async with asyncio.timeout(2.5), sessions() as session, session.begin():
         await session.execute(text("SET LOCAL statement_timeout='2s'"))
         await session.execute(

@@ -10,7 +10,7 @@ from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from gramly_welcome import dashboard_snapshots
-from gramly_welcome.dashboard_collect import period, sample
+from gramly_welcome.dashboard_collect import period, publish, sample
 
 pytestmark = pytest.mark.skipif(not os.getenv("WELCOME_TEST_DATABASE_URL"), reason="PostgreSQL required")
 
@@ -48,6 +48,13 @@ async def test_snapshot_sql_and_fifty_fallback_readers(monkeypatch: pytest.Monke
                                 {"since": period(days, now), "until": now, "days": days, "product": product},
                             )
                         assert isinstance(result, dict)
+        from unittest.mock import AsyncMock
+
+        cache = AsyncMock()
+        await publish(sessions, cache, "view:90:usage", {"tracking_since": now}, now)
+        async with sessions() as session:
+            restored = await dashboard_snapshots.read_dashboard(session, "view", 90)
+        assert restored["blocks"]["usage"]["data"]["tracking_since"] == now.isoformat()  # type: ignore[index]
         statements: list[str] = []
 
         def record(_connection: Any, _cursor: Any, statement: str, *_args: Any) -> None:
