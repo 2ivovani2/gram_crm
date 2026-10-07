@@ -167,7 +167,7 @@ async def bot_channels(session: AsyncSession, bot_id: int) -> list[Channel]:
     )
 
 
-async def bot_statistics(session: AsyncSession, bot_id: int) -> dict[str, Any]:
+async def bot_contact_statistics(session: AsyncSession, bot_id: int) -> dict[str, int]:
     row = (
         await session.execute(
             select(
@@ -178,6 +178,16 @@ async def bot_statistics(session: AsyncSession, bot_id: int) -> dict[str, Any]:
             ).where(Contact.bot_id == bot_id)
         )
     ).one()
+    return {
+        "total": int(row[0] or 0),
+        "live": int(row[1] or 0),
+        "dead": int(row[2] or 0),
+        "unknown": int(row[3] or 0),
+    }
+
+
+async def bot_statistics(session: AsyncSession, bot_id: int) -> dict[str, Any]:
+    contacts = await bot_contact_statistics(session, bot_id)
     channels = int(
         await session.scalar(
             select(func.count(Channel.id)).where(Channel.bot_id == bot_id, Channel.is_active.is_(True))
@@ -229,10 +239,7 @@ async def bot_statistics(session: AsyncSession, bot_id: int) -> dict[str, Any]:
         )
     ).all()
     return {
-        "total": int(row[0] or 0),
-        "live": int(row[1] or 0),
-        "dead": int(row[2] or 0),
-        "unknown": int(row[3] or 0),
+        **contacts,
         "channels": channels,
         "join_requests": join_requests,
         "deliveries": int(flow_row[0] or 0) + int(legacy_row[0] or 0),

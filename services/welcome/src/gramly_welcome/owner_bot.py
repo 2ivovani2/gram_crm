@@ -115,6 +115,7 @@ from .models import (
 )
 from .owner_repository import (
     bot_channels,
+    bot_contact_statistics,
     bot_statistics,
     create_managed_bot,
     delete_bot,
@@ -1126,7 +1127,7 @@ async def bot_card(callback: CallbackQuery, owner: Owner) -> None:
 
 async def send_bot_card(message: Message, bot: ManagedBot, *, check_note: str = "") -> None:
     async with session_factory() as session:
-        data = await bot_statistics(session, bot.id)
+        data = await bot_contact_statistics(session, bot.id)
         channels = await bot_channels(session, bot.id)
     channel_text = (
         "\n".join(f"  • {channel.title}" for channel in channels)

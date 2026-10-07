@@ -106,6 +106,45 @@ class TelegramSession(BaseSession):
 
 
 @pytest.mark.asyncio
+async def test_bot_card_reads_only_contacts_and_channels(monkeypatch: pytest.MonkeyPatch) -> None:
+    queries: list[Any] = []
+
+    class Database:
+        async def __aenter__(self) -> Database:
+            return self
+
+        async def __aexit__(self, *args: Any) -> None:
+            pass
+
+        async def execute(self, query: Any) -> Any:
+            queries.append(query)
+            return SimpleNamespace(one=lambda: (9, 6, 2, 1))
+
+        async def scalars(self, query: Any) -> Any:
+            queries.append(query)
+            return SimpleNamespace(all=lambda: [])
+
+    monkeypatch.setattr(owner_bot, "session_factory", Database)
+    history = AsyncMock(side_effect=AssertionError("Bot cards must not aggregate delivery history"))
+    monkeypatch.setattr(owner_bot, "bot_statistics", history)
+    render = AsyncMock()
+    monkeypatch.setattr(owner_bot, "owner_answer", render)
+    managed = ManagedBot(id=7, owner_id=1, telegram_id=77, username="test_bot", display_name="Test")
+    message = Message(message_id=1, date=datetime.now(UTC), chat=Chat(id=11, type="private"))
+
+    await owner_bot.send_bot_card(message, managed)
+
+    assert [[table.name for table in query.get_final_froms()] for query in queries] == [
+        ["contact"], ["channel"],
+    ]
+    assert all(query.compile().params["bot_id_1"] == managed.id for query in queries)
+    history.assert_not_awaited()
+    assert render.await_args is not None
+    assert "Живые: <b>6</b>" in render.await_args.args[1]
+    assert "Мёртвые: <b>2</b>" in render.await_args.args[1]
+
+
+@pytest.mark.asyncio
 async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -146,7 +185,7 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
     monkeypatch.setattr(owner_bot, "load_bot_ui_theme", AsyncMock(return_value=BotUiTheme()))
     monkeypatch.setattr(owner_bot, "list_owned_bots", AsyncMock(return_value=([managed], 1)))
     monkeypatch.setattr(owner_bot, "_get_owned", AsyncMock(return_value=managed))
-    monkeypatch.setattr(owner_bot, "bot_statistics", AsyncMock(return_value={"live": 1, "dead": 0}))
+    monkeypatch.setattr(owner_bot, "bot_contact_statistics", AsyncMock(return_value={"live": 1, "dead": 0}))
     monkeypatch.setattr(owner_bot, "bot_channels", AsyncMock(return_value=[]))
     monkeypatch.setattr(owner_bot, "ensure_default_welcome_flow", AsyncMock(return_value=flow))
     monkeypatch.setattr(owner_bot, "open_draft", AsyncMock(return_value=version))
