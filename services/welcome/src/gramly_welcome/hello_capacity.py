@@ -7,6 +7,7 @@ from datetime import UTC, datetime
 from typing import Any
 
 from sqlalchemy import and_, case, func, or_, select, text
+from sqlalchemy.orm import aliased
 
 from .db import independent_session
 from .metrics import VIEW_HELLO_PAUSED
@@ -71,11 +72,20 @@ async def hello_is_delayed() -> bool:
             (JoinRequest, ("scheduled",)),
             (JoinRequestActivation, ("pending",)),
         ):
+            due = and_(model.status.in_(statuses), model.due_at <= now)
+            if model is DeliveryOperation:
+                dependency = aliased(DeliveryOperation)
+                dependency_status = (select(dependency.status)
+                    .where(dependency.id == DeliveryOperation.depends_on_operation_id)
+                    .correlate(DeliveryOperation).limit(1).scalar_subquery())
+                due = and_(due, or_(
+                    DeliveryOperation.depends_on_operation_id.is_(None), dependency_status == "sent",
+                ))
             dates.append(await session.scalar(select(func.min(case(
                 (model.status == "processing", model.lease_expires_at), else_=model.due_at,
             ))).where(
                 or_(
-                    and_(model.status.in_(statuses), model.due_at <= now),
+                    due,
                     and_(model.status == "processing", model.lease_expires_at < now),
                 ),
             )))

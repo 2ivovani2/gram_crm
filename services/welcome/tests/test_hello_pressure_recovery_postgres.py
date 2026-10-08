@@ -138,3 +138,40 @@ async def test_expired_delivery_leases_pause_view_but_active_leases_do_not(
         await session.execute(update(model).values(lease_expires_at=now - timedelta(seconds=1)))
     # The original delivery time can be old while lease recovery is less than 5s old.
     assert not await hello_capacity.hello_is_delayed()
+
+
+async def test_waiting_operation_dependency_is_not_hello_pressure(
+    store: async_sessionmaker[Any],
+) -> None:
+    now = datetime.now(UTC)
+    async with store() as session, session.begin():
+        session.add(ContentFlow(id=1, bot_id=1, name="test", kind="welcome"))
+        await session.flush()
+        session.add(ContentFlowVersion(id=1, flow_id=1, version=1, status="published", author_telegram_id=1))
+        await session.flush()
+        session.add(ContentStep(id=1, version_id=1, position=0))
+        session.add(FlowDelivery(id=1, bot_id=1, contact_id=1, channel_id=1, version_id=1, event_key="test"))
+        await session.flush()
+        session.add(DeliveryOperation(id=1, flow_delivery_id=1, step_id=1, position=0,
+                                     operation_type="text", status="scheduled", due_at=now + timedelta(hours=1)))
+        await session.flush()
+        session.add(DeliveryOperation(id=2, flow_delivery_id=1, step_id=1, position=1,
+                                     operation_type="text", status="scheduled", due_at=now - timedelta(minutes=5),
+                                     depends_on_operation_id=1, payload={"after_welcome_delay_seconds": 90}))
+    assert not await hello_capacity.hello_is_delayed()
+    async with store() as session, session.begin():
+        await session.execute(update(DeliveryOperation).where(DeliveryOperation.id == 1).values(status="sent", sent_at=now))
+        # The success handler sets the frozen advertising timer; a future timer is not backlog.
+        await session.execute(update(DeliveryOperation).where(DeliveryOperation.id == 2).values(due_at=now + timedelta(seconds=90)))
+    assert not await hello_capacity.hello_is_delayed()
+    async with store() as session, session.begin():
+        await session.execute(update(DeliveryOperation).where(DeliveryOperation.id == 2).values(due_at=now - timedelta(seconds=10)))
+    assert await hello_capacity.hello_is_delayed()
+    async with store() as session, session.begin():
+        await session.execute(update(DeliveryOperation).where(DeliveryOperation.id == 1).values(status="failed"))
+    assert not await hello_capacity.hello_is_delayed()
+    async with store() as session, session.begin():
+        await session.execute(update(DeliveryOperation).where(DeliveryOperation.id == 2).values(
+            status="processing", lease_expires_at=now - timedelta(seconds=10)))
+    # A genuinely expired worker lease remains pressure even with an unsent dependency.
+    assert await hello_capacity.hello_is_delayed()
