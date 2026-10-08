@@ -120,7 +120,7 @@ from ..telegram_delivery import (
     send_join_activation,
     send_rotation_recommendation,
 )
-from ..telegram_errors import normalize_bad_request, normalize_delivery_error
+from ..telegram_errors import database_failure_category, normalize_bad_request, normalize_delivery_error
 from .health import WorkerHealth
 from .leased import run_leased
 
@@ -168,7 +168,7 @@ async def delivery_metrics_loop(stopping: asyncio.Event) -> None:
         try:
             await refresh_delivery_metrics()
         except Exception as exc:
-            logger.warning("Delivery metrics refresh failed class=%s", type(exc).__name__)
+            logger.warning("Delivery metrics refresh failed class=%s category=%s", type(exc).__name__, database_failure_category(exc))
         try:
             await asyncio.wait_for(stopping.wait(), timeout=10)
         except TimeoutError:
@@ -652,9 +652,10 @@ async def _process_operation(
             DELIVERY_ATTEMPTS.labels("operation_retry").inc()
     except Exception as exc:
         logger.warning(
-            "unexpected content operation failure id=%s type=%s",
+            "unexpected content operation failure id=%s type=%s category=%s",
             operation_id,
             type(exc).__name__,
+            database_failure_category(exc),
         )
         if context.operation.attempts >= settings.max_attempts:
             async with session_factory() as session:
@@ -1133,7 +1134,7 @@ async def album_notifications_loop(stopping: asyncio.Event, settings: Settings) 
                 # 30s draft lease can expire while a later item waits its turn.
                 finalized = await finalize_due_albums(session, limit=5)
         except Exception as exc:
-            logger.warning("owner album finalization failed class=%s", type(exc).__name__)
+            logger.warning("owner album finalization failed class=%s category=%s", type(exc).__name__, database_failure_category(exc))
         else:
             for draft_id, owner_telegram_id, bot_id, version in finalized:
                 if stopping.is_set():
@@ -1169,7 +1170,7 @@ def _reap_completed_delivery(in_flight: set[asyncio.Task[None]], health: WorkerH
             task.result()
         except Exception as exc:
             health.mark("delivery", healthy=False)
-            logger.warning("Delivery task retry class=%s", type(exc).__name__)
+            logger.warning("Delivery task retry class=%s category=%s", type(exc).__name__, database_failure_category(exc))
 
 
 async def serve() -> None:
@@ -1276,7 +1277,7 @@ async def serve() -> None:
                     health.mark("delivery", healthy=True)
                 except Exception as exc:
                     health.mark("delivery", healthy=False)
-                    logger.warning("Delivery queue retry class=%s", type(exc).__name__)
+                    logger.warning("Delivery queue retry class=%s category=%s", type(exc).__name__, database_failure_category(exc))
                     # Failed/unacknowledged work remains leased in PostgreSQL;
                     # it is recovered, never erased by a loop-level failure.
                     await asyncio.sleep(1)

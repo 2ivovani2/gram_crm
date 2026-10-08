@@ -6,7 +6,10 @@ from typing import cast
 from unittest.mock import AsyncMock
 
 import pytest
+from aiogram.exceptions import TelegramAPIError
+from aiogram.methods import AnswerCallbackQuery
 
+from gramly_welcome.crypto import TokenKeyring
 from gramly_welcome.models import InboxEvent
 from gramly_welcome.workers import events as event_worker
 
@@ -28,6 +31,61 @@ class Session:
 
     def begin(self) -> Transaction:
         return Transaction()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["", "telegram", "network", "timeout", "business"])
+async def test_client_callback_ack_is_neutral_and_independent_of_business(
+    monkeypatch: pytest.MonkeyPatch, failure: str,
+) -> None:
+    open_sessions = 0
+
+    class ReadSession(Session):
+        async def __aenter__(self) -> ReadSession:
+            nonlocal open_sessions
+            open_sessions += 1
+            return self
+
+        async def __aexit__(self, *_args: object) -> None:
+            nonlocal open_sessions
+            open_sessions -= 1
+
+        async def scalar(self, _statement: object) -> str:
+            return "ciphertext"
+
+    async def ack(callback_id: str, **kwargs: object) -> None:
+        assert callback_id == "callback-id" and not kwargs
+        assert open_sessions == 0
+        if failure == "telegram":
+            raise TelegramAPIError(method=AnswerCallbackQuery(callback_query_id=callback_id), message="expired")
+        if failure == "network":
+            raise OSError("fake network error")
+        if failure == "timeout":
+            await asyncio.sleep(5)
+
+    pool = SimpleNamespace(acquire=AsyncMock(return_value=("cache-key", SimpleNamespace(answer_callback_query=ack))),
+                           release=AsyncMock())
+    process = AsyncMock(side_effect=RuntimeError("business") if failure == "business" else None)
+    finish, retry = AsyncMock(), AsyncMock()
+    monkeypatch.setattr(event_worker, "session_factory", ReadSession)
+    monkeypatch.setattr(event_worker, "telegram_clients", pool)
+    monkeypatch.setattr(TokenKeyring, "parse",
+                        lambda _: SimpleNamespace(decrypt=lambda _: "fake-token"))
+    monkeypatch.setattr(event_worker, "process_event", process)
+    monkeypatch.setattr(event_worker, "finish_inbox_event", finish)
+    monkeypatch.setattr(event_worker, "retry_inbox_event", retry)
+    event = cast(InboxEvent, SimpleNamespace(bot_id=7, id=1, attempts=1,
+                 payload={"callback_query": {"id": "callback-id", "data": "consent:fake:⭐"}}))
+    await asyncio.wait_for(event_worker.process_claimed_event(event, "worker:test", 3), timeout=3)
+    process.assert_awaited_once()
+    pool.release.assert_awaited_once_with("cache-key")
+    assert open_sessions == 0
+    if failure == "business":
+        retry.assert_awaited_once()
+        finish.assert_not_awaited()
+    else:
+        finish.assert_awaited_once()
+        retry.assert_not_awaited()
 
 
 @pytest.mark.asyncio

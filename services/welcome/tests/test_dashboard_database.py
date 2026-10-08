@@ -126,3 +126,101 @@ async def test_product_users_are_separate_and_minsk_boundary_is_inclusive() -> N
         async with sessions() as session, session.begin():
             await session.execute(delete(Owner).where(Owner.id.in_(ids)))
         await engine.dispose()
+
+
+@pytest.mark.asyncio
+async def test_hello_usage_live_archive_counts_stay_numeric_in_database_and_cache() -> None:
+    import json
+    from uuid import uuid4
+    from zoneinfo import ZoneInfo
+
+    from sqlalchemy import delete, select
+
+    from gramly_welcome.models import (
+        Channel,
+        Contact,
+        ContentFlow,
+        ContentFlowVersion,
+        DashboardSnapshot,
+        DeliveryHistoryDaily,
+        FlowDelivery,
+        ManagedBot,
+        Owner,
+    )
+
+    class Cache:
+        value = ""
+
+        async def set(self, _key: str, value: str, *, ex: int) -> None:
+            assert ex == 86400
+            self.value = value
+
+    engine = create_async_engine(os.environ["WELCOME_TEST_DATABASE_URL"])
+    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    now = datetime.now(UTC)
+    since = period(7, now)
+    params = {"since": since, "until": now, "days": 7, "product": "hello"}
+    nonce = uuid4()
+    key = "test:hello:numeric:" + nonce.hex
+    owner_id = bot_id = 0
+    try:
+        async with sessions() as session:
+            before = await sample(session, "hello", "usage", params)
+        async with sessions() as session, session.begin():
+            owner = Owner(telegram_id=-(nonce.int % 1_000_000_000))
+            session.add(owner)
+            await session.flush()
+            owner_id = owner.id
+            bot = ManagedBot(owner_id=owner.id, public_id=nonce, telegram_id=owner.telegram_id,
+                display_name="Numeric snapshots", token_ciphertext="test", webhook_secret="test", path_secret="test")
+            session.add(bot)
+            await session.flush()
+            bot_id = bot.id
+            channel = Channel(bot_id=bot.id, telegram_id=owner.telegram_id, title="Test")
+            contact = Contact(bot_id=bot.id, telegram_id=owner.telegram_id)
+            flow = ContentFlow(bot_id=bot.id, name="Test", kind="welcome")
+            session.add_all([channel, contact, flow])
+            await session.flush()
+            version = ContentFlowVersion(flow_id=flow.id, version=1, status="published", author_telegram_id=1)
+            session.add(version)
+            await session.flush()
+            session.add(FlowDelivery(bot_id=bot.id, channel_id=channel.id, contact_id=contact.id,
+                version_id=version.id, event_key=nonce.hex, status="completed", created_at=since))
+            day = since.astimezone(ZoneInfo("Europe/Minsk")).date()
+            session.add_all([
+                DeliveryHistoryDaily(bot_id=bot.id, channel_id=channel.id, version_id=version.id,
+                    day=day, status="completed", kind="welcome", count=3_000_000_000),
+                DeliveryHistoryDaily(bot_id=bot.id, channel_id=channel.id, version_id=version.id,
+                    day=day, status="failed", kind="welcome", count=4),
+                DeliveryHistoryDaily(bot_id=bot.id, channel_id=channel.id, version_id=version.id,
+                    day=day, status="cancelled", kind="farewell", count=9),
+            ])
+        async with sessions() as session:
+            data = await sample(session, "hello", "usage", params)
+            expected = [dict(row) for row in (await session.execute(text(QUERIES["hello_usage"]), params)).mappings()]
+        totals = {row["status"]: row["value"] for row in data["totals"]}
+        prior = {row["status"]: row["value"] for row in before["totals"]}
+        assert totals["completed"] - prior.get("completed", 0) == 3_000_000_001
+        assert totals["failed"] - prior.get("failed", 0) == 4
+        assert totals.get("cancelled", 0) == prior.get("cancelled", 0)
+        assert totals == {row["status"]: row["value"] for row in expected}
+        assert all(type(row["value"]) is int for row in data["totals"] + data["series"])
+        assert sum(totals.values()) == sum(row["value"] for row in data["series"])
+        cache = Cache()
+        await publish(sessions, cache, key, data, now)
+        async with sessions() as session:
+            stored = await session.scalar(select(DashboardSnapshot.payload).where(DashboardSnapshot.key == key))
+        cached = json.loads(cache.value)["data"]
+        assert cached == stored
+        for payload in (stored, cached):
+            assert all(type(row["value"]) is int for row in payload["totals"] + payload["series"])
+            assert sum(row["value"] for row in payload["totals"]) == sum(row["value"] for row in payload["series"])
+    finally:
+        async with sessions() as session, session.begin():
+            await session.execute(delete(DashboardSnapshot).where(DashboardSnapshot.key == key))
+            if bot_id:
+                await session.execute(delete(DeliveryHistoryDaily).where(DeliveryHistoryDaily.bot_id == bot_id))
+                await session.execute(delete(FlowDelivery).where(FlowDelivery.bot_id == bot_id))
+            if owner_id:
+                await session.execute(delete(Owner).where(Owner.id == owner_id))
+        await engine.dispose()

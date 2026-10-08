@@ -1,8 +1,16 @@
 from __future__ import annotations
 
+from datetime import UTC, datetime, timedelta
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+from uuid import uuid4
+
 import pytest
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from gramly_welcome.audience import (
+    CAPTCHA_EMOJI,
+    answer_challenge,
     build_subscribe_token,
     captcha_callback,
     client_message_text,
@@ -20,6 +28,54 @@ def test_subscribe_token_is_bound_to_step_and_bot_secret() -> None:
     assert verify_subscribe_token(token.replace("42", "43", 1), "bot-specific-secret") is None
     assert verify_subscribe_token(token.replace("17", "18", 1), "bot-specific-secret") is None
     assert verify_subscribe_token("sub_invalid", "bot-specific-secret") is None
+    assert verify_subscribe_token(token.rsplit("_", 1)[0] + "_⭐", "bot-specific-secret") is None
+    assert verify_subscribe_token(token.rsplit("_", 1)[0] + "_\ud800", "bot-specific-secret") is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", CAPTCHA_EMOJI)
+async def test_emoji_challenge_passes_once(answer: str) -> None:
+    now = datetime.now(UTC)
+    challenge = SimpleNamespace(status="pending", answer=answer, attempts=0, created_at=now,
+                                expires_at=now + timedelta(minutes=10), step_id=1, source_channel_id=2)
+    session = AsyncMock(spec=AsyncSession)
+    session.scalar.side_effect = [challenge, 17, challenge]
+    session.get.return_value = SimpleNamespace(unsubscribed_at=None, consent_status="none", delivery_status="live")
+    token = str(uuid4())
+    assert await answer_challenge(session, bot_id=1, contact_id=17, public_token=token, answer=answer) == "passed"
+    assert await answer_challenge(session, bot_id=1, contact_id=17, public_token=token, answer=answer) == "invalid"
+    assert challenge.status == "passed" and challenge.attempts == 1
+    session.add.assert_called_once()
+    assert session.add.call_args.args[0].payload == {"kind": "consent_confirmed"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("expired", [False, True])
+async def test_emoji_challenge_wrong_or_expired_does_not_confirm(expired: bool) -> None:
+    now = datetime.now(UTC)
+    challenge = SimpleNamespace(status="pending", answer="⭐", attempts=0, created_at=now,
+                                expires_at=now + timedelta(minutes=-1 if expired else 10))
+    session = AsyncMock(spec=AsyncSession)
+    session.scalar.return_value = challenge
+    session.get.return_value = SimpleNamespace(unsubscribed_at=None, consent_status="none", delivery_status="live")
+    result = await answer_challenge(session, bot_id=1, contact_id=17, public_token=str(uuid4()), answer="🦖")
+    assert result == ("expired" if expired else "wrong")
+    session.add.assert_not_called()
+    session.scalar.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_invalid_unicode_captcha_answer_does_not_retry_or_confirm() -> None:
+    now = datetime.now(UTC)
+    challenge = SimpleNamespace(status="pending", answer="⭐", attempts=0, created_at=now,
+                                expires_at=now + timedelta(minutes=10))
+    session = AsyncMock(spec=AsyncSession)
+    session.scalar.return_value = challenge
+    session.get.return_value = SimpleNamespace(unsubscribed_at=None, consent_status="none", delivery_status="live")
+    assert await answer_challenge(session, bot_id=1, contact_id=17,
+                                  public_token=str(uuid4()), answer="\ud800") == "invalid"
+    assert challenge.status == "pending" and challenge.attempts == 0
+    session.add.assert_not_called()
 
 
 def test_captcha_callback_and_service_messages_are_stable() -> None:

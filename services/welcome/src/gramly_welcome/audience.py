@@ -73,7 +73,7 @@ def verify_subscribe_token(token: str, secret: str) -> tuple[int, int] | None:
     expected = hmac.new(
         secret.encode(), f"{raw_step}_{raw_channel}".encode(), hashlib.sha256
     ).hexdigest()[:20]
-    return (step_id, channel_id) if hmac.compare_digest(supplied, expected) else None
+    return (step_id, channel_id) if supplied.isascii() and hmac.compare_digest(supplied, expected) else None
 
 
 async def create_challenge(
@@ -142,7 +142,7 @@ async def answer_challenge(
         AUDIENCE_CONSENTS.labels("invalid").inc()
         return "invalid"
     contact = await session.get(Contact, contact_id)
-    if contact is None or (
+    if contact is None or contact.consent_status == "blocked" or contact.delivery_status == "dead" or (
         contact.unsubscribed_at is not None and contact.unsubscribed_at >= challenge.created_at
     ):
         return "invalid"
@@ -150,8 +150,12 @@ async def answer_challenge(
         challenge.status = "expired"
         AUDIENCE_CONSENTS.labels("expired").inc()
         return "expired"
+    try:
+        matches = hmac.compare_digest(challenge.answer.encode(), answer.encode())
+    except UnicodeError:
+        return "invalid"
     challenge.attempts += 1
-    if not hmac.compare_digest(challenge.answer, answer):
+    if not matches:
         if challenge.attempts >= 3:
             challenge.status = "failed"
         AUDIENCE_CONSENTS.labels("wrong").inc()
@@ -160,6 +164,7 @@ async def answer_challenge(
         update(Contact)
         .where(
             Contact.id == contact_id, Contact.bot_id == bot_id,
+            Contact.consent_status != "blocked", Contact.delivery_status != "dead",
             or_(Contact.unsubscribed_at.is_(None), Contact.unsubscribed_at < challenge.created_at),
         )
         .values(

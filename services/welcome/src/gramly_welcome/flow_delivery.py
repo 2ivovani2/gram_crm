@@ -668,6 +668,7 @@ async def finish_operation(
     counts, client_counts = await _delivery_counts(session, operation.flow_delivery_id)
     pending = sum(counts.get(item, 0) for item in ("scheduled", "retry", "processing"))
     final_status: str | None = None
+    target_kind = "unknown"
     if pending == 0:
         if client_counts.get("failed", 0):
             final_status = "partial" if client_counts.get("sent", 0) else "failed"
@@ -679,6 +680,8 @@ async def finish_operation(
             .values(status=final_status, completed_at=datetime.now(UTC))
         )
         delivery = await session.get(FlowDelivery, operation.flow_delivery_id)
+        if delivery is not None:
+            target_kind = "join_request" if delivery.target_chat_id is not None else "private"
         if delivery is not None and delivery.target_chat_id is not None:
             if final_status == "completed":
                 metric_result = "sent"
@@ -693,7 +696,8 @@ async def finish_operation(
     if not success:
         count_delivery_failure(error)
         log_delivery_failure(operation_id=operation.id, delivery_id=operation.flow_delivery_id,
-                             method=operation.operation_type, reason=error)
+                             method=operation.operation_type, reason=error, media=operation.media,
+                             target_kind=target_kind)
     return final_status
 
 

@@ -36,7 +36,7 @@ def activation_token_digest(token: str) -> str:
 
 def activation_token_valid(activation: JoinRequestActivation, bot: ManagedBot, token: str) -> bool:
     expected = build_activation_token(activation.public_id, bot.path_secret)
-    return hmac.compare_digest(token, expected) and hmac.compare_digest(
+    return token.isascii() and hmac.compare_digest(token, expected) and hmac.compare_digest(
         activation.token_digest, activation_token_digest(token)
     )
 

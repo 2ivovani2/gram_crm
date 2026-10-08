@@ -10,7 +10,7 @@ from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import delete, func, select
+from sqlalchemy import delete, func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
 from gramly_welcome import audience_backfill
@@ -200,6 +200,94 @@ async def test_legacy_captcha_cannot_cancel_later_stop(audience_db: Fixture) -> 
         await s.commit()
         await s.refresh(contact)
         assert contact.consent_status == "unsubscribed" and contact.unsubscribed_at == now
+
+
+async def test_legacy_emoji_captcha_rollback_and_repeated_callback(audience_db: Fixture) -> None:
+    sessions, _, bot_id, channel_id = audience_db
+    now = datetime.now(UTC)
+    async with sessions() as s:
+        contact = Contact(bot_id=bot_id, telegram_id=302, bot_started=True, delivery_status="live")
+        s.add(contact)
+        await s.flush()
+        challenge = SubscriberChallenge(bot_id=bot_id, contact_id=contact.id, source_channel_id=channel_id,
+            created_at=now, expires_at=now + timedelta(minutes=10), answer="⭐", options=["⭐", "🦖"])
+        s.add(challenge)
+        await s.commit()
+        contact_id, token = contact.id, str(challenge.public_token)
+        assert await answer_challenge(s, bot_id=bot_id, contact_id=contact_id,
+                                      public_token=token, answer="⭐") == "passed"
+        await s.rollback()
+    async with sessions() as s:
+        assert await answer_challenge(s, bot_id=bot_id, contact_id=contact_id,
+                                      public_token=token, answer="⭐") == "passed"
+        await s.commit()
+        assert await answer_challenge(s, bot_id=bot_id, contact_id=contact_id,
+                                      public_token=token, answer="⭐") == "invalid"
+        await s.commit()
+        assert await s.scalar(select(func.count(ClientMessage.id)).where(ClientMessage.bot_id == bot_id)) == 1
+        verified_contact = await s.get(Contact, contact_id)
+        bot = await s.get(ManagedBot, bot_id)
+        assert verified_contact is not None and bot is not None and contact_reachable(bot, verified_contact)
+
+
+@pytest.mark.parametrize("blocked", ["blocked", "dead"])
+async def test_legacy_captcha_preserves_blocked_contact(audience_db: Fixture, blocked: str) -> None:
+    sessions, _, bot_id, channel_id = audience_db
+    now = datetime.now(UTC)
+    async with sessions() as s:
+        contact = Contact(bot_id=bot_id, telegram_id=303, bot_started=True,
+                          consent_status="blocked" if blocked == "blocked" else "none",
+                          delivery_status="dead" if blocked == "dead" else "live")
+        s.add(contact)
+        await s.flush()
+        challenge = SubscriberChallenge(bot_id=bot_id, contact_id=contact.id, source_channel_id=channel_id,
+            created_at=now, expires_at=now + timedelta(minutes=10), answer="⭐", options=["⭐"])
+        s.add(challenge)
+        await s.commit()
+        assert await answer_challenge(s, bot_id=bot_id, contact_id=contact.id,
+                                      public_token=str(challenge.public_token), answer="⭐") == "invalid"
+        await s.commit()
+        await s.refresh(contact)
+        bot = await s.get(ManagedBot, bot_id)
+        assert bot is not None and not contact_reachable(bot, contact)
+        assert await s.scalar(select(func.count(ClientMessage.id)).where(ClientMessage.bot_id == bot_id)) == 0
+
+
+@pytest.mark.parametrize("state", ["blocked", "dead", "stop"])
+async def test_legacy_captcha_preserves_concurrent_opt_out(
+    audience_db: Fixture, monkeypatch: pytest.MonkeyPatch, state: str,
+) -> None:
+    sessions, _, bot_id, channel_id = audience_db
+    now = datetime.now(UTC)
+    async with sessions() as s:
+        contact = Contact(bot_id=bot_id, telegram_id=304, bot_started=True, delivery_status="live")
+        s.add(contact)
+        await s.flush()
+        challenge = SubscriberChallenge(bot_id=bot_id, contact_id=contact.id, source_channel_id=channel_id,
+            created_at=now, expires_at=now + timedelta(minutes=10), answer="⭐", options=["⭐"])
+        s.add(challenge)
+        await s.commit()
+        contact_id, token = contact.id, str(challenge.public_token)
+        original_get = s.get
+
+        async def load_then_opt_out(*args: Any, **kwargs: Any) -> Any:
+            loaded = await original_get(*args, **kwargs)
+            async with sessions() as concurrent, concurrent.begin():
+                changes = {"consent_status": "blocked"} if state == "blocked" else (
+                    {"delivery_status": "dead"} if state == "dead" else
+                    {"consent_status": "unsubscribed", "unsubscribed_at": now + timedelta(seconds=1)}
+                )
+                await concurrent.execute(update(Contact).where(Contact.id == contact_id).values(**changes))
+            return loaded
+
+        monkeypatch.setattr(s, "get", load_then_opt_out)
+        assert await answer_challenge(s, bot_id=bot_id, contact_id=contact_id,
+                                      public_token=token, answer="⭐") == "invalid"
+        await s.commit()
+        await s.refresh(contact)
+        bot = await original_get(ManagedBot, bot_id)
+        assert bot is not None and not contact_reachable(bot, contact)
+        assert await s.scalar(select(func.count(ClientMessage.id)).where(ClientMessage.bot_id == bot_id)) == 0
 
 
 async def test_transfer_preserves_audience_and_removes_old_owner_access(audience_db: Fixture) -> None:

@@ -1,12 +1,22 @@
 import pytest
+from sqlalchemy.exc import DBAPIError
 
-from gramly_welcome.telegram_errors import delivery_failure_scope, log_delivery_failure, normalize_bad_request
+from gramly_welcome.telegram_errors import (
+    database_failure_category,
+    delivery_failure_scope,
+    log_delivery_failure,
+    normalize_bad_request,
+)
 
 
 class BadRequest(Exception):
     def __init__(self, message: str) -> None:
         self.message = message
         super().__init__(message)
+
+
+class DriverError(Exception):
+    sqlstate = ""
 
 
 def test_normalizes_join_request_terminal_reasons() -> None:
@@ -35,6 +45,10 @@ def test_normalized_error_does_not_leak_dynamic_identifiers() -> None:
     ("Bad Request: wrong file identifier/HTTP URL specified", "telegram_invalid_media"),
     ("Bad Request: message text is empty", "telegram_invalid_text"),
     ("Bad Request: caption is too long", "telegram_invalid_text"),
+    ("Bad Request: MEDIA_GROUPED_INVALID @private", "telegram_invalid_album"),
+    ("Bad Request: can't use the media of the specified type in the album", "telegram_invalid_album"),
+    ("Bad Request: failed to process video https://private/file", "telegram_media_processing_error"),
+    ("Bad Request: file must be non-empty", "telegram_invalid_media"),
 ])
 def test_outgoing_content_errors_are_not_customer_restrictions(message: str, reason: str) -> None:
     assert normalize_bad_request(BadRequest(message)) == reason
@@ -65,3 +79,36 @@ def test_delivery_evidence_does_not_echo_unknown_payload(caplog: pytest.LogCaptu
 def test_compiler_operation_is_reported_as_telegram_method(operation: str, method: str, caplog: pytest.LogCaptureFixture) -> None:
     log_delivery_failure(operation_id=3, delivery_id=4, method=operation, reason="telegram_bad_request")
     assert f'"method": "{method}"' in caplog.text
+
+
+def test_delivery_shape_logs_only_allowlisted_metadata(caplog: pytest.LogCaptureFixture) -> None:
+    log_delivery_failure(operation_id=3, delivery_id=4, method="media_group", reason="telegram_bad_request",
+        media=[{"media_type": "photo", "storage_key": "secret", "payload": {"caption": "private message"}},
+               {"media_type": "video", "url": "https://private/file"}, {"media_type": {"token": "secret"}}],
+        target_kind="join_request")
+    assert '"media_count": 3' in caplog.text
+    assert '"media_types": ["other", "photo", "video"]' in caplog.text
+    assert '"target_kind": "join_request"' in caplog.text
+    assert "private" not in caplog.text
+    assert "secret" not in caplog.text
+
+
+@pytest.mark.parametrize(("state", "category"), [
+    ("57014", "query_cancelled"), ("55P03", "lock_unavailable"), ("40P01", "deadlock"),
+    ("40001", "serialization_failure"), ("08006", "connection_error"),
+    ("23505", "other_database_error"), ("secret SQL @private", "other_database_error"),
+])
+def test_database_failure_category_never_echoes_sql(state: str, category: str) -> None:
+    original = DriverError("private provider message")
+    original.sqlstate = state
+    error = DBAPIError("secret SELECT", {"token": "secret"}, original, False)
+    assert database_failure_category(error) == category
+
+
+def test_database_failure_category_handles_wrapped_driver() -> None:
+    driver = DriverError("private")
+    driver.sqlstate = "57014"
+    wrapper = Exception("private")
+    wrapper.__cause__ = driver
+    assert database_failure_category(DBAPIError("secret SQL", {}, wrapper, False)) == "query_cancelled"
+    assert database_failure_category(ValueError("private")) == "not_database_error"

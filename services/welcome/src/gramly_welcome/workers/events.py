@@ -8,11 +8,13 @@ import socket
 import uuid
 
 from prometheus_client import start_http_server
+from sqlalchemy import select
 
 from ..config import get_settings
+from ..crypto import TokenKeyring
 from ..db import session_factory
 from ..metrics import WORKER_ACTIVE, WORKER_EVENTS
-from ..models import InboxEvent
+from ..models import InboxEvent, ManagedBot
 from ..owner_bot import process_interface_update
 from ..processor import is_actionable_payload, process_event
 from ..queue_metrics import metrics_loop
@@ -22,11 +24,39 @@ from ..repository import (
     finish_inbox_events,
     retry_inbox_event,
 )
+from ..telegram_client import telegram_clients
+from ..telegram_errors import database_failure_category
 from ..view_bot import process_view_update
 from .health import WorkerHealth
 from .leased import run_leased
 
 logger = logging.getLogger(__name__)
+
+
+async def _ack_client_callback(event: InboxEvent) -> None:
+    callback = event.payload.get("callback_query")
+    if not isinstance(callback, dict) or not callback.get("id"):
+        return
+    try:
+        async with asyncio.timeout(2):
+            async with session_factory() as session:
+                ciphertext = await session.scalar(select(ManagedBot.token_ciphertext).where(
+                    ManagedBot.id == event.bot_id, ManagedBot.is_active.is_(True),
+                ))
+            if not ciphertext:
+                return
+            token = TokenKeyring.parse(get_settings().token_encryption_keys).decrypt(ciphertext)
+            key, bot = await telegram_clients.acquire(token)
+            try:
+                # Neutral spinner acknowledgement, outside the DB transaction
+                # and delivery circuit breaker; it does not confirm any effect.
+                await bot.answer_callback_query(str(callback["id"]))
+            finally:
+                await telegram_clients.release(key)
+    except Exception as exc:
+        # An expired/network-failed acknowledgement must not retry the business update.
+        logger.warning("client callback acknowledgement failed class=%s category=%s",
+                       type(exc).__name__, database_failure_category(exc))
 
 
 async def process_claimed_event(event: InboxEvent, worker_id: str, max_attempts: int) -> None:
@@ -45,13 +75,15 @@ async def process_claimed_event(event: InboxEvent, worker_id: str, max_attempts:
                 async with session.begin():
                     await finish_inbox_event(session, event.id, worker_id)
         else:
+            await _ack_client_callback(event)
             async with session_factory() as session:
                 async with session.begin():
                     await process_event(session, event)
                     await finish_inbox_event(session, event.id, worker_id)
         WORKER_EVENTS.labels("completed").inc()
     except Exception as exc:
-        logger.warning("event processing failed id=%s attempt=%s class=%s", event.id, event.attempts, type(exc).__name__)
+        logger.warning("event processing failed id=%s attempt=%s class=%s category=%s",
+                       event.id, event.attempts, type(exc).__name__, database_failure_category(exc))
         async with session_factory() as session:
             await retry_inbox_event(session, event, worker_id, type(exc).__name__, max_attempts)
         WORKER_EVENTS.labels("retry").inc()

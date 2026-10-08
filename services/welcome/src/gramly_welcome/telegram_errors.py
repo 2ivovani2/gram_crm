@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+from typing import Any
 
 from aiogram.exceptions import (
     TelegramBadRequest,
@@ -11,6 +12,7 @@ from aiogram.exceptions import (
     TelegramServerError,
     TelegramUnauthorizedError,
 )
+from sqlalchemy.exc import DBAPIError
 
 CLIENT_FAILURES = {
     "invalid_bot_token", "bot_blocked_by_user", "join_request_window_expired", "join_request_already_processed",
@@ -23,6 +25,7 @@ PLATFORM_FAILURES = {
     "operation_context_missing", "delivery_context_missing", "internal_error",
     "telegram_invalid_entities", "telegram_invalid_keyboard", "telegram_invalid_media",
     "telegram_invalid_text", "telegram_429",
+    "telegram_invalid_album", "telegram_media_processing_error",
 }
 DELIVERY_METHODS = {
     "sendMessage", "sendPhoto", "sendVideo", "sendAnimation", "sendDocument", "sendAudio",
@@ -37,14 +40,35 @@ OPERATION_METHODS = {
 }
 
 
-def log_delivery_failure(*, operation_id: int, delivery_id: int, method: str, reason: str) -> None:
+def log_delivery_failure(*, operation_id: int, delivery_id: int, method: str, reason: str,
+                         media: list[dict[str, Any]] | None = None, target_kind: str = "unknown") -> None:
     known = CLIENT_FAILURES | PLATFORM_FAILURES | UNKNOWN_FAILURES
     method = OPERATION_METHODS.get(method, method)
     logging.getLogger(__name__).warning(json.dumps({
         "event": "delivery_operation_failed", "operation_id": operation_id, "delivery_id": delivery_id,
         "method": method if method in DELIVERY_METHODS else "other",
         "reason": reason if reason in known else "other", "scope": delivery_failure_scope(reason),
+        "media_count": len(media or []),
+        "media_types": sorted({item.get("media_type") if isinstance(item.get("media_type"), str)
+                                and item.get("media_type") in OPERATION_METHODS
+                                else "other" for item in media or []}),
+        "target_kind": target_kind if target_kind in {"private", "join_request"} else "unknown",
     }))
+
+
+def database_failure_category(exc: Exception) -> str:
+    """Classify driver SQLSTATE without logging SQL, parameters or provider text."""
+    if not isinstance(exc, DBAPIError):
+        return "not_database_error"
+    categories = {"57014": "query_cancelled", "55P03": "lock_unavailable", "40P01": "deadlock",
+                  "40001": "serialization_failure"}
+    for driver_error in (exc.orig, getattr(exc.orig, "__cause__", None)):
+        state = getattr(driver_error, "sqlstate", None) or getattr(driver_error, "pgcode", None)
+        if isinstance(state, str) and state in categories:
+            return categories[state]
+        if isinstance(state, str) and len(state) == 5 and state.startswith("08"):
+            return "connection_error"
+    return "other_database_error"
 
 
 def delivery_failure_scope(reason: str) -> str:
@@ -101,8 +125,14 @@ def normalize_bad_request(exc: Exception) -> str:
         ("telegram_invalid_keyboard", ("button_url_invalid", "button_data_invalid",
                                        "reply markup is too long", "can't parse reply keyboard markup",
                                        "inline keyboard expected", "text buttons are unallowed")),
+        ("telegram_invalid_album", ("media_grouped_invalid", "can't parse inputmedia",
+                                    "can't parse media json object", "there are no media in the request",
+                                    "can't use the media of the specified type in the album",
+                                    "can't be used in album", "type of file mismatch")),
+        ("telegram_media_processing_error", ("failed to process video", "failed to process photo")),
         ("telegram_invalid_media", ("wrong file identifier", "wrong remote file identifier",
-                                    "failed to get http url content", "media_empty", "photo_invalid_dimensions")),
+                                    "failed to get http url content", "media_empty", "photo_invalid_dimensions",
+                                    "file must be non-empty")),
         ("telegram_invalid_text", ("message text is empty", "message is too long", "caption is too long")),
     )
     for reason, markers in known_reasons:

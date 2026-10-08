@@ -32,12 +32,12 @@ QUERIES = {
     "new_users": "SELECT "
     + DAY.format(field="first_seen_at")
     + " AS date,count(*) AS value FROM owner_service_activity WHERE service=:product AND first_seen_at>=:since AND first_seen_at<:until GROUP BY 1 ORDER BY 1",
-    "hello_usage": """SELECT status,sum(value) AS value FROM (
+    "hello_usage": """SELECT status,sum(value)::bigint AS value FROM (
       SELECT d.status,count(*) AS value FROM flow_delivery d JOIN content_flow_version v ON v.id=d.version_id JOIN content_flow f ON f.id=v.flow_id
       WHERE f.kind='welcome' AND d.created_at>=:since AND d.created_at<:until GROUP BY d.status
       UNION ALL SELECT status,sum(count) FROM delivery_history_daily WHERE kind='welcome' AND day>=timezone('Europe/Minsk',:since)::date AND day<=timezone('Europe/Minsk',:until)::date GROUP BY status
     ) h GROUP BY status""",
-    "hello_series": """SELECT date,status,sum(value) AS value FROM (
+    "hello_series": """SELECT date,status,sum(value)::bigint AS value FROM (
       SELECT timezone('Europe/Minsk',d.created_at)::date AS date,d.status,count(*) AS value FROM flow_delivery d JOIN content_flow_version v ON v.id=d.version_id JOIN content_flow f ON f.id=v.flow_id
       WHERE f.kind='welcome' AND d.created_at>=:since AND d.created_at<:until GROUP BY 1,2
       UNION ALL SELECT day,status,count FROM delivery_history_daily WHERE kind='welcome' AND day>=timezone('Europe/Minsk',:since)::date AND day<=timezone('Europe/Minsk',:until)::date

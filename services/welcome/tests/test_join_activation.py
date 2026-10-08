@@ -41,6 +41,8 @@ def test_activation_token_is_bound_to_bot_and_stored_as_digest() -> None:
     assert not activation_token_valid(activation, bot, token)
     bot.path_secret = "correct-secret"
     assert not activation_token_valid(activation, bot, token[:-1] + "x")
+    assert not activation_token_valid(activation, bot, token[:-1] + "⭐")
+    assert not activation_token_valid(activation, bot, token[:-1] + "\ud800")
 
 
 @pytest.mark.asyncio
