@@ -262,8 +262,8 @@ async def test_archived_counts_minsk_boundaries_and_sent_links_survive(
         assert owned is not None
         owned.owner_id = other_owner.id
         await session.flush()
-        for helper, expected in ((delivery_history, 8), (operation_history, 12)):
+        for helper, expected_count in ((delivery_history, 8), (operation_history, 12)):
             old_owner = helper(owner_id=bot.owner_id)
             assert await session.scalar(select(func.coalesce(func.sum(old_owner.c.count), 0))) == 0
             new_owner = helper(owner_id=other_owner.id)
-            assert await session.scalar(select(func.sum(new_owner.c.count))) == expected
+            assert await session.scalar(select(func.sum(new_owner.c.count))) == expected_count
