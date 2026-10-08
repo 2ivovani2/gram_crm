@@ -25,6 +25,7 @@ from gramly_welcome.models import (
     ContentFlow,
     ContentFlowVersion,
     ContentStep,
+    EventLog,
     InboxEvent,
     ManagedBot,
     Owner,
@@ -410,6 +411,32 @@ async def test_per_bot_captcha_switch_preserves_old_audience_and_shared_counts(a
         await set_audience_captcha(s, owner_id=owner_id, bot_id=bot_id, enabled=True)
         await s.commit()
         assert contact_reachable(bot, fresh)  # Already available during the off interval.
+
+
+async def test_captcha_setter_refreshes_stale_identity_map(audience_db: Fixture) -> None:
+    sessions, owner_id, bot_id, _ = audience_db
+    async with sessions() as first:
+        stale = await first.get(ManagedBot, bot_id)
+        assert stale is not None and not stale.audience_captcha_enabled
+        async with sessions() as second:
+            enabled = await set_audience_captcha(second, owner_id=owner_id, bot_id=bot_id, enabled=True)
+            assert enabled is not None
+            cutoff = enabled.audience_captcha_enabled_at
+            assert cutoff is not None
+            await second.commit()
+        assert not stale.audience_captcha_enabled
+        disabled = await set_audience_captcha(first, owner_id=owner_id, bot_id=bot_id, enabled=False)
+        assert disabled is stale and not disabled.audience_captcha_enabled
+        assert disabled.audience_captcha_enabled_at == cutoff
+        await first.commit()
+    async with sessions() as check:
+        actual = await check.get(ManagedBot, bot_id)
+        assert actual is not None and not actual.audience_captcha_enabled
+        assert actual.audience_captcha_enabled_at == cutoff
+        changes = list(await check.scalars(select(EventLog).where(
+            EventLog.bot_id == bot_id, EventLog.event_type == "audience_captcha_changed",
+        ).order_by(EventLog.id)))
+        assert [change.context for change in changes] == [{"enabled": True}, {"enabled": False}]
 
 
 @pytest.mark.parametrize("entry", ["start", "subscribe", "link", "message"])

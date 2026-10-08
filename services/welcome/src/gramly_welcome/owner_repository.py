@@ -114,7 +114,7 @@ async def set_audience_captcha(
 ) -> ManagedBot | None:
     bot = cast(ManagedBot | None, await session.scalar(select(ManagedBot).where(
         ManagedBot.id == bot_id, ManagedBot.owner_id == owner_id, ManagedBot.is_active.is_(True),
-    ).with_for_update()))
+    ).with_for_update().execution_options(populate_existing=True)))
     if bot is None or bool(bot.audience_captcha_enabled) == enabled:
         return bot
     bot.audience_captcha_enabled = enabled
