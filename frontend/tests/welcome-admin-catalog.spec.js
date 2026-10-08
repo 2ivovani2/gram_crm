@@ -96,9 +96,8 @@ for (const width of [390, 430, 1440])
       waitUntil: "domcontentloaded",
     });
     await page
-      .getByRole("button", {
-        name: "Шаблоны цепочек Каталог, версии и публикация",
-      })
+      .getByRole("navigation", { name: "Разделы администрирования" })
+      .getByRole("button", { name: "Шаблоны цепочек", exact: true })
       .click();
     await page
       .getByRole("button", { name: "Добавить шаблон", exact: true })
@@ -154,9 +153,8 @@ for (const width of [390, 430, 1440])
       });
     // Sidebar navigation also protects unsaved content.
     await page
-      .getByRole("button", {
-        name: "Обзор продукта Ключевые показатели и здоровье продукта",
-      })
+      .getByRole("navigation", { name: "Разделы администрирования" })
+      .getByRole("button", { name: "Обзор продукта", exact: true })
       .click();
     await expect(page.getByRole("dialog")).toBeVisible();
     await page.keyboard.press("Escape");
@@ -229,9 +227,8 @@ test("admin catalog ignores a late response from the previous search", async ({
     waitUntil: "domcontentloaded",
   });
   await page
-    .getByRole("button", {
-      name: "Шаблоны цепочек Каталог, версии и публикация",
-    })
+    .getByRole("navigation", { name: "Разделы администрирования" })
+    .getByRole("button", { name: "Шаблоны цепочек", exact: true })
     .click();
   const oldRequest = page.waitForRequest(
     (request) => new URL(request.url()).searchParams.get("q") === "old",

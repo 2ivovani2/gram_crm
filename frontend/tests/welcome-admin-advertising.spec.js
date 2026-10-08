@@ -45,7 +45,7 @@ for (const width of [390, 430, 1440]) test(`advertising editor, single choice, t
     return route.fulfill({ json: null });
   });
   await page.goto(`${process.env.WELCOME_CATALOG_TEST_URL}/admin.html`);
-  await page.getByRole("button", { name: "Реклама Сообщение после приветствий", exact: true }).click();
+  await page.getByRole("navigation", { name: "Разделы администрирования" }).getByRole("button", { name: "Реклама", exact: true }).click();
   await expect(page.getByRole("alert")).toContainText("Статистика недоступна");
   await expect(page.getByText("Сообщений пока нет.", { exact: false })).toHaveCount(0);
   failLoad = false;
@@ -130,7 +130,7 @@ for (const width of [390, 430, 1440]) test(`advertising editor, single choice, t
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(page.getByLabel("Внутреннее название")).toHaveValue("Локальные изменения");
-  await page.getByRole("button", { name: "Обзор продукта Ключевые показатели и здоровье продукта" }).click();
+  await page.getByRole("navigation", { name: "Разделы администрирования" }).getByRole("button", { name: "Обзор продукта", exact: true }).click();
   await expect(page.getByRole("dialog")).toBeVisible();
   await page.keyboard.press("Escape");
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
