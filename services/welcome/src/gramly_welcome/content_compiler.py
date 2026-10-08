@@ -174,7 +174,8 @@ def compile_step(
             # Remove only the caption synthesized from the step, preserving
             # independently authored attachment captions and their entities.
             first_payload = attachments[0].payload or {}
-            items = step_payload.get("items") or []
+            raw_items = step_payload.get("items")
+            items = raw_items if isinstance(raw_items, list) else []
             item_payload = items[0] if items and isinstance(items[0], dict) else {}
             if "caption" not in first_payload and "caption" not in item_payload:
                 first = operations[0]

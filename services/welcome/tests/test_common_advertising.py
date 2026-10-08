@@ -35,7 +35,8 @@ def test_compilation_preserves_emoji_media_and_all_links() -> None:
 
 
 @pytest.mark.parametrize("invalid", [
-    {"delay_after_seconds": 1},
+    {"delay_after_seconds": -1},
+    {"delay_after_seconds": 15552001},
     {"payload": {"type": "text", "text": "x", "sequence": []}},
     {"payload": {"type": "text", "text": "x", "entities": [{"type": "bold", "offset": 9, "length": 1}]}},
     {"payload": {"type": "text", "text": "x" * 4097}},
@@ -63,8 +64,13 @@ def test_multiple_media_preserves_text_emoji_order_and_tracking(count: int, butt
     operations, links = compile_ad(creative, uuid.uuid4(), "https://gramly.tech/welcome")
     media = [item for operation in operations for item in operation.media]
     assert [item["storage_key"] for item in media] == [item["storage_key"] for item in attachments]
-    assert media[0]["payload"]["caption"] == "Привет ⭐"
-    assert media[0]["payload"]["caption_entities"][0]["custom_emoji_id"] == "123456"
+    if buttons:
+        assert operations[-1].payload["text"] == "Привет ⭐"
+        assert operations[-1].payload["entities"][0]["custom_emoji_id"] == "123456"
+        assert "caption" not in media[0]["payload"]
+    else:
+        assert media[0]["payload"]["caption"] == "Привет ⭐"
+        assert media[0]["payload"]["caption_entities"][0]["custom_emoji_id"] == "123456"
     assert len(links) == (2 if buttons else 0)
     assert ("keyboard" in operations[-1].payload) == buttons
     assert all("keyboard" not in operation.payload for operation in operations[:-1])

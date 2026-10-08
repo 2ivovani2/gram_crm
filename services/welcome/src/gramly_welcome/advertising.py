@@ -146,7 +146,8 @@ async def choose_ad(session: AsyncSession, *, owner_id: int, bot_id: int, channe
         owner_id=owner_id, bot_id=bot_id, channel_id=channel_id, contact_id=contact_id,
         flow_delivery_id=flow_delivery_id, status="scheduled", destination_url="", links=links)
     session.add(impression)
-    return ScheduledAd(impression=impression, operations=operations)
+    return ScheduledAd(impression=impression, operations=operations,
+        delay_seconds=AdvertisingStep.model_validate(creative_spec(creative)).delay_after_seconds)
 
 
 

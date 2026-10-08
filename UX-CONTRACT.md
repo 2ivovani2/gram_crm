@@ -44,6 +44,7 @@
 - One library message is selected independently of the global toggle. The toggle applies to Free and Business and starts disabled.
 - New welcome deliveries snapshot the selected message and links. Edits, selection changes and disabling do not change queued operations.
 - Advertising is hidden from customer previews and follows only successful client welcome operations. Its failure does not make the client greeting unsuccessful.
+- Each creative stores a 0–180 day delay, snapshotted with the message and started after the final successful client send. Album buttons accompany a following text message without detaching media.
 - Statistics describe deliveries and tracked button transitions, never reads. Editor conflicts preserve local changes.
 - The global send switch remains visible above both library and editor. Create/edit opens a focused editor; successful save returns to the library without selecting or enabling the message. Back uses the existing unsaved-change dialog.
 
@@ -51,7 +52,7 @@
 
 | Capability | Canonical owner | Source of truth | Allowed variants | Verification |
 |---|---|---|---|---|
-| Form | `ChainComposer`, `RichEditor` and shared media/keyboard controls | Existing template editor | chain / advertising (one message with up to three files, no delays) | welcome-admin-advertising.spec.js, welcome-admin-catalog.spec.js |
+| Form | `ChainComposer`, `RichEditor`, `DelayField` and shared media/keyboard controls | Existing template editor | chain / advertising (one logical message with up to three files, delay after welcome) | welcome-admin-advertising.spec.js, welcome-admin-catalog.spec.js |
 | Select/Listbox | Native HTML select | Existing template and keyboard editors | statistics period / keyboard action | browser keyboard and editor tests |
 | CRUD | `adminApi`, revision checks and `ExitDialog` | Admin template workflow and API contracts | create / edit / conflict / leave | welcome-admin-advertising.spec.js and PostgreSQL conflict tests |
 

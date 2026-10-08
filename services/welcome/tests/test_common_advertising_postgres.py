@@ -125,7 +125,7 @@ async def test_order_and_customer_outcome(database: Any, plan: str, outcome: str
     async with database() as session:
         operations = list(await session.scalars(select(DeliveryOperation).order_by(DeliveryOperation.position)))
         assert [op.payload["text"] for op in operations[:2]] == ["client one", "client two"]
-        assert [op.operation_type for op in operations[2:]] == (["media_group", "photo"] if media_count else ["text"])
+        assert [op.operation_type for op in operations[2:]] == (["media_group", "text"] if media_count else ["text"])
         assert sum(len(op.media) for op in operations[2:]) == media_count
         ad = await session.scalar(select(AdImpression))
         assert ad and ad.operation_id == operations[2].id
@@ -432,3 +432,100 @@ async def test_archiving_preserves_admin_series_and_ad_links(database: Any) -> N
             channel_id=1, contact_id=1, event_key="join-request:retention-test")
         assert replay is None  # No removed ID may be assigned to a live foreign key.
         assert await session.scalar(select(func.count(FlowDelivery.id))) == 0
+
+
+async def test_delay_starts_after_actual_client_completion_and_is_frozen(database: Any) -> None:
+    async with database() as session, session.begin():
+        creative = await session.get(AdCreative, 1)
+        assert creative
+        creative.spec = {**creative.spec, "delay_after_seconds": 90}
+    delivery_id = await schedule(database)
+    async with database() as session, session.begin():
+        creative = await session.get(AdCreative, 1)
+        assert creative
+        creative.spec = {**creative.spec, "delay_after_seconds": 0}
+        await update_advertising_state(session, enabled=False, creative_id=1, expected_revision=0)
+    for index in range(2):
+        async with database() as session:
+            ops = await flow_delivery.claim_operation_batch(session, worker_id="test", limit=10, lease_seconds=30)
+            assert len(ops) == 1
+            if index == 1:
+                await flow_delivery.defer_operation(session, ops[0].id, "test", delay_seconds=1, error="synthetic")
+                async with session.begin():
+                    op = await session.get(DeliveryOperation, ops[0].id)
+                    assert op
+                    op.due_at = datetime.now(UTC)-timedelta(seconds=1)
+                ops = await flow_delivery.claim_operation_batch(session, worker_id="test", limit=10, lease_seconds=30)
+            await flow_delivery.finish_operation(session, ops[0].id, "test", success=True)
+    async with database() as session:
+        operations = list(await session.scalars(select(DeliveryOperation).where(
+            DeliveryOperation.flow_delivery_id == delivery_id).order_by(DeliveryOperation.position)))
+        client, ad = operations[1:3]
+        assert client.sent_at
+        assert ad.payload["after_welcome_delay_seconds"] == 90
+        assert ad.due_at == client.sent_at + timedelta(seconds=90)
+        assert await flow_delivery.finish_operation(session, client.id, "old-worker", success=True) is None
+    async with database() as session:
+        assert await flow_delivery.claim_operation_batch(session, worker_id="test", limit=10, lease_seconds=30) == []
+
+
+async def test_broadcast_retry_skips_album_and_rejects_stale_checkpoint(database: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from aiogram.exceptions import TelegramRetryAfter
+    from aiogram.methods import SendMessage
+
+    from gramly_welcome.broadcasts import BroadcastContext, checkpoint_broadcast_operation
+    from gramly_welcome.content_compiler import AttachmentSpec, compile_step
+    from gramly_welcome.models import Broadcast, BroadcastRecipient
+    from gramly_welcome.workers import delivery
+
+    keyboard = {"kind": "inline", "rows": [[{"text": "Open", "action_type": "url", "value": "https://gramly.tech"}]]}
+    operations = compile_step({"type": "text", "text": "Main"}, [AttachmentSpec("photo", f"synthetic/{i}") for i in range(5)], keyboard)
+    async with database() as session, session.begin():
+        session.add(Broadcast(id=1, owner_id=1, bot_id=1, name="Synthetic", content={}, status="running", idempotency_key="synthetic"))
+        await session.flush()
+        session.add(BroadcastRecipient(id=1, broadcast_id=1, contact_id=1, status="processing", attempts=1,
+            lease_owner="test", lease_expires_at=datetime.now(UTC)+timedelta(minutes=1), due_at=datetime.now(UTC)))
+
+    async def context(session: AsyncSession, recipient_id: int) -> BroadcastContext:
+        recipient = await session.get(BroadcastRecipient, recipient_id)
+        broadcast = await session.get(Broadcast, 1)
+        bot = await session.get(ManagedBot, 1)
+        contact = await session.get(Contact, 1)
+        assert recipient and broadcast and bot and contact
+        return BroadcastContext(recipient, broadcast, bot, contact, operations)
+
+    class FakeBot:
+        async def __aenter__(self) -> FakeBot:
+            return self
+        async def __aexit__(self, *_: Any) -> None:
+            pass
+
+    calls: list[str] = []
+    async def send(_bot: Any, _chat: Any, kind: str, *_args: Any, **_kwargs: Any) -> None:
+        calls.append(kind)
+        if calls == ["media_group", "text"]:
+            raise TelegramRetryAfter(method=SendMessage(chat_id=1, text="synthetic"), message="synthetic", retry_after=1)
+
+    monkeypatch.setattr(delivery, "session_factory", database)
+    monkeypatch.setattr(delivery, "load_broadcast_context", context)
+    monkeypatch.setattr(delivery, "bot_client", lambda _token: FakeBot())
+    monkeypatch.setattr(delivery, "send_compiled_operation", send)
+    limiter = SimpleNamespace(acquire=AsyncMock(return_value=True), block_bot=AsyncMock())
+    keyring = SimpleNamespace(decrypt=lambda _token: "synthetic")
+    await delivery._process_broadcast_recipient(1, "test", settings=Settings(), limiter=cast(Any, limiter), keyring=cast(Any, keyring), storage=cast(Any, None))
+    async with database() as session, session.begin():
+        recipient = await session.get(BroadcastRecipient, 1)
+        assert recipient and recipient.completed_operations == 1 and recipient.status == "retry"
+        recipient.status, recipient.attempts = "processing", 2
+        recipient.lease_owner = "test"
+        recipient.lease_expires_at = datetime.now(UTC)+timedelta(minutes=1)
+    async with database() as session:
+        assert not await checkpoint_broadcast_operation(session, 1, "test", 1, 2)
+    await delivery._process_broadcast_recipient(1, "test", settings=Settings(), limiter=cast(Any, limiter), keyring=cast(Any, keyring), storage=cast(Any, None))
+    async with database() as session:
+        recipient = await session.get(BroadcastRecipient, 1)
+        assert recipient and recipient.completed_operations == 2 and recipient.status == "sent"
+    assert calls == ["media_group", "text", "text"]
+    assert operations[-1].payload["keyboard"] == keyboard

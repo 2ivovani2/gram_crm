@@ -137,7 +137,7 @@ def test_ten_media_items_compile_as_album_and_keep_keyboard() -> None:
     assert [len(item.media) for item in compile_step(payload, files)] == [10]
     keyboard = {"kind": "inline", "rows": [[{"text": "Открыть", "url": "https://gramly.tech"}]]}
     operations = compile_step(payload, files, keyboard)
-    assert [len(item.media) for item in operations] == [9, 1]
+    assert [len(item.media) for item in operations] == [10, 0]
     assert operations[-1].payload["keyboard"] == keyboard
     assert [item["storage_key"] for operation in operations for item in operation.media] == [
         f"test/{index}" for index in range(10)

@@ -304,25 +304,27 @@ async def load_broadcast_context(
         await verify_broadcast_media(session, bot.owner_id, broadcast.content, allow_legacy=True)
     )
     keyboard = content.get("keyboard")
-    if keyboard:
-        keyboard = {
-            **keyboard,
-            "rows": [
-                *keyboard["rows"],
-                [{"text": "Отписаться", "action_type": "callback", "value": "consent:stop", "style": "danger"}],
-            ],
-        }
-    else:
-        keyboard = {
-            "kind": "inline",
-            "rows": [[{"text": "Отписаться", "action_type": "callback", "value": "consent:stop", "style": "danger"}]],
-        }
     operations = compile_step(
         content["payload"],
         [_attachment(item) for item in content["attachments"]],
         keyboard,
     )
     return BroadcastContext(recipient, broadcast, bot, contact, operations)
+
+
+async def checkpoint_broadcast_operation(
+    session: AsyncSession, recipient_id: int, worker_id: str, attempt: int, completed: int,
+) -> bool:
+    changed = await session.scalar(update(BroadcastRecipient).where(
+        BroadcastRecipient.id == recipient_id,
+        BroadcastRecipient.status == "processing",
+        BroadcastRecipient.lease_owner == worker_id,
+        BroadcastRecipient.attempts == attempt,
+        BroadcastRecipient.lease_expires_at > datetime.now(UTC),
+        BroadcastRecipient.completed_operations == completed - 1,
+    ).values(completed_operations=completed).returning(BroadcastRecipient.id))
+    await session.commit()
+    return changed is not None
 
 
 async def defer_broadcast_recipient(

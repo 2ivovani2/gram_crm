@@ -25,7 +25,7 @@ for (const width of [390, 430, 1440]) test(`advertising editor, single choice, t
     }
     if (path === "/advertising" && route.request().method() === "POST") {
       const payload = route.request().postDataJSON();
-      expect(payload.spec.delay_after_seconds).toBe(0);
+      expect(payload.spec.delay_after_seconds).toBe(items.length === 0 ? 90 : 0);
       expect(payload.spec.attachments).toHaveLength(items.length === 0 ? 3 : 1);
       expect(payload.spec.payload.entities.some(e => e.custom_emoji_id === "123456789")).toBe(true);
       expect(payload.spec.keyboard.rows[0]).toHaveLength(2);
@@ -55,6 +55,9 @@ for (const width of [390, 430, 1440]) test(`advertising editor, single choice, t
   await page.getByRole("button", { name: "Новое сообщение", exact: true }).click();
   await expect(page.getByLabel("Внутреннее название")).toBeFocused();
   await page.getByLabel("Внутреннее название").fill("Общее сообщение");
+  await page.getByLabel("Минуты", { exact: true }).fill("1");
+  await page.getByLabel("Секунды", { exact: true }).fill("30");
+  await expect(page.locator(".ad-preview .timeline-delay")).toContainText("после успешного приветствия");
   await page.getByRole("textbox", { name: "Текст сообщения" }).fill("Привет после цепочки!");
   await addEmoji(page);
   await page.getByRole("button", { name: "Добавить ряд кнопок" }).click();
@@ -114,7 +117,9 @@ for (const width of [390, 430, 1440]) test(`advertising editor, single choice, t
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
   await page.screenshot({ path: `/private/tmp/gramly-advertising-library-${width}.png`, fullPage: true });
   await page.getByRole("button", { name: "Редактировать Общее сообщение", exact: true }).click();
-  await expect(page.getByText("После успешного приветствия", { exact: true })).toBeVisible();
+  await expect(page.locator(".ad-preview .timeline-delay")).toContainText("после успешного приветствия");
+  await expect(page.getByLabel("Минуты", { exact: true })).toHaveValue("1");
+  await expect(page.getByLabel("Секунды", { exact: true })).toHaveValue("30");
   await expect(page.getByRole("textbox", { name: "Текст сообщения" })).toContainText("Привет после цепочки!");
   await page.getByLabel("Внутреннее название").fill("Локальные изменения");
   failEdit = true;

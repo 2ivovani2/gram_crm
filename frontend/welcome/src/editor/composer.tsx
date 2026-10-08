@@ -320,14 +320,24 @@ function StepPreview({ step, scope }: { step: Step; scope: Scope }) {
     );
   return (
     <>
-      <RichPreview value={stepRich(step)} scope={scope} />
+      {!albumWithButtons(step) && <RichPreview value={stepRich(step)} scope={scope} />}
       <div className="preview-media">
         {step.attachments.map((m, i) => (
           <MediaPreview key={i} media={m} scope={scope} />
         ))}
       </div>
+      {albumWithButtons(step) && <RichPreview value={stepRich(step).text ? stepRich(step) : { text: "Ссылки к сообщению", entities: [] }} scope={scope} />}
     </>
   );
+}
+function albumWithButtons(step: Step) {
+  if (!step.keyboard?.rows.length || complexStep(step)) return false;
+  const family = (type: string) => ["photo", "video"].includes(type) ? "visual" : ["audio", "document"].includes(type) ? type : null;
+  const last = family(step.attachments.at(-1)?.media_type || "");
+  if (!last) return false;
+  let count = 0;
+  for (let i = step.attachments.length - 1; i >= 0 && family(step.attachments[i].media_type) === last; i--) count++;
+  return count % 10 >= 2 || count % 10 === 0;
 }
 export function ChainPreview({
   chain,
@@ -343,7 +353,9 @@ export function ChainPreview({
   return (
     <div className="chain-preview" aria-label="Предпросмотр цепочки">
       <p className="timeline-delay">
-        {variant === "advertising" ? "После успешного приветствия" : chain.first_delay_seconds
+        {variant === "advertising" ? (chain.steps[0]?.delay_after_seconds
+          ? `Через ${delayLabel(chain.steps[0].delay_after_seconds)} после успешного приветствия`
+          : "Сразу после успешного приветствия") : chain.first_delay_seconds
           ? `Первое сообщение через ${delayLabel(chain.first_delay_seconds)}`
           : "Первое сообщение сразу"}
       </p>
@@ -488,6 +500,11 @@ export function ChainComposer({
         value={value.first_delay_seconds}
         onChange={(n) => onChange({ ...value, first_delay_seconds: n })}
       />}
+      {variant === "advertising" && <DelayField
+        label="Отправить через … после завершения приветствия"
+        value={value.steps[0].delay_after_seconds}
+        onChange={(n) => onChange({ ...value, steps: value.steps.map((step, i) => i === 0 ? { ...step, delay_after_seconds: n } : step) })}
+      />}
       {error && (
         <p role="alert" className="composer-error">
           {error}
@@ -554,7 +571,7 @@ export function ChainComposer({
                       />
                     )}
                     <section className="media-editor">
-                      <div className="media-editor-heading"><div><h4>Медиа сообщения {index + 1}</h4><p>{variant === "advertising" ? "До трёх файлов. Кнопки будут на последнем медиа." : "Фото, видео, аудио и документы отправятся в порядке ниже вместе с текстом и кнопками."}</p></div><span>{value.steps.reduce((n, s) => n + s.attachments.length, 0)}/{maxFiles} {variant === "advertising" ? "в сообщении" : "в цепочке"}</span></div>
+                      <div className="media-editor-heading"><div><h4>Медиа сообщения {index + 1}</h4><p>{variant === "advertising" ? "До трёх файлов. Совместимые медиа — альбомом; текст и кнопки — сразу под ним." : "Совместимые медиа отправятся альбомом. При наличии кнопок текст и кнопки отправятся сразу под альбомом."}</p></div><span>{value.steps.reduce((n, s) => n + s.attachments.length, 0)}/{maxFiles} {variant === "advertising" ? "в сообщении" : "в цепочке"}</span></div>
                       <div className="media-list">
                         {step.attachments.map((media, position) => (
                           <div

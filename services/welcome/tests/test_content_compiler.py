@@ -45,7 +45,7 @@ def test_splits_media_groups_at_ten_items() -> None:
     assert operations[-1].operation_type == "photo"
 
 
-def test_keyboard_detaches_last_album_item() -> None:
+def test_keyboard_keeps_all_album_items() -> None:
     keyboard = {
         "kind": "inline",
         "rows": [[{"text": "Open", "action_type": "url", "value": "https://gramly.tech"}]],
@@ -56,12 +56,12 @@ def test_keyboard_detaches_last_album_item() -> None:
         keyboard,
     )
 
-    assert [item.operation_type for item in operations] == ["media_group", "photo"]
-    assert len(operations[0].media) == 2
+    assert [item.operation_type for item in operations] == ["media_group", "text"]
+    assert len(operations[0].media) == 3
     assert operations[1].payload["keyboard"] == keyboard
 
 
-def test_two_item_album_with_keyboard_becomes_two_independent_calls() -> None:
+def test_two_item_album_with_keyboard_stays_album() -> None:
     keyboard = {"kind": "reply", "rows": [[{"text": "Continue"}]]}
     operations = compile_step(
         {"type": "media_group", "items": []},
@@ -69,7 +69,7 @@ def test_two_item_album_with_keyboard_becomes_two_independent_calls() -> None:
         keyboard,
     )
 
-    assert [item.operation_type for item in operations] == ["photo", "video"]
+    assert [item.operation_type for item in operations] == ["media_group", "text"]
     assert "keyboard" not in operations[0].payload
     assert operations[1].payload["keyboard"] == keyboard
 
@@ -170,3 +170,19 @@ def test_composite_attachment_keeps_caption_entities() -> None:
     )
 
     assert operations[0].payload["caption_entities"] == [entity]
+
+
+def test_album_text_and_individual_captions_are_not_duplicated() -> None:
+    keyboard = {"kind": "inline", "rows": [[{"text": "Open", "action_type": "url", "value": "https://gramly.tech"}]]}
+    for count in (2, 3, 5):
+        attachments = [media("photo", i) for i in range(count)]
+        attachments[1] = AttachmentSpec("photo", "objects/individual", payload={"caption": "Own caption"})
+        payload = {"type": "text", "text": "Main ⭐", "entities": [
+            {"type": "custom_emoji", "offset": 5, "length": 2, "custom_emoji_id": "123"}]}
+        operations = compile_step(payload, attachments, keyboard)
+        assert [op.operation_type for op in operations] == ["media_group", "text"]
+        assert len(operations[0].media) == count
+        assert "caption" not in operations[0].media[0]["payload"]
+        assert operations[0].media[1]["payload"]["caption"] == "Own caption"
+        assert operations[1].payload["text"] == payload["text"]
+        assert operations[1].payload["entities"] == payload["entities"]

@@ -19,7 +19,7 @@ const draftOf = ({ id, name, revision, spec }: Draft): Draft => ({ id, name, rev
 const chainOf = (draft: Draft): Chain => ({ first_delay_seconds: 0, steps: [draft.spec] });
 const clean = (step: Step) => {
   const { id, localId, editor_read_only, ...rest } = step;
-  return { ...rest, delay_after_seconds: 0, attachments: rest.attachments.map(({ id, media_id, preview_url, ...media }) => media) };
+  return { ...rest, attachments: rest.attachments.map(({ id, media_id, preview_url, ...media }) => media) };
 };
 const number = (value: number) => value.toLocaleString("ru-RU");
 

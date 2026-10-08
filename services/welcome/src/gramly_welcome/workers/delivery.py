@@ -32,6 +32,7 @@ from ..audience import (
 )
 from ..bot_diagnostics import record_incident
 from ..broadcasts import (
+    checkpoint_broadcast_operation,
     claim_broadcast_recipients,
     defer_broadcast_recipient,
     finish_broadcast_recipient,
@@ -71,6 +72,7 @@ from ..metrics import (
     WORKER_ACTIVE,
 )
 from ..models import (
+    Broadcast,
     BroadcastRecipient,
     ClientMessage,
     Contact,
@@ -306,9 +308,32 @@ async def _process_broadcast_recipient(
     try:
         token = keyring.decrypt(context.bot.token_ciphertext)
         async with bot_client(token) as bot:
-            for operation in context.operations:
+            for index, operation in enumerate(context.operations):
+                if index < context.recipient.completed_operations:
+                    continue
+                if index > context.recipient.completed_operations:
+                    try:
+                        allowed = await limiter.acquire(context.bot.id, context.contact.telegram_id, lane="bulk")
+                    except RateLimitUnavailable:
+                        allowed = False
+                    if not allowed:
+                        async with session_factory() as session:
+                            await defer_broadcast_recipient(session, recipient_id, worker_id,
+                                delay_seconds=1, error="rate_limited")
+                        return
                 # Recheck after the limiter wait; keep DB locks out of Telegram IO.
                 async with session_factory() as session:
+                    active = await session.scalar(select(BroadcastRecipient.id)
+                        .join(Broadcast, Broadcast.id == BroadcastRecipient.broadcast_id).where(
+                            BroadcastRecipient.id == recipient_id,
+                            BroadcastRecipient.status == "processing",
+                            BroadcastRecipient.lease_owner == worker_id,
+                            BroadcastRecipient.attempts == context.recipient.attempts,
+                            BroadcastRecipient.lease_expires_at > datetime.now(UTC),
+                            Broadcast.status.in_(("scheduled", "running")),
+                        ))
+                    if active is None:
+                        return
                     reachable = await session.scalar(select(Contact.id).join(
                         ManagedBot, ManagedBot.id == Contact.bot_id,
                     ).where(Contact.id == context.contact.id,
@@ -327,6 +352,10 @@ async def _process_broadcast_recipient(
                     storage,
                     first_name=context.contact.first_name,
                 )
+                async with session_factory() as session:
+                    if not await checkpoint_broadcast_operation(session, recipient_id, worker_id,
+                            context.recipient.attempts, index + 1):
+                        return
     except TelegramRetryAfter as exc:
         await _record_telegram_cooldown(limiter, context.bot.id, int(exc.retry_after))
         async with session_factory() as session:

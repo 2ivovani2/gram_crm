@@ -406,14 +406,15 @@ async def schedule_content_flow(
             public_service_base_url=get_settings().public_service_base_url,
         )
         if scheduled_ad is not None:
-            for item in scheduled_ad.operations:
+            for ad_index, item in enumerate(scheduled_ad.operations):
                 operation = DeliveryOperation(
                     flow_delivery_id=delivery_id,
                     step_id=steps[-1].id,
                     depends_on_operation_id=previous_operation_id,
                     position=operation_position,
                     operation_type=item.operation_type,
-                    payload=item.payload,
+                    payload={**item.payload, "after_welcome_delay_seconds": scheduled_ad.delay_seconds}
+                        if ad_index == 0 else item.payload,
                     media=item.media,
                     status="scheduled",
                     due_at=due_at,
@@ -618,6 +619,21 @@ async def finish_operation(
         error=error,
     )
     await session.flush()
+    if success:
+        assert operation.sent_at is not None
+        # Freeze the interval in the queued operation, then start it when the
+        # final client operation succeeds (including any client retries).
+        successor = await session.scalar(select(DeliveryOperation).where(
+            DeliveryOperation.depends_on_operation_id == operation.id,
+            DeliveryOperation.status.in_(("scheduled", "retry")),
+            DeliveryOperation.payload.has_key("after_welcome_delay_seconds"),
+        ).with_for_update())
+        if successor is not None:
+            successor.due_at = max(
+                operation.sent_at + timedelta(seconds=int(successor.payload["after_welcome_delay_seconds"])),
+                next_due_at or operation.sent_at,
+            )
+            await session.flush()
     if success and next_due_at is not None:
         # The next message in this same chat cannot pass the existing GCRA
         # window yet. Avoid claiming it solely to defer it again; retain any
