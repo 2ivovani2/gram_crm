@@ -513,16 +513,17 @@ async def bots(user: CurrentUserDep, session: SessionDep) -> dict[str, object]:
         await session.execute(
             select(
                 ManagedBot,
-                func.count(Channel.id.distinct()).filter(Channel.is_active.is_(True)).label("channels"),
-                func.count(Channel.id.distinct())
-                .filter(Channel.is_active.is_(True), Channel.auto_approve.is_(True))
-                .label("approval_channels"),
-                func.count(Contact.id.distinct()).label("contacts"),
+                select(func.count(Channel.id)).where(
+                    Channel.bot_id == ManagedBot.id, Channel.is_active.is_(True),
+                ).correlate(ManagedBot).scalar_subquery().label("channels"),
+                select(func.count(Channel.id)).where(
+                    Channel.bot_id == ManagedBot.id, Channel.is_active.is_(True), Channel.auto_approve.is_(True),
+                ).correlate(ManagedBot).scalar_subquery().label("approval_channels"),
+                select(func.count(Contact.id)).where(
+                    Contact.bot_id == ManagedBot.id,
+                ).correlate(ManagedBot).scalar_subquery().label("contacts"),
             )
-            .outerjoin(Channel, Channel.bot_id == ManagedBot.id)
-            .outerjoin(Contact, Contact.bot_id == ManagedBot.id)
             .where(ManagedBot.owner_id == user.auth.owner.id, ManagedBot.is_active.is_(True))
-            .group_by(ManagedBot.id)
             .order_by(ManagedBot.created_at, ManagedBot.id)
         )
     ).all()

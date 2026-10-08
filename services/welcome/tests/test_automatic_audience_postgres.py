@@ -10,10 +10,10 @@ from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, func, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
-from gramly_welcome import audience_backfill
+from gramly_welcome import app_api, audience_backfill
 from gramly_welcome.app_api import CurrentWebUser, audience, audience_export
 from gramly_welcome.audience import answer_challenge, contact_reachable, reachable_contacts
 from gramly_welcome.broadcasts import claim_broadcast_recipients, launch_broadcast, save_broadcast
@@ -73,6 +73,62 @@ async def private_message(s: AsyncSession, bot_id: int, uid: int, text: str) -> 
     await process_event(s, InboxEvent(bot_id=bot_id, update_id=abs(uid), payload={
         "message": {"from": {"id": uid}, "chat": {"type": "private", "id": uid}, "text": text},
     }))
+
+
+@pytest.mark.parametrize("per_channel", [True, False])
+async def test_bot_list_counts_do_not_multiply_channels_and_contacts(
+    audience_db: Fixture, monkeypatch: pytest.MonkeyPatch, per_channel: bool,
+) -> None:
+    sessions, owner_id, bot_id, channel_id = audience_db
+    monkeypatch.setattr(app_api, "channel_approval_enabled", AsyncMock(return_value=per_channel))
+    async with sessions() as s:
+        original = await s.get(ManagedBot, bot_id)
+        channel = await s.get(Channel, channel_id)
+        assert original is not None and channel is not None
+        original.auto_approve = True
+        original.audience_captcha_enabled = True
+        channel.is_active = False
+        for index in range(3):
+            s.add(Channel(bot_id=bot_id, telegram_id=-(index + 1), title="Test", is_active=True,
+                          auto_approve=index < 2))
+        for index in range(7):
+            s.add(Contact(bot_id=bot_id, telegram_id=index + 1, first_name="Test",
+                          consent_status="unsubscribed" if index == 0 else "blocked" if index == 1 else "none"))
+        foreign = Owner(telegram_id=-(uuid.uuid4().int % 1_000_000_000))
+        s.add(foreign)
+        await s.flush()
+        added = []
+        for owner, active in ((owner_id, True), (owner_id, False), (foreign.id, True)):
+            bot = ManagedBot(owner_id=owner, public_id=uuid.uuid4(), telegram_id=-(uuid.uuid4().int % 1_000_000_000),
+                             username="list_test_bot", display_name="Test", token_ciphertext="test",
+                             webhook_secret="test", path_secret="test", is_active=active)
+            s.add(bot)
+            added.append(bot)
+        await s.flush()
+        # The additional rows stay inside this transaction and roll back with the session.
+        execute = AsyncMock(wraps=s.execute)
+        monkeypatch.setattr(s, "execute", execute)
+        user = cast(CurrentWebUser, SimpleNamespace(auth=SimpleNamespace(owner=SimpleNamespace(id=owner_id))))
+        result = await app_api.bots(user=user, session=s)
+        execute.assert_awaited_once()
+        rows = cast(list[dict[str, Any]], result["bots"])
+        assert [row["id"] for row in rows] == [bot_id, added[0].id]
+        assert rows[0]["channels"] == 3 and rows[0]["contacts"] == 7
+        assert rows[0]["approval_channels"] == (2 if per_channel else 3)
+        assert rows[0]["audience_captcha_enabled"] is True
+        assert rows[1]["channels"] == rows[1]["contacts"] == rows[1]["approval_channels"] == 0
+        statement = execute.call_args.args[0]
+        assert statement.get_final_froms() == [ManagedBot.__table__]
+        sql = str(statement.compile(dialect=s.get_bind().dialect, compile_kwargs={"literal_binds": True}))
+        explained = await s.scalar(text(f"EXPLAIN (ANALYZE, FORMAT JSON) {sql}"))
+        pending = [explained[0]["Plan"]]
+        nodes = []
+        while pending:
+            node = pending.pop()
+            nodes.append(node)
+            pending.extend(node.get("Plans", []))
+        assert not any("Join Type" in node for node in nodes)
+        assert sum(node.get("Parent Relationship") == "SubPlan" for node in nodes) == 3
 
 
 async def test_personal_start_is_automatic_but_callbacks_and_restarts_do_not_opt_in(
