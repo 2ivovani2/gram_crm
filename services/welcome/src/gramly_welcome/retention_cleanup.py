@@ -102,7 +102,7 @@ SELECT count(*) FROM removed
 JOBS = """
 WITH candidates AS MATERIALIZED (
  SELECT id FROM delivery_job WHERE status IN ('completed','failed','cancelled') AND updated_at<:cutoff
- ORDER BY id LIMIT :limit FOR UPDATE SKIP LOCKED
+ ORDER BY updated_at,id LIMIT :limit FOR UPDATE SKIP LOCKED
 ), removed AS (
  DELETE FROM delivery_job j USING candidates c WHERE j.id=c.id
  AND pg_try_advisory_xact_lock(hashtextextended('job:'||j.source_kind||':'||j.source_id::text,0))

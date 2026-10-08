@@ -22,6 +22,7 @@ from gramly_welcome.models import (
     ContentFlow,
     ContentFlowVersion,
     ContentStep,
+    DeliveryJob,
     DeliveryOperation,
     DeliveryOperationHistoryDaily,
     FeatureFlag,
@@ -29,6 +30,7 @@ from gramly_welcome.models import (
     FlowReceipt,
     InboxEvent,
     InboxReceipt,
+    JobReceipt,
     JoinRequest,
     JoinRequestActivation,
     ManagedBot,
@@ -927,3 +929,29 @@ async def test_contact_membership_fence_preserves_all_refs_registry_and_personal
         assert await session.scalar(text("SELECT count(*) FROM contact")) == 400002
         assert await session.scalar(text("SELECT count(*) FROM contact_registry")) == 0
         assert await session.scalar(text("SELECT count(*) FROM contact_registry_counter")) == 0
+
+
+async def test_terminal_jobs_prune_oldest_preserve_live_and_rollback(store: Any) -> None:
+    now = datetime.now(UTC)
+    old = now - timedelta(days=9)
+    async with store() as session, session.begin():
+        for identifier, status, updated in (
+            (1, "completed", old + timedelta(days=1)),
+            (2, "completed", old), (3, "failed", old), (4, "cancelled", old),
+            (5, "pending", old), (6, "completed", now),
+        ):
+            session.add(DeliveryJob(id=identifier, source_kind="greeting_delivery", source_id=identifier,
+                                    dedupe_key=f"job-{identifier}", status=status, lane="urgent",
+                                    due_at=old, next_attempt_at=old, updated_at=updated))
+    with pytest.raises(RuntimeError):
+        async with store() as session, session.begin():
+            assert await archive_batch(session, "jobs", now, limit=1) == 1
+            raise RuntimeError("rollback")
+    async with store() as session, session.begin():
+        assert await session.scalar(select(func.count()).select_from(DeliveryJob)) == 6
+        assert await session.scalar(select(func.count()).select_from(JobReceipt)) == 0
+        assert await archive_batch(session, "jobs", now, limit=1) == 1
+        assert await session.get(DeliveryJob, 2) is None
+        assert await session.scalar(select(JobReceipt.source_id)) == 2
+        assert await archive_batch(session, "jobs", now) == 3
+        assert (await session.scalars(select(DeliveryJob.id).order_by(DeliveryJob.id))).all() == [5, 6]
