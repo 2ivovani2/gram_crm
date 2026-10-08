@@ -679,7 +679,7 @@ async def test_sparse_terminal_join_index_avoids_protected_prefix_and_preserves_
             self.statement, self.parameters = statement, parameters
             return 0
 
-    recorder = Recorder()
+    recorder: Any = Recorder()
     await prune_terminal(recorder, "join_request", now)
     candidate = str(recorder.statement).split("WITH candidates AS MATERIALIZED (", 1)[1].split("), removed AS", 1)[0]
     async with asyncio.timeout(2.5), store() as session, session.begin():
