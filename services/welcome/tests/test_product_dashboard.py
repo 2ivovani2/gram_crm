@@ -237,3 +237,39 @@ def test_collector_sql_helpers_do_not_load_editor_dependencies() -> None:
         [sys.executable, "-c", "import sys; from gramly_welcome.admin_dashboard_metrics import advertising_delivery_status, legacy_dashboard; assert 'gramly_welcome.message_catalog' not in sys.modules; assert 'gramly_welcome.advertising' not in sys.modules"],
         env=os.environ.copy(), check=True,
     )
+
+
+@pytest.mark.asyncio
+async def test_failed_shared_source_preserves_last_good_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from gramly_welcome import dashboard_collect
+
+    cache = AsyncMock()
+    cache.set.return_value = True
+    session = AsyncMock()
+    session.__aenter__.return_value = session
+    session.begin = MagicMock(return_value=session)
+    sessions = MagicMock(return_value=session)
+    engine = AsyncMock()
+    monkeypatch.setattr(dashboard_collect, "diagnostic_redis", lambda **_: cache)
+    monkeypatch.setattr(dashboard_collect, "build_engine", lambda _: engine)
+    monkeypatch.setattr(dashboard_collect, "async_sessionmaker", lambda *_, **__: sessions)
+    monkeypatch.setattr(dashboard_collect, "collect_sources", AsyncMock(return_value={"history": None}))
+    real_sample = dashboard_collect.sample
+
+    async def sample(session: Any, product: str, block: str, params: Any, sources: Any = None) -> Any:
+        if product == "hello" and block in {"usage", "legacy"}:
+            return await real_sample(session, product, block, params, sources)
+        return {"existing": "data"}
+
+    monkeypatch.setattr(dashboard_collect, "sample", sample)
+    monkeypatch.setattr(dashboard_collect, "collect_prom", AsyncMock(side_effect=OSError("offline")))
+    publish = AsyncMock()
+    monkeypatch.setattr(dashboard_collect, "publish", publish)
+    await dashboard_collect.collect()
+    keys = [call.args[2] for call in publish.await_args_list]
+    assert len(keys) == 15  # Six failed dependencies retain their existing snapshots.
+    assert not any(key.endswith(":usage") and key.startswith("hello:") for key in keys)
+    assert not any(key.endswith(":legacy") for key in keys)
+    assert all("period_start" in call.args[3] for call in publish.await_args_list)

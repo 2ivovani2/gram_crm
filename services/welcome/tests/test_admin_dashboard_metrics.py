@@ -104,7 +104,7 @@ async def test_legacy_reuses_one_daily_scan_and_preserves_live_and_archived_metr
     from sqlalchemy import event, text
 
     from gramly_welcome.admin_dashboard_metrics import legacy_dashboard
-    from gramly_welcome.dashboard_collect import period
+    from gramly_welcome.dashboard_collect import collect_sources, period, sample
     from gramly_welcome.models import (
         Base,
         Channel,
@@ -167,12 +167,15 @@ async def test_legacy_reuses_one_daily_scan_and_preserves_live_and_archived_metr
                 DeliveryHistoryDaily(bot_id=2,channel_id=2,version_id=3,day=(period(90,now)-timedelta(days=1)).date(),status="completed",kind="welcome",count=5,expired_window_count=0),
             ])
         event.listen(engine.sync_engine,"before_cursor_execute",record)
+        sources = await collect_sources(sessions, now)
+        assert all(value is not None for value in sources.values())
+        assert len(statements) == 1  # One 90-day history read for the entire cycle.
         for days in (7,30,90):
             statements.clear()
             async with sessions() as session,session.begin():
                 await session.execute(text("SET TRANSACTION READ ONLY"))
                 await session.execute(text("SET LOCAL statement_timeout='2s'"))
-                result=cast(dict[str, Any], await legacy_dashboard(session,days))
+                result=cast(dict[str, Any], await legacy_dashboard(session,days,as_of=now))
             completed=4 if days==7 else 5
             assert result["delivery_health"]["completed"]==completed
             assert result["delivery_health"]["partial"]==3
@@ -182,6 +185,19 @@ async def test_legacy_reuses_one_daily_scan_and_preserves_live_and_archived_metr
             assert sum(row["total"] for row in result["series"]["deliveries"])==completed+4
             assert result["activation_funnel"]["with_completed_delivery"]==2
             assert len(statements)==1
+            statements.clear()
+            params = {"since": period(days, now), "until": now, "days": days, "product": "hello"}
+            async with sessions() as session, session.begin():
+                measured = await sample(session, "hello", "legacy", params, sources)
+                assert measured == result
+                old_usage = await sample(session, "hello", "usage", params)
+                usage = await sample(session, "hello", "usage", params, sources)
+                def ordered(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+                    return sorted(rows, key=lambda item: (str(item.get("date", "")), item["status"]))
+                assert ordered(usage.pop("series")) == ordered(old_usage.pop("series"))
+                assert ordered(usage.pop("totals")) == ordered(old_usage.pop("totals"))
+                assert usage == old_usage
+            assert not statements  # Published blocks do not rescan raw history.
         async with sessions() as session,session.begin():
             channel=await session.get(Channel,2)
             assert channel

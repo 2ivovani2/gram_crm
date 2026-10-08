@@ -94,10 +94,7 @@ def high_activity_owner_ids(as_of: datetime) -> Select[tuple[int]]:
     )
 
 
-async def product_dashboard_metrics(
-    session: AsyncSession, *, as_of: datetime, since: datetime, history_rows: list[Any] | None = None
-) -> dict[str, object]:
-    week_since = as_of - timedelta(days=7)
+async def dashboard_inventory(session: AsyncSession, as_of: datetime) -> dict[str, Any]:
     bot_rows = (
         await session.execute(
             select(ManagedBot.is_active, func.count(ManagedBot.id))
@@ -111,16 +108,23 @@ async def product_dashboard_metrics(
         ) or 0
     )
 
-    high_activity = int(
-        await session.scalar(
-            select(func.count()).select_from(high_activity_owner_ids(as_of).subquery())
-        ) or 0
-    )
+    from .private_subscriptions import business_access_condition
+    owner_counts = (await session.execute(select(
+        func.count(Owner.id), func.count(Owner.id).filter(business_access_condition(Owner.id, as_of)),
+    ))).one()
+    channels = int(await session.scalar(select(func.count(Channel.id)).where(Channel.is_active.is_(True))) or 0)
+    return {"bots": {"active": bot_counts.get(True, 0), "inactive": bot_counts.get(False, 0)},
+            "owners_with_bots": owners_with_bots, "owners_total": int(owner_counts[0]),
+            "business_active": int(owner_counts[1]), "channels": channels}
+
+
+async def dashboard_audience(session: AsyncSession) -> dict[str, Any]:
     audience = (
         await session.execute(
             select(
                 func.count(Contact.id),
                 func.count(func.distinct(Contact.telegram_id)),
+                func.count(func.distinct(ManagedBot.owner_id)),
             )
             .join(ManagedBot, ManagedBot.id == Contact.bot_id)
             .where(*reachable_contacts())
@@ -128,6 +132,62 @@ async def product_dashboard_metrics(
     ).one()
     all_contacts = int(await session.scalar(select(func.count(Contact.id))) or 0)
 
+    from .config import get_settings
+    from .retention_stats import contacts_ever_query, registry_ready
+    contacts_ever = (int(await session.scalar(select(contacts_ever_query())) or 0)
+        if await registry_ready(session, get_settings().contact_registry_hmac_key) else None)
+    return {"audience": {"unique_people": int(audience[1]), "bot_subscriptions": int(audience[0]),
+                         "all_contacts": all_contacts}, "audience_owners": int(audience[2]),
+            "contacts_ever": contacts_ever}
+
+
+async def dashboard_activation(session: AsyncSession, as_of: datetime) -> dict[str, Any]:
+    high_activity = int(
+        await session.scalar(
+            select(func.count()).select_from(high_activity_owner_ids(as_of).subquery())
+        ) or 0
+    )
+    with_channel = int(
+        await session.scalar(
+            select(func.count(func.distinct(ManagedBot.owner_id)))
+            .join(Channel, Channel.bot_id == ManagedBot.id)
+            .where(ManagedBot.is_active.is_(True), Channel.is_active.is_(True))
+        ) or 0
+    )
+    with_published = int(
+        await session.scalar(
+            select(func.count(func.distinct(ManagedBot.owner_id)))
+            .join(Channel, Channel.bot_id == ManagedBot.id)
+            .join(ContentFlow, ContentFlow.bot_id == ManagedBot.id)
+            .join(ContentFlowVersion, ContentFlowVersion.flow_id == ContentFlow.id)
+            .where(
+                ManagedBot.is_active.is_(True), Channel.is_active.is_(True), ContentFlow.is_active.is_(True),
+                ContentFlow.kind == "welcome", ContentFlowVersion.status == "published",
+            )
+        ) or 0
+    )
+    # Existence is an owner milestone; do not enumerate their entire delivery history.
+    with_delivery = int(
+        await session.scalar(
+            select(func.count(func.distinct(ManagedBot.owner_id))).where(
+                ManagedBot.is_active.is_(True),
+                or_(completed_delivery_exists(FlowDelivery), completed_delivery_exists(DeliveryHistoryDaily)),
+            )
+        ) or 0
+    )
+    return {"high_activity": high_activity,
+            "funnel": {"with_channel": with_channel, "with_published_welcome": with_published,
+                       "with_completed_delivery": with_delivery}}
+
+
+async def product_dashboard_metrics(
+    session: AsyncSession, *, as_of: datetime, since: datetime, history_rows: list[Any] | None = None,
+    common: dict[str, Any] | None = None,
+) -> dict[str, object]:
+    if common is None:
+        common = {**await dashboard_inventory(session, as_of),
+                  **await dashboard_audience(session), **await dashboard_activation(session, as_of)}
+    week_since = as_of - timedelta(days=7)
     # A refunded invoice was paid before the refund. Use paid_at for gross and
     # refunded_at for outgoing money, so a later refund can make net negative.
     paid_statuses = ("paid", "refunded")
@@ -160,36 +220,6 @@ async def product_dashboard_metrics(
     gross = Decimal(paid[1])
     refund_amount = Decimal(refunded[1])
 
-    # These are current owner milestones, not a reconstructed historical cohort.
-    owner_total = int(await session.scalar(select(func.count(Owner.id))) or 0)
-    with_channel = int(
-        await session.scalar(
-            select(func.count(func.distinct(ManagedBot.owner_id)))
-            .join(Channel, Channel.bot_id == ManagedBot.id)
-            .where(ManagedBot.is_active.is_(True), Channel.is_active.is_(True))
-        ) or 0
-    )
-    with_published = int(
-        await session.scalar(
-            select(func.count(func.distinct(ManagedBot.owner_id)))
-            .join(Channel, Channel.bot_id == ManagedBot.id)
-            .join(ContentFlow, ContentFlow.bot_id == ManagedBot.id)
-            .join(ContentFlowVersion, ContentFlowVersion.flow_id == ContentFlow.id)
-            .where(
-                ManagedBot.is_active.is_(True), Channel.is_active.is_(True), ContentFlow.is_active.is_(True),
-                ContentFlow.kind == "welcome", ContentFlowVersion.status == "published",
-            )
-        ) or 0
-    )
-    # Existence is an owner milestone; do not enumerate their entire delivery history.
-    with_delivery = int(
-        await session.scalar(
-            select(func.count(func.distinct(ManagedBot.owner_id))).where(
-                ManagedBot.is_active.is_(True),
-                or_(completed_delivery_exists(FlowDelivery), completed_delivery_exists(DeliveryHistoryDaily)),
-            )
-        ) or 0
-    )
     if history_rows is None:
         history_rows = await delivery_daily_rows(session, since, as_of)
     delivery_counts: dict[str, int] = {}
@@ -224,18 +254,18 @@ async def product_dashboard_metrics(
     ).all()
 
     return {
-        "bots": {"active": bot_counts.get(True, 0), "inactive": bot_counts.get(False, 0)},
-        "owners_with_bots": owners_with_bots,
-        "high_activity_owners": {"count": high_activity, "threshold": 100, "window_start": week_since.isoformat()},
-        "audience": {"unique_people": int(audience[1]), "bot_subscriptions": int(audience[0]), "all_contacts": all_contacts},
+        "bots": common["bots"],
+        "owners_with_bots": common["owners_with_bots"],
+        "high_activity_owners": {"count": common["high_activity"], "threshold": 100, "window_start": week_since.isoformat()},
+        "audience": common["audience"],
         "payment_metrics": {
             "paid_count": int(paid[0]), "gross_rub": str(gross), "paying_owners": int(paid[2]),
             "refund_count": int(refunded[0]), "refund_rub": str(refund_amount), "net_rub": str(gross - refund_amount),
             "by_provider": {str(provider): {"count": int(count), "gross_rub": str(amount)} for provider, count, amount in providers},
         },
         "activation_funnel": {
-            "owners": owner_total, "with_bot": owners_with_bots, "with_channel": with_channel,
-            "with_published_welcome": with_published, "with_completed_delivery": with_delivery,
+            "owners": common["owners_total"], "with_bot": common["owners_with_bots"],
+            **common["funnel"],
         },
         "delivery_health": {
             "completed": delivery_counts.get("completed", 0), "partial": delivery_counts.get("partial", 0),
@@ -256,28 +286,28 @@ async def product_dashboard_metrics(
 async def legacy_dashboard(
     session: AsyncSession,
     days: int = 30,
+    *, as_of: datetime | None = None, common: dict[str, Any] | None = None,
+    history_rows: list[Any] | None = None,
 ) -> dict[str, object]:
     days = max(7, min(days, 90))
-    as_of = datetime.now(UTC)
+    as_of = as_of or datetime.now(UTC)
     from .dashboard_collect import period
     since = period(days, as_of)
-    owners_total = int(await session.scalar(select(func.count(Owner.id))) or 0)
-    owners_new = int(await session.scalar(select(func.count(Owner.id)).where(Owner.created_at >= since)) or 0)
-    owners_active = int(
-        await session.scalar(select(func.count(Owner.id)).where(Owner.last_seen_at >= since)) or 0
-    )
-    from .private_subscriptions import business_access_condition
-    business_active = int(await session.scalar(select(func.count(Owner.id)).where(
-        business_access_condition(Owner.id, datetime.now(UTC)),
-    )) or 0)
-    bot_count = int(
-        await session.scalar(select(func.count(ManagedBot.id)).where(ManagedBot.is_active.is_(True))) or 0
-    )
-    channel_count = int(
-        await session.scalar(select(func.count(Channel.id)).where(Channel.is_active.is_(True))) or 0
-    )
-    contact_count = int(await session.scalar(select(func.count(Contact.id))) or 0)
-    history_rows = await delivery_daily_rows(session, since, as_of)
+    if common is None:
+        common = {**await dashboard_inventory(session, as_of),
+                  **await dashboard_audience(session), **await dashboard_activation(session, as_of)}
+    owners_total = common["owners_total"]
+    owner_counts = (await session.execute(select(
+        func.count(Owner.id).filter(Owner.created_at >= since),
+        func.count(Owner.id).filter(Owner.last_seen_at >= since),
+    ))).one()
+    owners_new, owners_active = map(int, owner_counts)
+    business_active = common["business_active"]
+    bot_count = common["bots"]["active"]
+    channel_count = common["channels"]
+    contact_count = common["audience"]["all_contacts"]
+    if history_rows is None:
+        history_rows = await delivery_daily_rows(session, since, as_of)
     deliveries: dict[str, int] = {}
     series: dict[Any, dict[str, int]] = {}
     for row in history_rows:
@@ -310,17 +340,15 @@ async def legacy_dashboard(
             .order_by(func.date(Payment.paid_at))
         )
     ).all()
-    commercial_metrics = await live_business_metrics(session)
-    weekly_snapshots = list(
-        (
-            await session.scalars(
-                select(WeeklyBusinessSnapshot)
-                .order_by(WeeklyBusinessSnapshot.week_start.desc())
-                .limit(16)
-            )
-        ).all()
-    )
-    product_metrics = await product_dashboard_metrics(session, as_of=as_of, since=since, history_rows=history_rows)
+    commercial_metrics = common.get("commercial")
+    if commercial_metrics is None:
+        commercial_metrics = await live_business_metrics(session, now=as_of)
+    weekly_snapshots = common.get("weekly_snapshots")
+    if weekly_snapshots is None:
+        weekly_snapshots = list((await session.scalars(
+            select(WeeklyBusinessSnapshot).order_by(WeeklyBusinessSnapshot.week_start.desc()).limit(16)
+        )).all())
+    product_metrics = await product_dashboard_metrics(session, as_of=as_of, since=since, history_rows=history_rows, common=common)
     return {
         "as_of": as_of.isoformat(),
         "period_start": since.isoformat(),

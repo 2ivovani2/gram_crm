@@ -19,7 +19,8 @@ CLIENT_FAILURES = {
     "temporary_address_unavailable", "write_access_unavailable", "bot_missing_approve_permission",
     "chat_not_found", "request_not_pending", "media_too_large", "bot_or_channel_inactive",
 }
-UNKNOWN_FAILURES = {"telegram_bad_request", "TelegramForbiddenError", "TelegramBadRequest"}
+UNKNOWN_FAILURES = {"telegram_bad_request", "TelegramForbiddenError", "TelegramBadRequest",
+                    "telegram_recipient_unavailable"}
 PLATFORM_FAILURES = {
     "object_storage_error", "token_decryption_error", "telegram_temporary_error",
     "operation_context_missing", "delivery_context_missing", "internal_error",
@@ -129,10 +130,13 @@ def normalize_bad_request(exc: Exception) -> str:
                                     "can't parse media json object", "there are no media in the request",
                                     "can't use the media of the specified type in the album",
                                     "can't be used in album", "type of file mismatch")),
-        ("telegram_media_processing_error", ("failed to process video", "failed to process photo")),
+        ("telegram_media_processing_error", ("failed to process video", "failed to process photo",
+                                             "image_process_failed", "video_file_invalid")),
+        ("telegram_recipient_unavailable", ("user_id_invalid", "peer_id_invalid", "chat_write_forbidden")),
         ("telegram_invalid_media", ("wrong file identifier", "wrong remote file identifier",
                                     "failed to get http url content", "media_empty", "photo_invalid_dimensions",
-                                    "file must be non-empty")),
+                                    "file must be non-empty", "photo_content_type_invalid",
+                                    "video_content_type_invalid", "wrong type of the web page content")),
         ("telegram_invalid_text", ("message text is empty", "message is too long", "caption is too long")),
     )
     for reason, markers in known_reasons:

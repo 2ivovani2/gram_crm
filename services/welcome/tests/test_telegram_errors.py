@@ -49,6 +49,10 @@ def test_normalized_error_does_not_leak_dynamic_identifiers() -> None:
     ("Bad Request: can't use the media of the specified type in the album", "telegram_invalid_album"),
     ("Bad Request: failed to process video https://private/file", "telegram_media_processing_error"),
     ("Bad Request: file must be non-empty", "telegram_invalid_media"),
+    ("Bad Request: VIDEO_CONTENT_TYPE_INVALID private", "telegram_invalid_media"),
+    ("Bad Request: PHOTO_CONTENT_TYPE_INVALID private", "telegram_invalid_media"),
+    ("Bad Request: IMAGE_PROCESS_FAILED private", "telegram_media_processing_error"),
+    ("Bad Request: VIDEO_FILE_INVALID private", "telegram_media_processing_error"),
 ])
 def test_outgoing_content_errors_are_not_customer_restrictions(message: str, reason: str) -> None:
     assert normalize_bad_request(BadRequest(message)) == reason
@@ -112,3 +116,10 @@ def test_database_failure_category_handles_wrapped_driver() -> None:
     wrapper.__cause__ = driver
     assert database_failure_category(DBAPIError("secret SQL", {}, wrapper, False)) == "query_cancelled"
     assert database_failure_category(ValueError("private")) == "not_database_error"
+
+
+@pytest.mark.parametrize("message", ["USER_ID_INVALID", "PEER_ID_INVALID", "CHAT_WRITE_FORBIDDEN"])
+def test_bad_request_recipient_codes_do_not_infer_blocking(message: str) -> None:
+    reason = normalize_bad_request(BadRequest("Bad Request: " + message + " secret @private"))
+    assert reason == "telegram_recipient_unavailable"
+    assert delivery_failure_scope(reason) == "unknown"

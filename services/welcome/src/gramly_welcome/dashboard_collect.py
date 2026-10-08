@@ -6,6 +6,7 @@ import asyncio
 import json
 import logging
 import math
+import time
 from datetime import UTC, date, datetime, timedelta
 from typing import Any
 from uuid import uuid4
@@ -20,7 +21,7 @@ from .audience import reachable_contacts
 from .config import get_settings
 from .dashboard_snapshots import snapshot_key
 from .db import build_engine
-from .models import AdImpression, Contact, DashboardSnapshot, ManagedBot
+from .models import AdImpression, Contact, DashboardSnapshot, ManagedBot, WeeklyBusinessSnapshot
 from .queue_metrics import diagnostic_redis
 
 logger = logging.getLogger(__name__)
@@ -100,14 +101,27 @@ async def rows(session: AsyncSession, name: str, params: dict[str, Any]) -> list
     return [dict(row) for row in (await session.execute(text(QUERIES[name]), params)).mappings()]
 
 
-async def sample(session: AsyncSession, product: str, block: str, params: dict[str, Any]) -> dict[str, Any]:
+async def sample(session: AsyncSession, product: str, block: str, params: dict[str, Any],
+                 sources: dict[str, Any] | None = None) -> dict[str, Any]:
+    def source(name: str) -> Any:
+        if sources is None or sources.get(name) is None:
+            raise RuntimeError("Dashboard source unavailable: " + name)
+        return sources[name]
+
+    def history() -> list[Any]:
+        first_day = params["since"].astimezone(ZoneInfo("Europe/Minsk")).date()
+        return [row for row in source("history") if row.day >= first_day]
+
     if block == "users":
         return {
             **(await rows(session, "users", params))[0],
             "series": await rows(session, "new_users", params),
         }
     if block == "usage":
-        series = await rows(session, product + "_series", params)
+        series = ([{"date": row.day, "status": row.status, "value": int(row.count)}
+                   for row in sorted(history(), key=lambda row: (row.day, row.status)) if row.kind == "welcome"]
+                  if product == "hello" and sources is not None
+                  else await rows(session, product + "_series", params))
         usage_totals: dict[tuple[str, str], dict[str, Any]] = {}
         for usage_row in series:
             key = (str(usage_row.get("kind", "")), usage_row["status"])
@@ -117,7 +131,17 @@ async def sample(session: AsyncSession, product: str, block: str, params: dict[s
                 total["kind"] = usage_row["kind"]
                 total["targets"] = total.get("targets", 0) + usage_row["targets"]
         data: dict[str, Any] = {"totals": list(usage_totals.values()), "series": series}
-        if product == "hello":
+        if product == "hello" and sources is not None:
+            inventory, audience = source("inventory"), source("audience")
+            data.update({"bots": inventory["bots"]["active"], "channels": inventory["channels"],
+                         "bot_subscriptions": audience["audience"]["bot_subscriptions"],
+                         "audience": audience["audience"]["unique_people"],
+                         "audience_owners": audience["audience_owners"],
+                         "contacts_current": audience["audience"]["all_contacts"],
+                         "contacts_ever": audience["contacts_ever"]})
+            first_day = params["since"].astimezone(ZoneInfo("Europe/Minsk")).date()
+            data["dialogs"] = [row for row in source("dialogs") if row["date"] >= first_day]
+        elif product == "hello":
             data.update((await rows(session, "hello_inventory", params))[0])
             audience = (await session.execute(select(
                 func.count(Contact.id).label("bot_subscriptions"),
@@ -185,6 +209,11 @@ async def sample(session: AsyncSession, product: str, block: str, params: dict[s
         }
     from .admin_dashboard_metrics import legacy_dashboard
 
+    if sources is not None:
+        common = {**source("inventory"), **source("audience"), **source("activation"),
+                  "commercial": source("commercial"), "weekly_snapshots": source("weekly_snapshots")}
+        return await legacy_dashboard(session, int(params["days"]), as_of=params["until"],
+                                      common=common, history_rows=history())
     return await legacy_dashboard(session, int(params["days"]))
 
 
@@ -194,6 +223,7 @@ async def publish(sessions: Any, redis: Any, key: str, data: dict[str, Any], now
     )
     async with asyncio.timeout(2.5), sessions() as session, session.begin():
         await session.execute(text("SET LOCAL statement_timeout='2s'"))
+        await session.execute(text("SET LOCAL lock_timeout='1s'"))
         await session.execute(
             insert(DashboardSnapshot)
             .values(key=key, payload=data, collected_at=now)
@@ -241,6 +271,48 @@ async def collect_prom(client: httpx.AsyncClient, product: str, hours: int, now:
     return {"series": series, "range_hours": hours}
 
 
+async def collect_sources(sessions: Any, now: datetime) -> dict[str, Any]:
+    """Measure shared facts once; incomplete sources cannot refresh dependent blocks."""
+    from .admin_dashboard_metrics import (
+        dashboard_activation,
+        dashboard_audience,
+        dashboard_inventory,
+        delivery_daily_rows,
+    )
+    from .business_metrics import live_business_metrics
+    from .telegram_errors import database_failure_category
+
+    async def weekly(session: AsyncSession) -> list[Any]:
+        return list(await session.scalars(select(WeeklyBusinessSnapshot)
+            .order_by(WeeklyBusinessSnapshot.week_start.desc()).limit(16)))
+
+    params = {"since": period(90, now), "until": now}
+    phases = {
+        "inventory": lambda session: dashboard_inventory(session, now),
+        "audience": dashboard_audience,
+        "activation": lambda session: dashboard_activation(session, now),
+        "history": lambda session: delivery_daily_rows(session, params["since"], now),
+        "dialogs": lambda session: rows(session, "hello_dialogs", params),
+        "commercial": lambda session: live_business_metrics(session, now=now),
+        "weekly_snapshots": weekly,
+    }
+    sources: dict[str, Any] = {}
+    for phase, query in phases.items():
+        started = time.monotonic()
+        try:
+            async with asyncio.timeout(2.5), sessions() as session, session.begin():
+                await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
+                await session.execute(text("SET LOCAL statement_timeout='2s'"))
+                await session.execute(text("SET LOCAL lock_timeout='1s'"))
+                sources[phase] = await query(session)
+        except Exception as exc:
+            sources[phase] = None
+            logger.warning("Dashboard source stale phase=%s class=%s category=%s elapsed_ms=%d",
+                           phase, type(exc).__name__, database_failure_category(exc),
+                           round((time.monotonic() - started) * 1000))
+    return sources
+
+
 async def collect() -> None:
     # Cold TLS setup in the 200m collector takes longer than the warm worker budget.
     redis: Any = diagnostic_redis(connect_timeout=1)
@@ -254,6 +326,7 @@ async def collect() -> None:
         if not await redis.set(lock, token, nx=True, ex=300):
             return
         now = datetime.now(UTC)
+        sources = await collect_sources(sessions, now)
         for product in ("hello", "view"):
             for days in (7, 30, 90):
                 params = {"since": period(days, now), "until": now, "product": product, "days": days}
@@ -269,7 +342,9 @@ async def collect() -> None:
                                 text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY")
                             )
                             await session.execute(text("SET LOCAL statement_timeout='2s'"))
-                            data = await sample(session, product, block, params)
+                            await session.execute(text("SET LOCAL lock_timeout='1s'"))
+                            data = await sample(session, product, block, params,
+                                                sources if product == "hello" else None)
                             data["period_start"] = params["since"]
                             data["period_end"] = now
                         await publish(sessions, redis, snapshot_key(product, days, block), data, now)
