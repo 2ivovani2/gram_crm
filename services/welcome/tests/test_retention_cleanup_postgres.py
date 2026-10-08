@@ -841,21 +841,21 @@ async def test_contact_membership_fence_preserves_all_refs_registry_and_personal
         return await execute(session, statement, *args, **kwargs)
 
     monkeypatch.setattr(AsyncSession, "execute", measured)
-    async with asyncio.timeout(2.5), store() as session, session.begin():
-        await _retention_limits(session)
-        assert await prune_contacts(session, now, KEY) == 996
-        assert await session.scalar(text("SELECT sum(registered) FROM contact_registry_counter")) == 996
-        assert await session.scalar(text("SELECT count(*) FROM contact WHERE id BETWEEN 10 AND 13")) == 4
-        assert await session.scalar(text("SELECT count(*) FROM channel_membership")) == 399000
-        native = statements[0].compile(dialect=store.kw["bind"].dialect, compile_kwargs={"literal_binds": True})
-        plan = (await session.scalar(text("EXPLAIN (FORMAT JSON) " + str(native))))[0]
-        assert any(node.get("Relation Name") == "channel_membership" and node["Node Type"] == "Index Only Scan"
-                   for node in _plan_nodes(plan["Plan"]))
-        # All ten current FK tables remain guards; only the dominant membership
-        # subquery receives the planner fence.
-        assert str(native).count("OFFSET 0") == 1
-        assert str(native).count("NOT (EXISTS") == 10
-        await session.rollback()
+    for requested, expected in ((1000, 250), (500, 250), (73, 73)):
+        async with asyncio.timeout(2.5), store() as session, session.begin():
+            await _retention_limits(session)
+            assert await prune_contacts(session, now, KEY, limit=requested) == expected
+            assert await session.scalar(text("SELECT sum(registered) FROM contact_registry_counter")) == expected
+            assert await session.scalar(text("SELECT count(*) FROM contact WHERE id BETWEEN 10 AND 13")) == 4
+            assert await session.scalar(text("SELECT count(*) FROM channel_membership")) == 399000
+            native = statements[-1].compile(dialect=store.kw["bind"].dialect, compile_kwargs={"literal_binds": True})
+            plan = (await session.scalar(text("EXPLAIN (FORMAT JSON) " + str(native))))[0]
+            assert any(node.get("Relation Name") == "channel_membership" and node["Node Type"] == "Index Only Scan"
+                       for node in _plan_nodes(plan["Plan"]))
+            # All ten current FK tables remain guards; only membership gets the fence.
+            assert str(native).count("OFFSET 0") == 1
+            assert str(native).count("NOT (EXISTS") == 10
+            await session.rollback()
     async with store() as session:
         assert await session.scalar(text("SELECT count(*) FROM contact")) == 400002
         assert await session.scalar(text("SELECT count(*) FROM contact_registry")) == 0

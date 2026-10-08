@@ -188,7 +188,8 @@ async def prune_contacts(session: AsyncSession, now: datetime, key: str, *, limi
                     *dependencies,
                 )
                 .order_by(Contact.id)
-                .limit(limit)
+                # Referenced prefixes and heap visibility add variable probe work.
+                .limit(min(limit, 250))
                 .with_for_update(of=Contact, skip_locked=True)
             )
         ).all()
