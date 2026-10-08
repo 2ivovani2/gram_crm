@@ -129,6 +129,8 @@ function MiniApp() {
   const [theme,setTheme]=useState<AppTheme>(()=>document.documentElement.dataset.gramlyTheme==="light"?"light":"dark");
   const [ready, setReady] = useState(false); const [error,setError]=useState("");
   const [me,setMe]=useState<any>(null); const [dashboard,setDashboard]=useState<any>(null);
+  const [dashboardError,setDashboardError]=useState(""); const [dashboardBusy,setDashboardBusy]=useState(true);
+  const [dashboardAttempt,setDashboardAttempt]=useState(0);
   const [approvalBot,setApprovalBot]=useState<Bot|null>(null);
   const [bots,setBots]=useState<Bot[]>([]); const [flows,setFlows]=useState<Flow[]>([]);
   const [analytics,setAnalytics]=useState<any>(null); const [partners,setPartners]=useState<any>(null);
@@ -152,9 +154,9 @@ function MiniApp() {
       try {
         const session=await api<{csrf_token:string}>("/session/telegram",{method:"POST",body:JSON.stringify({init_data:tg.initData})});
         setCsrfToken(session.csrf_token);
-        const [identity,summary,botList]=await Promise.all([api<any>("/me"),api<any>("/dashboard"),api<{bots:Bot[]}>("/bots")]);
+        const [identity,botList]=await Promise.all([api<any>("/me"),api<{bots:Bot[]}>("/bots")]);
         if(!active)return;
-        setMe(identity);setDashboard(summary);setBots(botList.bots);
+        setMe(identity);setBots(botList.bots);
         const entry=new URLSearchParams(window.location.search);
         const requestedBot=Number(entry.get("bot_id")||entry.get("bot"));
         setActiveBot(botList.bots.find(bot=>bot.id===requestedBot)?.id||botList.bots[0]?.id||null);
@@ -181,6 +183,16 @@ function MiniApp() {
     void bootstrap();
     return()=>{active=false};
   },[]);
+  const authenticated=me!==null;
+  useEffect(()=>{
+    if(!authenticated)return;
+    let active=true;
+    setDashboardBusy(true);setDashboardError("");
+    void api<any>("/dashboard").then(summary=>{if(active)setDashboard(summary);})
+      .catch(e=>{if(active)setDashboardError(e instanceof Error?e.message:"Статистика временно недоступна.");})
+      .finally(()=>{if(active)setDashboardBusy(false);});
+    return()=>{active=false};
+  },[authenticated,dashboardAttempt]);
   useEffect(()=>{
     const syncTheme=()=>setTheme(tg?.colorScheme === "light" ? "light" : "dark");
     if(tg?.colorScheme)syncTheme();
@@ -215,6 +227,7 @@ function MiniApp() {
   if(subscriptionGate) return <main className="outside"><Logo/><div className="outside-copy"><span className="eyebrow">ОБЯЗАТЕЛЬНАЯ ПОДПИСКА</span><h1>Оставайтесь в курсе обновлений Gramly.</h1><p>Подпишитесь на «{subscriptionGate.title}», затем вернитесь сюда и проверьте подписку. Статус сверяется напрямую с Telegram.</p><a className="button acid" href={subscriptionGate.url}>📣 Подписаться</a><button className="button" onClick={()=>api<{allowed:boolean}>("/news-subscription/check",{method:"POST"}).then(result=>{if(result.allowed)location.reload();else setError("Telegram пока не видит подписку. Подпишитесь и попробуйте снова.")}).catch(e=>setError(e.message))}>🔄 Проверить подписку</button>{error&&<ErrorBox message={error}/>}</div></main>;
   if(error && !me) return <main className="outside"><Logo/><ErrorBox message={error}/><button className="button" onClick={()=>location.reload()}>Повторить</button></main>;
   const firstName=me?.owner?.first_name||"друг";
+  const channelCount=bots.reduce((total,bot)=>total+bot.channels,0);
   return <div className="app-shell mini-app">
     <header className="topbar"><div><span className="topbar-kicker">GRAMLY HELLO</span><strong>Привет, {firstName}</strong></div><div className="account"><span className="account-avatar">{firstName.slice(0,1).toUpperCase()}</span><Status ok={me?.access?.plan === "business"}>{me?.access?.plan_name || "Free"}</Status></div></header>
     <main className="content">{error&&<ErrorBox message={error}/>} {secondaryError&&<ErrorBox message={secondaryError}/>}
@@ -224,7 +237,7 @@ function MiniApp() {
         openTab("Приветствие");
       }} onConnect={templateId=>{const url=`https://t.me/${botUsername}${templateId?`?start=catalog_${templateId}`:""}`;if(tg?.openTelegramLink)tg.openTelegramLink(url);else window.open(url,"_blank","noopener,noreferrer");}}/></>}
       {paymentExpiresAt&&<div className="payment-message" role="timer">Счёт действует ещё <b>{formatCountdown(paymentExpiresAt,paymentClock)}</b></div>}
-      {tab==="Главная"&&<><Card as="section" variant="glass" className="hero-panel wet-panel"><div><span className="eyebrow">СЛЕДУЮЩИЙ ШАГ</span><h1>{!bots.length?"Подключите первого бота.":!(dashboard?.channels||0)?"Добавьте канал.":!flows.length?"Создайте приветствие.":"Приветствие под контролем."}</h1><p>{!bots.length?"Безопасно добавьте токен от BotFather — он хранится только в зашифрованном виде.":!(dashboard?.channels||0)?"Назначьте бота администратором канала и подтвердите подключение.":!flows.length?"Выберите шаблон или соберите сообщение с нуля.":"Проверьте активную цепочку и результаты последних доставок."}</p><Button className="button acid quick-action" onClick={!bots.length?openOwnerBot:()=>openTab((dashboard?.channels||0)?"Приветствие":"Боты")}>{!bots.length?"Подключить бота":!(dashboard?.channels||0)?"Открыть бота":"Настроить приветствие"} <Icon name="arrow"/></Button></div><div className="launch-checklist"><span className={bots.length?"done":""}>1. Бот</span><span className={(dashboard?.channels||0)>0?"done":""}>2. Канал</span><span className={flows.length?"done":""}>3. Приветствие</span><span className={flows.some(f=>f.versions.some(v=>v.status==="published"))?"done":""}>4. Запуск</span></div></Card><Card as="section" variant="glass" className="metrics wet-panel"><Metric label="Боты" value={dashboard?.bots??0}/><Metric label="Каналы" value={dashboard?.channels??0}/><Metric label="Подписчики" value={dashboard?.contacts??0}/><Metric label="Доставлено" value={dashboard?.delivered??0}/></Card></>}
+      {tab==="Главная"&&<><Card as="section" variant="glass" className="hero-panel wet-panel"><div><span className="eyebrow">СЛЕДУЮЩИЙ ШАГ</span><h1>{!bots.length?"Подключите первого бота.":!channelCount?"Добавьте канал.":!flows.length?"Создайте приветствие.":"Приветствие под контролем."}</h1><p>{!bots.length?"Безопасно добавьте токен от BotFather — он хранится только в зашифрованном виде.":!channelCount?"Назначьте бота администратором канала и подтвердите подключение.":!flows.length?"Выберите шаблон или соберите сообщение с нуля.":"Проверьте активную цепочку и результаты последних доставок."}</p><Button className="button acid quick-action" onClick={!bots.length?openOwnerBot:()=>openTab(channelCount?"Приветствие":"Боты")}>{!bots.length?"Подключить бота":!channelCount?"Открыть бота":"Настроить приветствие"} <Icon name="arrow"/></Button></div><div className="launch-checklist"><span className={bots.length?"done":""}>1. Бот</span><span className={channelCount>0?"done":""}>2. Канал</span><span className={flows.length?"done":""}>3. Приветствие</span><span className={flows.some(f=>f.versions.some(v=>v.status==="published"))?"done":""}>4. Запуск</span></div></Card><Card as="section" variant="glass" className="metrics wet-panel"><Metric label="Боты" value={dashboard?.bots??"—"}/><Metric label="Каналы" value={dashboard?.channels??"—"}/><Metric label="Подписчики" value={dashboard?.contacts??"—"}/><Metric label="Доставлено" value={dashboard?.delivered??"—"}/></Card>{dashboardBusy&&<p role="status">Статистика загружается…</p>}{dashboardError&&<div className="note wet-panel"><p role="alert">{dashboard?"Не удалось обновить статистику. Показаны последние загруженные значения.":"Статистика временно недоступна."} {dashboardError}</p><Button className="button ghost" disabled={dashboardBusy} onClick={()=>setDashboardAttempt(value=>value+1)}>Повторить статистику</Button></div>}</>}
       {tab==="Боты"&&approvalBot&&<ChannelApproval bot={approvalBot} onBack={()=>setApprovalBot(null)} onChanged={()=>{api<{bots:Bot[]}>("/bots").then(r=>setBots(r.bots)).catch(e=>setError(e.message));}}/>}
       {tab==="Боты"&&!approvalBot&&<section><div className="section-head"><div><span className="eyebrow">ПОДКЛЮЧЕНИЯ</span><h2>Мои боты</h2></div></div>{!bots.length?<EmptyState title="Здесь появятся ваши боты" text="Откройте GramlyHello, отправьте токен от BotFather и завершите безопасное подключение по подсказкам." action="Подключить первого бота" onAction={openOwnerBot}/>:<div className="bot-list">{bots.map(bot=><Card as="article" variant="glass" className="wet-panel" key={bot.id}><div className="bot-id"><span className="avatar">{bot.display_name.slice(0,1)}</span><div><strong>@{bot.username||bot.display_name}</strong><small>{bot.channels} каналов · {bot.contacts} контактов</small></div></div><p>Автоприём: {bot.approval_channels ?? (bot.auto_approve ? bot.channels : 0)} из {bot.channels} каналов</p><Button className="button ghost" onClick={()=>setApprovalBot(bot)}>Приём заявок</Button><BotAudienceSettings bot={bot} onSaved={enabled=>setBots(current=>current.map(item=>item.id===bot.id?{...item,audience_captcha_enabled:enabled}:item))}/><Status ok={bot.webhook_configured}>{bot.webhook_configured?"Webhook online":"Нужно подключить"}</Status><Button className="button ghost" onClick={()=>{setActiveBot(bot.id);openTab("Приветствие")}}>Приветствие <Icon name="arrow"/></Button></Card>)}</div>}</section>}
       {tab==="Приветствие"&&<section><div className="section-head"><div><span className="eyebrow">ГЛАВНЫЙ СЦЕНАРИЙ</span><h2>Приветствие</h2></div>{bots.length>0&&<select value={activeBot||""} onChange={e=>setActiveBot(Number(e.target.value))}>{bots.map(bot=><option key={bot.id} value={bot.id}>@{bot.username}</option>)}</select>}</div>{!bots.length?<EmptyState title="Сначала подключите бота" text="Приветствие принадлежит конкретному Telegram-боту. Подключение займёт пару минут." action="Перейти к подключению" onAction={openOwnerBot}/>:!flows.length?<EmptyState title="Создайте первое приветствие" text="Начните с готового шаблона или соберите своё сообщение в owner-боте." action="Выбрать шаблон" onAction={()=>openTab("Шаблоны")}/>:<div className="flow-list">{flows.map(flow=><button className="wet-panel" key={flow.id} onClick={()=>setEditor(flow)}><div><span>{flow.kind==="farewell"?"ПРОЩАНИЕ":"ПРИВЕТСТВИЕ"}</span><strong>{flow.name}</strong></div><div><small>{flow.versions.find(v=>v.status==="published")?"Опубликовано":"Черновик"}</small><Icon name="arrow"/></div></button>)}</div>}</section>}

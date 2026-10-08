@@ -66,3 +66,40 @@ test("Mini App follows Telegram theme and keeps all five destinations", async ({
   expect(await page.evaluate(()=>window.chromeColors)).toEqual({header:"#070908",background:"#070908",bottom:"#070908"});
   await page.screenshot({path:"/private/tmp/gramly-miniapp-refresh-dark.png",fullPage:true,animations:"disabled"});
 });
+
+test("dashboard timeout and failure leave bot controls available with explicit missing statistics", async ({page}) => {
+  await page.addInitScript(()=>{window.Telegram={WebApp:{initData:"synthetic",ready(){},expand(){}}};});
+  await page.route("https://fonts.googleapis.com/**",r=>r.fulfill({contentType:"text/css",body:""}));
+  let dashboardRequests=0;let sessionRequests=0;
+  await page.route("**/api/v1/**",r=>{
+    const path=new URL(r.request().url()).pathname.replace("/api/v1","");
+    if(path==="/session/telegram")sessionRequests++;
+    if(path==="/dashboard"){
+      dashboardRequests++;
+      if(dashboardRequests===1)return;
+      if(dashboardRequests===2)return r.fulfill({status:500,json:{detail:"Synthetic dashboard unavailable"}});
+      return r.fulfill({json:{bots:1,channels:1,contacts:12,delivered:7}});
+    }
+    const data={"/session/telegram":{csrf_token:"synthetic"},"/me":{owner:{id:1,first_name:"Тест"},access:{plan_name:"Free"}},"/bots":{bots:[{id:1,username:"testbot",display_name:"Тест",channels:1,contacts:12,webhook_configured:true}]},"/bots/1/flows":{flows:[{id:1,name:"Тестовое приветствие",kind:"welcome",versions:[{id:1,status:"published"}]}]},"/plans":{plans:[]}};
+    return r.fulfill({json:data[path]||{}});
+  });
+  await page.goto(`${process.env.WELCOME_CATALOG_TEST_URL}/app.html`);
+  const nav=page.getByRole("navigation",{name:"Основные разделы"});
+  await expect(nav).toBeVisible({timeout:3000});
+  const initialSessionRequests=sessionRequests;
+  await expect(page.getByRole("heading",{name:"Приветствие под контролем."})).toBeVisible();
+  await expect(page.locator(".metric strong")).toHaveText(["—","—","—","—"]);
+  await nav.getByRole("button",{name:"Ещё",exact:true}).click();
+  await page.getByRole("button",{name:/Боты и каналы/}).click();
+  await expect(page.getByText("@testbot",{exact:true})).toBeVisible();
+  await expect(page.getByRole("button",{name:"Приём заявок",exact:true})).toBeEnabled();
+  await nav.getByRole("button",{name:"Главная",exact:true}).click();
+  await expect(page.getByRole("alert")).toContainText("Сервер отвечает слишком долго",{timeout:15000});
+  await page.getByRole("button",{name:"Повторить статистику",exact:true}).click();
+  await expect(page.getByRole("alert")).toContainText("Synthetic dashboard unavailable");
+  await expect(page.locator(".metric strong")).toHaveText(["—","—","—","—"]);
+  await page.getByRole("button",{name:"Повторить статистику",exact:true}).click();
+  await expect(page.locator(".metric strong")).toHaveText(["1","1","12","7"]);
+  await expect(page.getByRole("alert")).toHaveCount(0);
+  expect(sessionRequests).toBe(initialSessionRequests);
+});
