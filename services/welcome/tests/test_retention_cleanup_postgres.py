@@ -208,17 +208,21 @@ async def test_archive_skips_busy_identity_and_receipt_replay(store: Any) -> Non
 
 
 async def test_inbox_bounded_full_delete_keeps_receipts_atomic_and_live_events(store: Any) -> None:
+    from time import monotonic
+
+    from gramly_welcome.retention_cleanup import INBOX
+
     now = datetime.now(UTC)
     old = now - timedelta(days=9)
     async with store() as session, session.begin():
         await session.execute(text("""INSERT INTO inbox_event
           (id,source_key,update_id,payload,status,attempts,available_at,last_error,received_at,processed_at)
           SELECT n,'bot:1',n,jsonb_build_object('synthetic',repeat(md5(n::text),128)),
-            CASE WHEN n<=400000 THEN 'processing' ELSE 'completed' END,0,:old,'',
-            :old,CASE WHEN n=401003 THEN CAST(:now AS timestamptz) ELSE CAST(:old AS timestamptz) END
-          FROM generate_series(1,401003)n"""), {'now': now, 'old': old})
+            CASE WHEN n<=400001 THEN 'processing' ELSE 'completed' END,0,:old,'',
+            :old,CASE WHEN n=401004 THEN CAST(:now AS timestamptz) ELSE CAST(:old AS timestamptz) END
+          FROM generate_series(1,401004)n"""), {'now': now, 'old': old})
         # A pre-existing longer receipt must not be shortened by compaction.
-        session.add(InboxReceipt(source_key="bot:1", update_id=400001,
+        session.add(InboxReceipt(source_key="bot:1", update_id=400002,
                                  expires_at=now + timedelta(days=190)))
         await session.execute(text("ANALYZE inbox_event"))
     async with asyncio.timeout(2.5), store() as session, session.begin():
@@ -227,7 +231,7 @@ async def test_inbox_bounded_full_delete_keeps_receipts_atomic_and_live_events(s
         assert await session.scalar(select(func.count()).select_from(InboxReceipt)) == 250
         await session.rollback()
     async with store() as session:
-        assert await session.scalar(select(func.count()).select_from(InboxEvent)) == 401003
+        assert await session.scalar(select(func.count()).select_from(InboxEvent)) == 401004
         assert await session.scalar(select(func.count()).select_from(InboxReceipt)) == 1
     for requested, expected in ((1000, 250), (500, 250), (73, 73)):
         async with asyncio.timeout(2.5), store() as session, session.begin():
@@ -235,10 +239,39 @@ async def test_inbox_bounded_full_delete_keeps_receipts_atomic_and_live_events(s
             assert await archive_batch(session, "inbox", now, limit=requested) == expected
     async with store() as session:
         assert await session.scalar(select(func.count()).select_from(InboxReceipt)) == 573
-        assert (await session.get(InboxReceipt, ("bot:1", 400001))).expires_at == now + timedelta(days=190)
+        assert (await session.get(InboxReceipt, ("bot:1", 400002))).expires_at == now + timedelta(days=190)
         assert await session.scalar(select(func.count()).select_from(InboxEvent).where(
-            InboxEvent.status == "processing")) == 400000
-        assert await session.get(InboxEvent, 401003)  # Fresh completion is retained.
+            InboxEvent.status == "processing")) == 400001
+        assert await session.get(InboxEvent, 401004)  # Fresh completion is retained.
+
+    candidate = INBOX.split("WITH candidates AS MATERIALIZED (", 1)[1].split("), removed AS", 1)[0]
+    parameters = {"limit": 250, "cutoff": now - timedelta(days=7)}
+    receipts = 573
+    for expected in (250, 179, 0):
+        async with asyncio.timeout(2.5), store() as session, session.begin():
+            await _retention_limits(session)
+            plan = (await session.scalar(text("EXPLAIN (FORMAT JSON) " + candidate), parameters))[0]
+            assert any(node.get("Index Name") == "ix_inbox_completed_retention"
+                       for node in _plan_nodes(plan["Plan"]))
+            started = monotonic()
+            assert await archive_batch(session, "inbox", now) == expected
+            elapsed = monotonic() - started
+            assert elapsed < 2
+            assert await session.scalar(select(func.count()).select_from(InboxReceipt)) == receipts + expected
+            await session.rollback()
+        async with store() as session:
+            assert await session.scalar(select(func.count()).select_from(InboxReceipt)) == receipts
+        async with asyncio.timeout(2.5), store() as session, session.begin():
+            await _retention_limits(session)
+            assert await archive_batch(session, "inbox", now) == expected
+        receipts += expected
+        print(f"inbox_sparse_full_dml_rows={expected} seconds={elapsed:.4f}")
+    async with store() as session:
+        assert await session.scalar(select(func.count()).select_from(InboxReceipt)) == 1002
+        assert (await session.get(InboxReceipt, ("bot:1", 400002))).expires_at == now + timedelta(days=190)
+        assert await session.scalar(select(func.count()).select_from(InboxEvent).where(
+            InboxEvent.status == "processing")) == 400001
+        assert await session.get(InboxEvent, 401004)
 
 
 async def test_flow_batch_uses_weighted_1000_budget_and_rolls_back_all_counts(

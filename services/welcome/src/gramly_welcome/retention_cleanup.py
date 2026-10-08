@@ -87,7 +87,7 @@ SELECT coalesce(sum(cost),0) FROM weighted WHERE id IN (SELECT id FROM removed)
 INBOX = """
 WITH candidates AS MATERIALIZED (
  SELECT id FROM inbox_event WHERE status='completed' AND coalesce(processed_at,received_at)<:cutoff
- ORDER BY id LIMIT :limit FOR UPDATE SKIP LOCKED
+ ORDER BY coalesce(processed_at,received_at),id LIMIT :limit FOR UPDATE SKIP LOCKED
 ), removed AS (
  DELETE FROM inbox_event e USING candidates c WHERE e.id=c.id
  AND pg_try_advisory_xact_lock(hashtextextended('inbox:'||e.source_key||':'||e.update_id::text,0))
