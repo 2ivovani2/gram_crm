@@ -45,6 +45,46 @@ async def test_terminal_counts_use_shared_cache_without_db(monkeypatch: pytest.M
 
 
 @pytest.mark.asyncio
+async def test_terminal_measurements_use_separate_transactions_and_preserve_failed_refresh(monkeypatch: pytest.MonkeyPatch) -> None:
+    redis = Redis()
+    old = json.dumps({"at": 123, "counts": {"content_operations": 37}})
+    redis.values[queue_metrics.CACHE] = old
+    sessions = []
+
+    class Session:
+        async def __aenter__(self) -> Session:
+            return self
+
+        async def __aexit__(self, *_: object) -> None:
+            pass
+
+        def begin(self) -> Session:
+            return self
+
+        async def execute(self, _: Any) -> None:
+            pass
+
+        async def scalar(self, _: Any) -> int:
+            if len(sessions) == 3:
+                raise TimeoutError()
+            return 9
+
+    def session() -> Session:
+        instance = Session()
+        sessions.append(instance)
+        return instance
+
+    monkeypatch.setattr(queue_metrics, "independent_session", session)
+    with pytest.raises(TimeoutError):
+        await queue_metrics.sample_terminal(redis)
+    assert len(sessions) == 3
+    assert redis.values[queue_metrics.CACHE] == old
+    assert QUEUE_DEPTH.labels("content_operations", "dead")._value.get() == 37
+    assert QUEUE_METRICS_UPDATED.labels("terminal")._value.get() == 123
+    redis.eval.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_failed_sample_does_not_replace_last_good_value(monkeypatch: pytest.MonkeyPatch) -> None:
     QUEUE_DEPTH.labels("content_operations", "actionable").set(37)
     QUEUE_METRICS_UPDATED.labels("active").set(123)

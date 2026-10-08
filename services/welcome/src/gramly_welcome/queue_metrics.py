@@ -57,19 +57,26 @@ async def sample_terminal(redis: Any) -> None:
         return
     try:
         counts = {}
-        async with asyncio.timeout(2.5), independent_session() as session, session.begin():
-            await session.execute(text("SET LOCAL statement_timeout = '2s'"))
-            for name, model, status in (
-                ("events", InboxEvent, "dead"),
-                ("content_operations", DeliveryOperation, "failed"),
-                ("join_activations", JoinRequestActivation, "failed"),
-                ("rotation", RotationRecommendation, "failed"),
-                ("owner_notifications", OwnerNotification, "failed"),
-            ):
-                query = select(func.count()).select_from(model).where(model.status == status)
-                if model is InboxEvent:
-                    query = query.where(InboxEvent.source_key != "view")
-                counts[name] = int(await session.scalar(query) or 0)
+        for name, model, status in (
+            ("events", InboxEvent, "dead"),
+            ("content_operations", DeliveryOperation, "failed"),
+            ("join_activations", JoinRequestActivation, "failed"),
+            ("rotation", RotationRecommendation, "failed"),
+            ("owner_notifications", OwnerNotification, "failed"),
+        ):
+            started = time.monotonic()
+            try:
+                # Each independent measurement keeps its own transaction budget.
+                async with asyncio.timeout(2.5), independent_session() as session, session.begin():
+                    await session.execute(text("SET LOCAL statement_timeout = '2s'"))
+                    query = select(func.count()).select_from(model).where(model.status == status)
+                    if model is InboxEvent:
+                        query = query.where(InboxEvent.source_key != "view")
+                    counts[name] = int(await session.scalar(query) or 0)
+            except Exception as exc:
+                logger.warning("Terminal diagnostics unavailable stage=%s duration_ms=%d class=%s",
+                               name, int((time.monotonic() - started) * 1000), type(exc).__name__)
+                raise
         data = {"at": time.time(), "counts": counts}
         await redis.set(CACHE, json.dumps(data), ex=86400)
         for queue, count in counts.items():
@@ -89,9 +96,9 @@ async def metrics_loop(stopping: asyncio.Event) -> None:
         QUEUE_METRICS_UPDATED.labels(kind)
     try:
         while not stopping.is_set():
-            for sample in (sample_active, lambda: sample_terminal(redis)):
+            for sample, budget in ((sample_active, 3), (lambda: sample_terminal(redis), 14)):
                 try:
-                    async with asyncio.timeout(3):
+                    async with asyncio.timeout(budget):
                         await sample()
                 except Exception as exc:
                     logger.warning("Queue diagnostics unavailable class=%s", type(exc).__name__)
