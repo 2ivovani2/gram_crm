@@ -12,13 +12,14 @@ def business_quote(plan: Plan, months: int) -> dict[str, Any]:
     if months not in BUSINESS_DISCOUNTS:
         raise ValueError("Unsupported Business period")
     discount = BUSINESS_DISCOUNTS[months]
+    referral_base = plan.referral_base_rub or plan.price_rub
     factor = Decimal(months) * (Decimal(100 - discount) / 100)
     return {
         "offer": "business", "months": months, "period_days": months * 30,
         "discount_percent": discount, "recurring": months == 1,
         "rub": str((plan.price_rub * factor).quantize(Decimal("0.01"), ROUND_HALF_UP)) if plan.price_rub else None,
         "xtr": int((Decimal(plan.price_xtr) * factor).quantize(Decimal("1"), ROUND_HALF_UP)) if plan.price_xtr else None,
-        "referral_base_rub": str(((plan.referral_base_rub or plan.price_rub) * factor).quantize(Decimal("0.01"), ROUND_HALF_UP)) if (plan.referral_base_rub or plan.price_rub) else None,
+        "referral_base_rub": str((referral_base * factor).quantize(Decimal("0.01"), ROUND_HALF_UP)) if referral_base else None,
     }
 
 
