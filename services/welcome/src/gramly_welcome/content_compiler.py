@@ -177,7 +177,10 @@ def compile_step(
             raw_items = step_payload.get("items")
             items = raw_items if isinstance(raw_items, list) else []
             item_payload = items[0] if items and isinstance(items[0], dict) else {}
-            if "caption" not in first_payload and "caption" not in item_payload:
+            primary_caption = {**item_payload, **first_payload}
+            mirrors_text = primary_caption.get("caption") == text and (
+                primary_caption.get("caption_entities") or []) == text_payload["entities"]
+            if ("caption" not in first_payload and "caption" not in item_payload) or mirrors_text:
                 first = operations[0]
                 media = [dict(item) for item in first.media]
                 media[0]["payload"] = {k: v for k, v in media[0]["payload"].items()

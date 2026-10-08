@@ -186,3 +186,9 @@ def test_album_text_and_individual_captions_are_not_duplicated() -> None:
         assert operations[0].media[1]["payload"]["caption"] == "Own caption"
         assert operations[1].payload["text"] == payload["text"]
         assert operations[1].payload["entities"] == payload["entities"]
+        # Existing edited messages can mirror the main text in the first file.
+        attachments[0] = AttachmentSpec("photo", "objects/first", payload={
+            "caption": payload["text"], "caption_entities": payload["entities"]})
+        mirrored = compile_step(payload, attachments, keyboard)
+        assert "caption" not in mirrored[0].media[0]["payload"]
+        assert mirrored[0].media[1]["payload"]["caption"] == "Own caption"
