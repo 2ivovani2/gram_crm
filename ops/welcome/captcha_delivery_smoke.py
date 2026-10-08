@@ -118,6 +118,7 @@ async def main():
             assert contact_reachable(bot, fresh)
         async with sessions() as session, session.begin():
             await set_audience_captcha(session, owner_id=1, bot_id=1, enabled=False)
+        async with sessions() as session, session.begin():
             private["message"]["from"]["id"] = 22
             private["message"]["chat"]["id"] = 22
             await process_event(session, InboxEvent(bot_id=1, update_id=4, payload=private))
