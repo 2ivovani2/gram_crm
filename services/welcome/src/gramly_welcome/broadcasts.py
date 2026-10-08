@@ -20,6 +20,7 @@ from .models import (
     Channel,
     Contact,
     EditorMedia,
+    FeatureFlag,
     ManagedBot,
 )
 from .rich_text import validate_rich_text
@@ -244,6 +245,7 @@ class BroadcastContext:
     bot: ManagedBot
     contact: Contact
     operations: list[CompiledOperation]
+    progress_enabled: bool = False
 
 
 async def claim_broadcast_recipients(
@@ -309,7 +311,11 @@ async def load_broadcast_context(
         [_attachment(item) for item in content["attachments"]],
         keyboard,
     )
-    return BroadcastContext(recipient, broadcast, bot, contact, operations)
+    # Activate checkpoints only after every delivery worker is upgraded.
+    # Old workers cannot resume a partially acknowledged operation sequence.
+    progress_enabled = await session.scalar(select(FeatureFlag.enabled).where(
+        FeatureFlag.key == "broadcast_operation_progress")) is True
+    return BroadcastContext(recipient, broadcast, bot, contact, operations, progress_enabled)
 
 
 async def checkpoint_broadcast_operation(

@@ -494,7 +494,7 @@ async def test_broadcast_retry_skips_album_and_rejects_stale_checkpoint(database
         bot = await session.get(ManagedBot, 1)
         contact = await session.get(Contact, 1)
         assert recipient and broadcast and bot and contact
-        return BroadcastContext(recipient, broadcast, bot, contact, operations)
+        return BroadcastContext(recipient, broadcast, bot, contact, operations, True)
 
     class FakeBot:
         async def __aenter__(self) -> FakeBot:

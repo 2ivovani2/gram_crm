@@ -352,10 +352,11 @@ async def _process_broadcast_recipient(
                     storage,
                     first_name=context.contact.first_name,
                 )
-                async with session_factory() as session:
-                    if not await checkpoint_broadcast_operation(session, recipient_id, worker_id,
-                            context.recipient.attempts, index + 1):
-                        return
+                if context.progress_enabled:
+                    async with session_factory() as session:
+                        if not await checkpoint_broadcast_operation(session, recipient_id, worker_id,
+                                context.recipient.attempts, index + 1):
+                            return
     except TelegramRetryAfter as exc:
         await _record_telegram_cooldown(limiter, context.bot.id, int(exc.retry_after))
         async with session_factory() as session:

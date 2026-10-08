@@ -135,7 +135,7 @@ async def main():
         broadcast_ops = compile_step({'type':'text','text':'Broadcast'},[AttachmentSpec('photo',f'synthetic/{i}') for i in range(5)],keyboard)
         async def context(session, recipient_id):
             return BroadcastContext(await session.get(BroadcastRecipient,recipient_id),await session.get(Broadcast,1),
-                await session.get(ManagedBot,1),await session.get(Contact,1),broadcast_ops)
+                await session.get(ManagedBot,1),await session.get(Contact,1),broadcast_ops,True)
         telegram = Telegram()
         telegram.fail_text=True
         limiter=SimpleNamespace(acquire=AsyncMock(return_value=True),block_bot=AsyncMock())
