@@ -30,6 +30,7 @@ for(const width of [390,1440])test(`private invoices retain data on error ${widt
  await page.setViewportSize({width,height:932});let fail=false;
  await page.route("https://fonts.googleapis.com/**",r=>r.fulfill({contentType:"text/css",body:""}));
  await page.route("**/api/admin/v1/**",r=>{const p=new URL(r.request().url()).pathname;
+  if(p.endsWith("/payments"))return r.fulfill({json:{items:[],total:0,page:1,page_size:25,summary:{}}});
   if(p.endsWith("/private-subscriptions"))return fail?r.fulfill({status:503,json:{detail:"Ошибка чтения"}}):r.fulfill({json:{total:1,page:1,page_size:25,summary:{active:1},items:[{owner:{id:1,name:"Тестовый клиент",telegram_id:1,username:"synthetic"},subscription:{status:"active",ends_at:"2026-12-01T00:00:00Z",renewal_enabled:true},last_payment_id:7,manager_notification_status:"failed"}]}});
   if(p.endsWith("/private-subscriptions/1"))return r.fulfill({json:{subscription:{},payments:[],notifications:[{id:1,status:"failed",recipient:"manager",created_at:"2026-10-08T00:00:00Z",attempts:12}]}});
   return r.fulfill({json:null});
