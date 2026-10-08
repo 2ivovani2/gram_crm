@@ -16,7 +16,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_asyn
 from gramly_welcome import audience_backfill
 from gramly_welcome.app_api import CurrentWebUser, audience, audience_export
 from gramly_welcome.audience import answer_challenge, contact_reachable, reachable_contacts
-from gramly_welcome.broadcasts import launch_broadcast, save_broadcast
+from gramly_welcome.broadcasts import claim_broadcast_recipients, launch_broadcast, save_broadcast
 from gramly_welcome.models import (
     BroadcastRecipient,
     Channel,
@@ -156,8 +156,8 @@ async def test_worker_rechecks_stop_after_limiter_wait(
         await launch_broadcast(s, owner_id=owner_id, broadcast_id=broadcast.id, scheduled_at=None)
         recipient = await s.scalar(select(BroadcastRecipient).where(BroadcastRecipient.broadcast_id == broadcast.id))
         assert recipient is not None
-        recipient.status, recipient.lease_owner = "processing", "test"
-        await s.commit()
+        claimed = await claim_broadcast_recipients(s, worker_id="test", limit=1, lease_seconds=60)
+        assert [row.id for row in claimed] == [recipient.id]
 
     async def acquire(*_args: object, **_kwargs: object) -> bool:
         async with sessions() as s:
