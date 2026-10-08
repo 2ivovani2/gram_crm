@@ -121,11 +121,11 @@ async def transfer_bot(
     await session.flush()
     moved: dict[str, int] = {}
     for model in TRANSFERRED_OWNER_MODELS:
-        result = await session.execute(
-            update(model)
-            .where(model.bot_id == bot.id, model.owner_id == source_owner_id)
-            .values(owner_id=target_owner_id)
-        )
+        statement = update(model).where(model.bot_id == bot.id, model.owner_id == source_owner_id)
+        if model is DeliveryJob:
+            # Terminal queue copies keep provenance and their retention timestamp.
+            statement = statement.where(DeliveryJob.status.in_(("pending", "signaled", "processing", "retry")))
+        result = await session.execute(statement.values(owner_id=target_owner_id))
         moved[model.__tablename__] = int(cast(CursorResult[Any], result).rowcount or 0)
 
     bot.owner_id = target_owner_id

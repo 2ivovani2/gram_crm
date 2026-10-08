@@ -72,6 +72,21 @@ async def test_bot_transfer_moves_product_state_and_keeps_credentials(monkeypatc
                 next_attempt_at=datetime.now(UTC), dedupe_key=f"transfer-test:{suffix}",
             )
             session.add(job)
+            active_jobs = [DeliveryJob(
+                source_kind="transfer-active-test", source_id=suffix + offset,
+                owner_id=source.id, bot_id=bot.id, chat_id=None, lane="urgent", priority=0,
+                status=status, due_at=datetime.now(UTC), next_attempt_at=datetime.now(UTC),
+                dedupe_key=f"transfer-active:{suffix}:{status}",
+            ) for offset, status in enumerate(("signaled", "processing", "retry"), start=1)]
+            session.add_all(active_jobs)
+            terminal_at = datetime.now(UTC) - timedelta(days=8)
+            terminal_jobs = [DeliveryJob(
+                source_kind="transfer-test", source_id=suffix + offset, owner_id=source.id, bot_id=bot.id,
+                chat_id=None, lane="urgent", priority=0, status=status, due_at=terminal_at,
+                next_attempt_at=terminal_at, dedupe_key=f"transfer-terminal:{suffix}:{status}",
+                updated_at=terminal_at,
+            ) for offset, status in enumerate(("completed", "failed", "cancelled"), start=1)]
+            session.add_all(terminal_jobs)
             await session.commit()
 
             result = await transfer_bot(
@@ -93,6 +108,14 @@ async def test_bot_transfer_moves_product_state_and_keeps_credentials(monkeypatc
             assert draft.owner_id == target.id
             assert broadcast.owner_id == target.id
             assert job.owner_id == target.id
+            assert result.moved["delivery_job"] == 4
+            for active_job in active_jobs:
+                await session.refresh(active_job)
+                assert active_job.owner_id == target.id
+            for terminal_job in terminal_jobs:
+                await session.refresh(terminal_job)
+                assert terminal_job.owner_id == source.id
+                assert terminal_job.updated_at == terminal_at
             assert bot.webhook_secret == "webhook" and bot.path_secret == "path"
             target_notice = await session.scalar(select(OwnerNotification).where(
                 OwnerNotification.owner_id == target.id, OwnerNotification.kind == "bot_transfer"))
@@ -101,7 +124,7 @@ async def test_bot_transfer_moves_product_state_and_keeps_credentials(monkeypatc
                 return {"webhook": {"status": "ok"}, "administrators": {}}
             monkeypatch.setattr("gramly_welcome.transfer_preflight.live_transfer_checks", fake_live_checks)
             preview = await transfer_preview(session, bot, Settings())
-            assert preview["pending_jobs"] == 1
+            assert preview["pending_jobs"] == 4
             assert preview["webhook"]["status"] == "ok"
             assert len(
                 list(
