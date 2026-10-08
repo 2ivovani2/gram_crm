@@ -30,8 +30,8 @@ AD_FLAG = "welcome_advertising"
 class AdvertisingStep(CatalogStep):
     @model_validator(mode="after")
     def single_step(self) -> AdvertisingStep:
-        if self.delay_after_seconds or len(self.attachments) > 3:
-            raise ValueError("Реклама содержит одно сообщение, максимум три файла и не имеет задержки")
+        if len(self.attachments) > 3:
+            raise ValueError("Реклама содержит одно сообщение, максимум три файла")
         if self.payload.get("sequence") is not None or self.payload.get("items") is not None:
             raise ValueError("Составные сообщения не поддерживаются в рекламе")
         for media in self.attachments:
@@ -53,6 +53,7 @@ class AdvertisingStep(CatalogStep):
 class ScheduledAd:
     impression: AdImpression
     operations: list[CompiledOperation]
+    delay_seconds: int = 0
 
 
 # Keep the old text/CTA reader for historical creatives and old tracking links.

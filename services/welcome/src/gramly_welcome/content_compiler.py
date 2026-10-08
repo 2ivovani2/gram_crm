@@ -95,19 +95,18 @@ def _split_media(media: list[dict[str, Any]]) -> list[CompiledOperation]:
 
 
 def _attach_keyboard(
-    operations: list[CompiledOperation], keyboard: dict[str, Any]
+    operations: list[CompiledOperation], keyboard: dict[str, Any],
+    text_payload: dict[str, Any] | None = None,
 ) -> list[CompiledOperation]:
     if not operations:
         return operations
     last = operations[-1]
     if last.operation_type == "media_group":
-        detached = last.media[-1]
-        remaining = last.media[:-1]
-        if len(remaining) == 1:
-            operations[-1] = _single_operation(remaining[0])
-        else:
-            operations[-1] = CompiledOperation(last.operation_type, last.payload, remaining)
-        operations.append(_single_operation(detached))
+        # sendMediaGroup has no reply_markup. Keep the entire album and put
+        # its buttons in a separately retryable text operation.
+        operations.append(CompiledOperation("text", text_payload or {
+            "type": "text", "text": "Ссылки к сообщению",
+        }, []))
         last = operations[-1]
     operations[-1] = CompiledOperation(
         last.operation_type,
@@ -165,4 +164,23 @@ def compile_step(
         item_payloads = _payloads_for_attachments(step_payload, attachments)
         media = [attachment.as_media(item_payloads[index]) for index, attachment in enumerate(attachments)]
         operations = _split_media(media)
-    return _attach_keyboard(operations, keyboard) if keyboard else operations
+    text_payload = None
+    if keyboard and operations and operations[-1].operation_type == "media_group" and not isinstance(sequence, list):
+        text = step_payload.get("text") or step_payload.get("caption")
+        if text:
+            text_payload = {"type": "text", "text": text,
+                "entities": step_payload.get("entities") or step_payload.get("caption_entities") or [],
+                "link_preview_enabled": step_payload.get("link_preview_enabled", False)}
+            # Remove only the caption synthesized from the step, preserving
+            # independently authored attachment captions and their entities.
+            first_payload = attachments[0].payload or {}
+            items = step_payload.get("items") or []
+            item_payload = items[0] if items and isinstance(items[0], dict) else {}
+            if "caption" not in first_payload and "caption" not in item_payload:
+                first = operations[0]
+                media = [dict(item) for item in first.media]
+                media[0]["payload"] = {k: v for k, v in media[0]["payload"].items()
+                    if k not in {"caption", "caption_entities"}}
+                payload = dict(first.payload) if first.operation_type == "media_group" else media[0]["payload"]
+                operations[0] = CompiledOperation(first.operation_type, payload, media)
+    return _attach_keyboard(operations, keyboard, text_payload) if keyboard else operations
