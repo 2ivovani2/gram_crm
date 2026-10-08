@@ -1,9 +1,11 @@
 from __future__ import annotations
 
+import ast
 import asyncio
 import os
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from pathlib import Path
 from typing import Any
 from uuid import uuid4
 
@@ -28,10 +30,11 @@ from gramly_welcome.models import (
     InboxEvent,
     InboxReceipt,
     JoinRequest,
+    JoinRequestActivation,
     ManagedBot,
     Owner,
 )
-from gramly_welcome.retention_cleanup import archive_batch, prune_contacts
+from gramly_welcome.retention_cleanup import archive_batch, prune_contacts, prune_terminal
 from gramly_welcome.retention_stats import backfill_contact_registry, contacts_ever_query
 
 DATABASE_URL = os.getenv("WELCOME_TEST_DATABASE_URL")
@@ -541,3 +544,70 @@ async def test_partitioned_job_history_ctid_is_bounded_by_partition(store: Any) 
         assert await session.get(JobReceipt, "delivery_operation:101") is None
         assert await archive_batch(session, "job_history", now, limit=1) == 1
         assert await session.get(JobReceipt, "delivery_operation:101")
+
+
+async def test_join_batches_keep_trigger_budget_lower_limits_and_atomic_history(store: Any) -> None:
+    now = datetime.now(UTC)
+    old = now - timedelta(days=9)
+    migration = ast.parse((Path(__file__).parents[1] / "alembic/versions/0032_delivery_jobs.py").read_text())
+    trigger = next(node.value for node in ast.walk(migration)
+                   if isinstance(node, ast.Constant) and isinstance(node.value, str)
+                   and "CREATE FUNCTION gramly_sync_delivery_job()" in node.value)
+    # Exercise the released DELETE branch, including its indexed terminal guard
+    # and advisory lock. No test-only timing delays stand in for trigger work.
+    trigger = trigger.replace("source_kind=TG_TABLE_NAME AND source_id=OLD.id",
+        'source_kind=TG_TABLE_NAME::text COLLATE "default" AND source_id=OLD.id '
+        "AND status NOT IN ('completed','failed','cancelled')")
+    trigger = trigger.replace("IF TG_OP = 'DELETE' THEN",
+        "PERFORM pg_advisory_xact_lock(hashtextextended('job:' || TG_TABLE_NAME::text || ':' || "
+        "CASE WHEN TG_OP='DELETE' THEN OLD.id ELSE NEW.id END::text,0)); IF TG_OP = 'DELETE' THEN")
+    async with store() as session, session.begin():
+        await session.execute(text("""INSERT INTO join_request
+          (id,bot_id,channel_id,contact_id,telegram_update_id,status,delay_snapshot_seconds,
+           attempts,error,created_at,processed_at)
+          SELECT n,1,1,1,n,'approved',0,0,'',:old,:old FROM generate_series(1,4000)n"""), {"old": old})
+        await session.execute(text("""INSERT INTO delivery_job
+          (id,source_kind,source_id,lane,priority,status,due_at,next_attempt_at,
+           attempts,dedupe_key,error_code,created_at,updated_at)
+          SELECT n,CASE WHEN n<=4000 THEN 'join_request' ELSE 'synthetic_other' END,n,
+          'standard',100,CASE WHEN n=1 THEN 'processing' ELSE 'completed' END,
+          :old,:old,0,'synthetic-'||n,'',:old,:old FROM generate_series(1,10000)n"""), {"old": old})
+        session.add(JoinRequestActivation(id=1, public_id=uuid4(), join_request_id=2,
+            bot_id=1, contact_id=1, token_digest="synthetic", status="pending", due_at=old, expires_at=old))
+        await session.flush()
+        await session.execute(text("UPDATE join_request SET status='pending' WHERE id=3"))
+        await session.execute(text("UPDATE join_request SET processed_at=:now WHERE id=4"), {"now": now})
+        await session.execute(text(trigger))
+        await session.execute(text("CREATE TRIGGER trg_join_request_deleted_job AFTER DELETE ON join_request "
+                                   "FOR EACH ROW EXECUTE FUNCTION gramly_sync_delivery_job()"))
+        for table in ("join_request", "join_request_activation", "delivery_job"):
+            await session.execute(text("ANALYZE " + table))
+
+    async def configure(session: Any) -> None:
+        await session.execute(text("SET LOCAL statement_timeout='2s'"))
+        await session.execute(text("SET LOCAL lock_timeout='1s'"))
+        for option in ("jit", "enable_hashjoin", "enable_mergejoin", "enable_material"):
+            await session.execute(text("SET LOCAL " + option + "=off"))
+
+    for requested, expected in ((1000, 250), (500, 250), (73, 73)):
+        async with asyncio.timeout(2.5), store() as session, session.begin():
+            await configure(session)
+            assert await prune_terminal(session, "join_request", now, limit=requested) == expected
+            assert await session.scalar(text("SELECT sum(count) FROM legacy_history_daily")) == expected
+            await session.rollback()
+        async with store() as session:
+            assert await session.scalar(text("SELECT count(*) FROM join_request")) == 4000
+            assert await session.scalar(text("SELECT count(*) FROM legacy_history_daily")) == 0
+
+    # The existing five-round ceiling remains five bounded units, not a retry loop.
+    for _ in range(5):
+        async with asyncio.timeout(2.5), store() as session, session.begin():
+            await configure(session)
+            assert await prune_terminal(session, "join_request", now) == 250
+    async with store() as session:
+        assert await session.scalar(text("SELECT count(*) FROM join_request")) == 2750
+        assert await session.scalar(text("SELECT sum(count) FROM legacy_history_daily")) == 1250
+        assert await session.scalar(text("SELECT count(*) FROM join_request WHERE id<=4")) == 4
+        assert await session.get(JoinRequestActivation, 1)
+        assert await session.scalar(text("SELECT count(*) FROM delivery_job")) == 10000
+        assert await session.scalar(text("SELECT count(*) FROM delivery_job WHERE updated_at<>:old"), {"old": old}) == 0

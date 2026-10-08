@@ -12,12 +12,17 @@ from .db import independent_session
 from .models import EditorMedia
 from .storage import ObjectStorage
 
+# Plan the operation reference set at its full cost. A direct EXISTS can favor
+# a cheap first match and scan the entire history when the key is absent.
 REFERENCE_SQL = """
+WITH operation_reference AS MATERIALIZED (
+    SELECT 1 FROM delivery_operation WHERE media @> CAST(:media AS jsonb)
+)
 SELECT EXISTS(SELECT 1 FROM content_attachment WHERE storage_key=:key)
     OR EXISTS(SELECT 1 FROM welcome_media WHERE storage_key=:key)
     OR EXISTS(SELECT 1 FROM welcome_draft_media WHERE storage_key=:key)
     OR EXISTS(SELECT 1 FROM broadcast WHERE content @> CAST(:broadcast AS jsonb))
-    OR EXISTS(SELECT 1 FROM delivery_operation WHERE media @> CAST(:media AS jsonb))
+    OR EXISTS(SELECT 1 FROM operation_reference)
     OR EXISTS(SELECT 1 FROM owner_control_state WHERE strpos(storage::text, :key)>0)
 """
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import importlib.util
+import json
 import os
 import uuid
 from datetime import UTC, datetime, timedelta
@@ -16,10 +17,71 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
+from gramly_welcome.media_cleanup import REFERENCE_SQL
 from gramly_welcome.retention_cleanup import TERMINAL_REFERENCES, prune_terminal
 
 URL = os.getenv("WELCOME_TEST_DATABASE_URL")
 pytestmark = pytest.mark.skipif(not URL, reason="Isolated PostgreSQL required")
+
+
+async def test_media_reference_uses_gin_when_exists_underestimates_absent_key_scan() -> None:
+    assert URL
+    schema = "media_exists_" + uuid.uuid4().hex
+    admin = create_async_engine(URL)
+    async with admin.begin() as connection:
+        await connection.execute(text(f"CREATE SCHEMA {schema}"))
+    engine = create_async_engine(URL, pool_size=1, max_overflow=0,
+                                 connect_args={"server_settings": {"search_path": schema}})
+    try:
+        async with engine.begin() as connection:
+            for table in ("content_attachment", "welcome_media", "welcome_draft_media"):
+                await connection.execute(text(f"CREATE TABLE {table}(storage_key text)"))
+            await connection.execute(text("CREATE TABLE broadcast(content jsonb)"))
+            await connection.execute(text("CREATE TABLE owner_control_state(storage jsonb)"))
+            await connection.execute(text("CREATE TABLE delivery_operation(id bigint PRIMARY KEY,media jsonb,status text)"))
+            await connection.execute(text("""INSERT INTO delivery_operation
+              SELECT n,jsonb_build_array(jsonb_build_object('storage_key','synthetic-'||n)),
+                (ARRAY['scheduled','processing','retry','sent','failed','cancelled'])[1+n%6]
+              FROM generate_series(1,300000) n"""))
+            await connection.execute(text("CREATE INDEX ix_delivery_operation_media_gin ON delivery_operation USING gin(media jsonb_path_ops)"))
+            # High-cardinality JSON descriptors may have no useful frequency
+            # statistics. EXISTS then favors a cheap first hit that never comes.
+            await connection.execute(text("ALTER TABLE delivery_operation ALTER COLUMN media SET STATISTICS 0"))
+            await connection.execute(text("ANALYZE delivery_operation"))
+
+        def nodes(node: dict[str, Any]) -> list[dict[str, Any]]:
+            return [node] + [item for child in node.get("Plans", []) for item in nodes(child)]
+
+        parameters = {"key": "absent", "broadcast": json.dumps({"attachments": [{"storage_key": "absent"}]}),
+                      "media": json.dumps([{"storage_key": "absent"}])}
+        native = "SELECT EXISTS(SELECT 1 FROM delivery_operation WHERE media @> CAST(:media AS jsonb))"
+        async with asyncio.timeout(2.5), engine.begin() as connection:
+            await connection.execute(text("SET TRANSACTION READ ONLY"))
+            await connection.execute(text("SET LOCAL statement_timeout='2s'"))
+            await connection.execute(text("SET LOCAL lock_timeout='1s'"))
+            await connection.execute(text("SET LOCAL jit=off"))
+            native_plan = (await connection.scalar(text("EXPLAIN (FORMAT JSON) " + native), parameters))[0]
+            assert any(node.get("Relation Name") == "delivery_operation" and node["Node Type"] == "Seq Scan"
+                       for node in nodes(native_plan["Plan"]))
+            improved = (await connection.scalar(text(
+                "EXPLAIN (ANALYZE,BUFFERS,TIMING OFF,FORMAT JSON) " + REFERENCE_SQL
+            ), parameters))[0]
+            assert any(node.get("Index Name") == "ix_delivery_operation_media_gin"
+                       for node in nodes(improved["Plan"]))
+            assert await connection.scalar(text(REFERENCE_SQL), parameters) is False
+            # Every delivery state remains a protective reference; an absent
+            # object must remain removable. Neither caller may ignore terminals.
+            for value in range(1, 7):
+                key = "synthetic-" + str(value)
+                parameters = {"key": key, "broadcast": json.dumps({"attachments": [{"storage_key": key}]}),
+                              "media": json.dumps([{"storage_key": key}])}
+                assert await connection.scalar(text(REFERENCE_SQL), parameters) is True
+            print(f"synthetic_rows=300000 absent_key_gin_ms={improved['Execution Time']:.3f}")
+    finally:
+        await engine.dispose()
+        async with admin.begin() as connection:
+            await connection.execute(text(f"DROP SCHEMA {schema} CASCADE"))
+        await admin.dispose()
 
 
 async def test_media_index_recovers_invalid_build_and_covers_all_delivery_states() -> None:

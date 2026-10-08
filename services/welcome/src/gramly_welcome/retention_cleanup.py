@@ -215,6 +215,10 @@ TERMINAL_REFERENCES = {
 
 
 async def prune_terminal(session: AsyncSession, category: str, now: datetime, *, limit: int = 1000) -> int:
+    # Keep cumulative FK/scheduler-trigger work within the existing SQL budget.
+    # This smaller unit mitigates timeouts; it does not diagnose their cause.
+    if category == "join_request":
+        limit = min(limit, 250)
     condition = TERMINAL_REFERENCES[category]
     # Preserve source/job disagreements; cleanup cannot decide uncertain work.
     job = " AND NOT EXISTS(SELECT 1 FROM delivery_job j WHERE j.source_kind=:category AND j.source_id=r.id AND j.status NOT IN ('completed','failed','cancelled'))"
