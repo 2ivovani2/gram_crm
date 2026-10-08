@@ -577,6 +577,9 @@ async def test_join_batches_keep_trigger_budget_lower_limits_and_atomic_history(
         await session.flush()
         await session.execute(text("UPDATE join_request SET status='pending' WHERE id=3"))
         await session.execute(text("UPDATE join_request SET processed_at=:now WHERE id=4"), {"now": now})
+        await session.execute(text("""UPDATE join_request SET status='failed',error=
+          (ARRAY['telegram_temporary_error','internal_error','uncertain','sending_uncertain'])[id-4]
+          WHERE id BETWEEN 5 AND 8"""))
         await session.execute(text(trigger))
         await session.execute(text("CREATE TRIGGER trg_join_request_deleted_job AFTER DELETE ON join_request "
                                    "FOR EACH ROW EXECUTE FUNCTION gramly_sync_delivery_job()"))
@@ -607,7 +610,7 @@ async def test_join_batches_keep_trigger_budget_lower_limits_and_atomic_history(
     async with store() as session:
         assert await session.scalar(text("SELECT count(*) FROM join_request")) == 2750
         assert await session.scalar(text("SELECT sum(count) FROM legacy_history_daily")) == 1250
-        assert await session.scalar(text("SELECT count(*) FROM join_request WHERE id<=4")) == 4
+        assert await session.scalar(text("SELECT count(*) FROM join_request WHERE id<=8")) == 8
         assert await session.get(JoinRequestActivation, 1)
         assert await session.scalar(text("SELECT count(*) FROM delivery_job")) == 10000
         assert await session.scalar(text("SELECT count(*) FROM delivery_job WHERE updated_at<>:old"), {"old": old}) == 0

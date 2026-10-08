@@ -204,7 +204,7 @@ async def prune_contacts(session: AsyncSession, now: datetime, key: str, *, limi
 # pruned child-first; old rotation impressions and completed captcha proofs stay.
 TERMINAL_REFERENCES = {
     "join_request_activation": "status IN ('expired','granted','failed','approved_without_activation') AND expires_at<:cutoff AND coalesce(granted_at,sent_at,expires_at)<:cutoff AND error NOT IN ('telegram_temporary_error','internal_error','uncertain','sending_uncertain')",
-    "join_request": "status IN ('approved','joined','failed') AND coalesce(processed_at,created_at)<:cutoff AND welcome_delivery_id IS NULL AND NOT EXISTS(SELECT 1 FROM join_request_activation a WHERE a.join_request_id=r.id)",
+    "join_request": "status IN ('approved','joined','failed') AND coalesce(processed_at,created_at)<:cutoff AND error NOT IN ('telegram_temporary_error','internal_error','uncertain','sending_uncertain') AND welcome_delivery_id IS NULL AND NOT EXISTS(SELECT 1 FROM join_request_activation a WHERE a.join_request_id=r.id)",
     "client_message": "status IN ('sent','failed','cancelled') AND coalesce(sent_at,due_at)<:cutoff AND error NOT IN ('telegram_temporary_error','internal_error','uncertain','sending_uncertain')",
     "greeting_delivery": "status IN ('sent','failed','cancelled') AND coalesce(sent_at,created_at)<:cutoff AND error NOT IN ('telegram_temporary_error','internal_error','uncertain','sending_uncertain')",
     "subscriber_challenge": "status IN ('pending','expired','failed') AND expires_at<:cutoff",
