@@ -479,7 +479,7 @@ async def dashboard(user: CurrentUserDep, session: SessionDep) -> dict[str, obje
         )
         or 0
     )
-    history = delivery_history()
+    history = delivery_history(owner_id=owner_id)
     deliveries = (
         await session.execute(
             select(
@@ -487,8 +487,6 @@ async def dashboard(user: CurrentUserDep, session: SessionDep) -> dict[str, obje
                 func.coalesce(func.sum(history.c.count).filter(history.c.status == "completed"), 0),
                 func.coalesce(func.sum(history.c.count).filter(history.c.status.in_(("failed", "partial"))), 0),
             )
-            .join(ManagedBot, ManagedBot.id == history.c.bot_id)
-            .where(ManagedBot.owner_id == owner_id)
         )
     ).one()
     contacts = int(
@@ -1548,21 +1546,17 @@ async def rotation_priority(
 @router.get("/analytics")
 async def analytics(user: CurrentUserDep, session: SessionDep) -> dict[str, object]:
     owner_id = user.auth.owner.id
-    history = delivery_history()
-    operation_rows = operation_history()
+    history = delivery_history(owner_id=owner_id)
+    operation_rows = operation_history(owner_id=owner_id)
     deliveries = (
         await session.execute(
             select(history.c.status, func.sum(history.c.count))
-            .join(ManagedBot, ManagedBot.id == history.c.bot_id)
-            .where(ManagedBot.owner_id == owner_id)
             .group_by(history.c.status)
         )
     ).all()
     operations = (
         await session.execute(
             select(operation_rows.c.status, func.sum(operation_rows.c.count))
-            .join(ManagedBot, ManagedBot.id == operation_rows.c.bot_id)
-            .where(ManagedBot.owner_id == owner_id)
             .group_by(operation_rows.c.status)
         )
     ).all()

@@ -108,6 +108,7 @@ def contacts_ever_query(owner_id: int | None = None) -> ScalarSelect[int]:
 
 def delivery_history(
     since: datetime | None = None, until: datetime | None = None, *, include_expired: bool = False,
+    owner_id: int | None = None,
 ) -> Subquery:
     """One count per live chain plus permanent numeric bins (Minsk days)."""
     expired = FlowDelivery.retention_expired_window | exists(select(DeliveryOperation.id).where(
@@ -126,6 +127,10 @@ def delivery_history(
         DeliveryHistoryDaily.day, DeliveryHistoryDaily.status, DeliveryHistoryDaily.count,
         DeliveryHistoryDaily.kind, DeliveryHistoryDaily.expired_window_count,
     )
+    if owner_id is not None:
+        owned_bots = select(ManagedBot.id).where(ManagedBot.owner_id == owner_id)
+        live = live.where(FlowDelivery.bot_id.in_(owned_bots))
+        archived = archived.where(DeliveryHistoryDaily.bot_id.in_(owned_bots))
     if since is not None:
         live = live.where(FlowDelivery.created_at >= since)
         archived = archived.where(DeliveryHistoryDaily.day >= since.astimezone(ZoneInfo("Europe/Minsk")).date())
@@ -135,7 +140,9 @@ def delivery_history(
     return union_all(live, archived).subquery("delivery_history")
 
 
-def operation_history(since: datetime | None = None, until: datetime | None = None) -> Subquery:
+def operation_history(
+    since: datetime | None = None, until: datetime | None = None, *, owner_id: int | None = None,
+) -> Subquery:
     live = select(
         FlowDelivery.bot_id, FlowDelivery.channel_id, FlowDelivery.version_id,
         func.date(func.timezone("Europe/Minsk", FlowDelivery.created_at)).label("day"),
@@ -146,6 +153,10 @@ def operation_history(since: datetime | None = None, until: datetime | None = No
         DeliveryOperationHistoryDaily.version_id, DeliveryOperationHistoryDaily.day,
         DeliveryOperationHistoryDaily.status, DeliveryOperationHistoryDaily.count,
     )
+    if owner_id is not None:
+        owned_bots = select(ManagedBot.id).where(ManagedBot.owner_id == owner_id)
+        live = live.where(FlowDelivery.bot_id.in_(owned_bots))
+        archived = archived.where(DeliveryOperationHistoryDaily.bot_id.in_(owned_bots))
     if since is not None:
         live = live.where(FlowDelivery.created_at >= since)
         archived = archived.where(DeliveryOperationHistoryDaily.day >= since.astimezone(ZoneInfo("Europe/Minsk")).date())

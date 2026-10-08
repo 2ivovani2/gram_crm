@@ -40,6 +40,7 @@ from gramly_welcome.retention_stats import (
     contact_digest,
     contacts_ever_query,
     delivery_history,
+    operation_history,
     register_contacts,
     registry_ready,
 )
@@ -185,6 +186,20 @@ async def test_archived_counts_minsk_boundaries_and_sent_links_survive(
         operation = DeliveryOperation(flow_delivery_id=delivery.id, step_id=step.id, position=0,
                                       operation_type="text", payload={}, media=[], status="sent", due_at=now)
         session.add(operation)
+        other_owner = Owner(telegram_id=54321)
+        session.add(other_owner)
+        await session.flush()
+        other_bot = ManagedBot(owner_id=other_owner.id, public_id=uuid.uuid4(), telegram_id=998,
+                               username="other_test", display_name="Other", token_ciphertext="test",
+                               webhook_secret="test", path_secret="test", is_active=False)
+        session.add(other_bot)
+        await session.flush()
+        session.add_all([
+            DeliveryHistoryDaily(bot_id=other_bot.id, channel_id=channel.id, version_id=version.id,
+                                 day=day, status="failed", kind="welcome", count=7),
+            DeliveryOperationHistoryDaily(bot_id=other_bot.id, channel_id=channel.id,
+                                          version_id=version.id, day=day, status="failed", count=9),
+        ])
         await session.flush()
         token = uuid.uuid4()
         ad = AdImpression(public_token=token, creative_id=creative.id, owner_id=bot.owner_id,
@@ -193,8 +208,19 @@ async def test_archived_counts_minsk_boundaries_and_sent_links_survive(
                           destination_url="https://example.org/frozen", shown_at=now)
         session.add(ad)
     async with retention_db() as session, session.begin():
+        # Match the old all-history join for each owner, including inactive bots.
+        for helper in (delivery_history, operation_history):
+            for owner_id in (bot.owner_id, other_owner.id):
+                old = helper()
+                expected = (await session.execute(select(old.c.status, func.sum(old.c.count))
+                    .join(ManagedBot, ManagedBot.id == old.c.bot_id)
+                    .where(ManagedBot.owner_id == owner_id).group_by(old.c.status))).all()
+                scoped = helper(owner_id=owner_id)
+                actual = (await session.execute(select(scoped.c.status, func.sum(scoped.c.count))
+                    .group_by(scoped.c.status))).all()
+                assert sorted(actual) == sorted(expected)
         h = delivery_history(since=datetime(2026, 10, 7, 21, tzinfo=UTC), until=now+timedelta(hours=1))
-        assert (await session.execute(select(h.c.day, h.c.count))).one() == (day, 1)
+        assert (day, 1) in (await session.execute(select(h.c.day, h.c.count))).all()
         session.add(DeliveryHistoryDaily(bot_id=bot.id, channel_id=channel.id, version_id=version.id,
                                         day=day, status="completed", kind="welcome", count=1))
         session.add(DeliveryOperationHistoryDaily(bot_id=bot.id, channel_id=channel.id,
@@ -232,3 +258,12 @@ async def test_archived_counts_minsk_boundaries_and_sent_links_survive(
         stored = await session.get(AdImpression, ad.id)
         assert stored is not None and stored.contact_id is None and stored.flow_delivery_id is None
         assert await record_ad_click(session, token) == "https://example.org/frozen"
+        owned = await session.get(ManagedBot, bot.id)
+        assert owned is not None
+        owned.owner_id = other_owner.id
+        await session.flush()
+        for helper, expected in ((delivery_history, 8), (operation_history, 12)):
+            old_owner = helper(owner_id=bot.owner_id)
+            assert await session.scalar(select(func.coalesce(func.sum(old_owner.c.count), 0))) == 0
+            new_owner = helper(owner_id=other_owner.id)
+            assert await session.scalar(select(func.sum(new_owner.c.count))) == expected
