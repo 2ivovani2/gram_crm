@@ -125,7 +125,7 @@ async def test_legacy_reuses_one_daily_scan_and_preserves_live_and_archived_metr
     statements: list[str] = []
 
     def record(_connection: object, _cursor: object, statement: str, *_args: object) -> None:
-        if "LEFT OUTER JOIN (SELECT DISTINCT delivery_operation.flow_delivery_id" in statement:
+        if "FROM (SELECT DISTINCT delivery_operation.flow_delivery_id" in statement:
             statements.append(statement)
 
     try:
@@ -158,6 +158,8 @@ async def test_legacy_reuses_one_daily_scan_and_preserves_live_and_archived_metr
             await session.flush()
             session.add_all([DeliveryOperation(id=n,flow_delivery_id=1,step_id=1,position=n,
                 operation_type="text",status="cancelled",error="join_request_window_expired",due_at=boundary) for n in (1,2)])
+            session.add(DeliveryOperation(id=3,flow_delivery_id=2,step_id=1,position=0,
+                operation_type="text",status="cancelled",error="join_request_window_expired",due_at=boundary))
             # Two expired operations count one chain; a retained marker survives
             # deleted operation details. Archived-only owners retain milestones.
             day=(boundary+timedelta(hours=3)).date()

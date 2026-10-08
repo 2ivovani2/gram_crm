@@ -2,12 +2,13 @@
 
 from __future__ import annotations
 
+from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from sqlalchemy import and_, case, exists, func, or_, select, union_all
+from sqlalchemy import and_, case, exists, func, literal, or_, select, true, union_all
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
@@ -32,22 +33,24 @@ from .models import (
 )
 
 
+@dataclass(frozen=True)
+class DeliveryDailyRow:
+    day: Any
+    status: str
+    kind: str
+    count: int
+    expired_window_count: int
+
+
 async def delivery_daily_rows(session: AsyncSession, since: datetime, as_of: datetime) -> list[Any]:
-    # Aggregate raw rows once for both legacy and product fields. The tiny partial
-    # expiry index is read once, rather than probing it for every delivered chain.
-    expired = select(DeliveryOperation.flow_delivery_id).where(
-        DeliveryOperation.error == "join_request_window_expired",
-    ).distinct().subquery()
+    # Keep the large delivery aggregate independent of the tiny expired-operation index.
     day = func.date(func.timezone("Europe/Minsk", FlowDelivery.created_at))
+    bounds = (FlowDelivery.created_at >= since, FlowDelivery.created_at < as_of)
     daily = select(
         day.label("day"), FlowDelivery.status, FlowDelivery.version_id,
         func.count().label("count"),
-        func.sum(case((or_(FlowDelivery.retention_expired_window,
-                          expired.c.flow_delivery_id.is_not(None)), 1), else_=0)).label("expired_window_count"),
-    ).outerjoin(expired, expired.c.flow_delivery_id == FlowDelivery.id).where(
-        FlowDelivery.created_at >= since, FlowDelivery.created_at < as_of,
-    ).group_by(day, FlowDelivery.status, FlowDelivery.version_id).subquery()
-    # Join template metadata after folding deliveries, instead of once per chain.
+        func.sum(case((FlowDelivery.retention_expired_window, 1), else_=0)).label("expired_window_count"),
+    ).where(*bounds).group_by(day, FlowDelivery.status, FlowDelivery.version_id).subquery()
     live = select(
         daily.c.day, daily.c.status, ContentFlow.kind, daily.c.count, daily.c.expired_window_count,
     ).join(ContentFlowVersion, ContentFlowVersion.id == daily.c.version_id).join(
@@ -60,12 +63,29 @@ async def delivery_daily_rows(session: AsyncSession, since: datetime, as_of: dat
         DeliveryHistoryDaily.day >= since.astimezone(ZoneInfo("Europe/Minsk")).date(),
         DeliveryHistoryDaily.day <= (as_of-timedelta(microseconds=1)).astimezone(ZoneInfo("Europe/Minsk")).date(),
     )
-    history = union_all(live, archived).subquery()
-    return list((await session.execute(select(
-        history.c.day, history.c.status, history.c.kind,
-        func.sum(history.c.count).label("count"),
-        func.sum(history.c.expired_window_count).label("expired_window_count"),
-    ).group_by(history.c.day, history.c.status, history.c.kind))).all())
+    expired = select(DeliveryOperation.flow_delivery_id).where(
+        DeliveryOperation.error == "join_request_window_expired",
+    ).distinct().subquery()
+    # Bound each expiry lookup to its primary key, without rescanning all live chains.
+    expired_delivery = select(FlowDelivery.created_at, FlowDelivery.status, FlowDelivery.version_id).where(
+        FlowDelivery.id == expired.c.flow_delivery_id, *bounds, FlowDelivery.retention_expired_window.is_(False),
+    ).limit(1).lateral()
+    expired_day = func.date(func.timezone("Europe/Minsk", expired_delivery.c.created_at))
+    expiries = select(
+        expired_day.label("day"), expired_delivery.c.status, ContentFlow.kind, literal(0).label("count"),
+        func.count().label("expired_window_count"),
+    ).select_from(expired).join(expired_delivery, true()).join(
+        ContentFlowVersion, ContentFlowVersion.id == expired_delivery.c.version_id,
+    ).join(ContentFlow, ContentFlow.id == ContentFlowVersion.flow_id).group_by(
+        expired_day, expired_delivery.c.status, ContentFlow.kind,
+    )
+    counts = (await session.execute(union_all(live, archived, expiries))).all()
+    totals: dict[tuple[Any, str, str], list[int]] = {}
+    for row in counts:
+        value = totals.setdefault((row.day, row.status, row.kind), [0, 0])
+        value[0] += int(row._mapping["count"])
+        value[1] += int(row.expired_window_count)
+    return [DeliveryDailyRow(*key, *value) for key, value in totals.items()]
 
 
 def completed_delivery_exists(model: type[FlowDelivery] | type[DeliveryHistoryDaily]) -> ColumnElement[bool]:
