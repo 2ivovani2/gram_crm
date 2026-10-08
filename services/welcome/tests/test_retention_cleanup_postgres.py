@@ -207,6 +207,40 @@ async def test_archive_skips_busy_identity_and_receipt_replay(store: Any) -> Non
         assert await archive_batch(session, "inbox", now) == 0
 
 
+async def test_inbox_bounded_full_delete_keeps_receipts_atomic_and_live_events(store: Any) -> None:
+    now = datetime.now(UTC)
+    old = now - timedelta(days=9)
+    async with store() as session, session.begin():
+        await session.execute(text("""INSERT INTO inbox_event
+          (id,source_key,update_id,payload,status,attempts,available_at,last_error,received_at,processed_at)
+          SELECT n,'bot:1',n,jsonb_build_object('synthetic',repeat(md5(n::text),128)),
+            CASE WHEN n<=400000 THEN 'processing' ELSE 'completed' END,0,:old,'',
+            :old,CASE WHEN n=401003 THEN CAST(:now AS timestamptz) ELSE CAST(:old AS timestamptz) END
+          FROM generate_series(1,401003)n"""), {'now': now, 'old': old})
+        # A pre-existing longer receipt must not be shortened by compaction.
+        session.add(InboxReceipt(source_key="bot:1", update_id=400001,
+                                 expires_at=now + timedelta(days=190)))
+        await session.execute(text("ANALYZE inbox_event"))
+    async with asyncio.timeout(2.5), store() as session, session.begin():
+        await _retention_limits(session)
+        assert await archive_batch(session, "inbox", now) == 250
+        assert await session.scalar(select(func.count()).select_from(InboxReceipt)) == 250
+        await session.rollback()
+    async with store() as session:
+        assert await session.scalar(select(func.count()).select_from(InboxEvent)) == 401003
+        assert await session.scalar(select(func.count()).select_from(InboxReceipt)) == 1
+    for requested, expected in ((1000, 250), (500, 250), (73, 73)):
+        async with asyncio.timeout(2.5), store() as session, session.begin():
+            await _retention_limits(session)
+            assert await archive_batch(session, "inbox", now, limit=requested) == expected
+    async with store() as session:
+        assert await session.scalar(select(func.count()).select_from(InboxReceipt)) == 573
+        assert (await session.get(InboxReceipt, ("bot:1", 400001))).expires_at == now + timedelta(days=190)
+        assert await session.scalar(select(func.count()).select_from(InboxEvent).where(
+            InboxEvent.status == "processing")) == 400000
+        assert await session.get(InboxEvent, 401003)  # Fresh completion is retained.
+
+
 async def test_flow_batch_uses_weighted_1000_budget_and_rolls_back_all_counts(
     store: Any, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
