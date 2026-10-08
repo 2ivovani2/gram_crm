@@ -49,7 +49,7 @@ async def test_terminal_measurements_use_separate_transactions_and_preserve_fail
     redis = Redis()
     old = json.dumps({"at": 123, "counts": {"content_operations": 37}})
     redis.values[queue_metrics.CACHE] = old
-    sessions = []
+    sessions: list[Any] = []
 
     class Session:
         async def __aenter__(self) -> Session:
