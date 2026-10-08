@@ -5,6 +5,7 @@ import os
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
@@ -14,7 +15,8 @@ from fastapi import HTTPException
 from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from gramly_welcome import bot_transfer, broadcasts, media_cleanup, media_quota
+from gramly_welcome import bot_transfer, broadcasts, maintenance, media_cleanup, media_quota
+from gramly_welcome.config import get_settings
 from gramly_welcome.content_service import ContentValidationError
 from gramly_welcome.models import (
     Base,
@@ -237,3 +239,83 @@ async def test_cleanup_preserves_draft_published_broadcast_and_delivery_snapshot
     deleted.assert_awaited_once_with(["orphan"])
     async with store() as session:
         assert set(await session.scalars(select(EditorMedia.descriptor["storage_key"].astext))) == set(keys) - {"orphan"}
+
+
+@pytest.mark.parametrize("run_seconds", [45, 4])
+async def test_native_maintenance_media_uses_remaining_run_budget_instead_of_one_asset_budget(
+    store: async_sessionmaker[Any], monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture, run_seconds: int,
+) -> None:
+    async with store() as session, session.begin():
+        for key in ("orphan-first", "orphan-second"):
+            session.add(EditorMedia(owner_id=1, descriptor=descriptor(key),
+                                    created_at=datetime.now(UTC) - timedelta(days=2)))
+    completed: list[list[str]] = []
+
+    async def slow_storage(keys: list[str]) -> None:
+        # Each phase is valid, but both together exceed the old 2.5-second batch cap.
+        await asyncio.sleep(1.35)
+        completed.append(keys)
+
+    storage = cast(ObjectStorage, SimpleNamespace(delete_many=slow_storage))
+    settings = get_settings().model_copy(update={"contact_registry_hmac_key": ""})
+    monkeypatch.setattr(maintenance, "get_settings", lambda: settings)
+    monkeypatch.setattr(maintenance, "independent_session", store)
+    monkeypatch.setattr(maintenance, "ObjectStorage", lambda _: storage)
+    monkeypatch.setattr(maintenance, "daily_statements", lambda _: {})
+    monkeypatch.setattr(maintenance, "ensure_weekly_snapshot", AsyncMock())
+    monkeypatch.setattr(maintenance, "RUN_SECONDS", run_seconds)
+    started = monotonic()
+    await maintenance.maintain()
+    elapsed = monotonic() - started
+    async with store() as session:
+        assets = list(await session.scalars(select(EditorMedia)))
+    if run_seconds == 45:
+        assert len(completed) == 2 and not assets
+        assert elapsed > 2.5
+        assert not any("Maintenance unit failed name=media" in record.message for record in caplog.records)
+    else:
+        # Three seconds stay reserved for the final checkpoint; the remaining
+        # batch budget must win over the longer individual storage-phase cap.
+        assert not completed and len(assets) == 2
+        assert sum(asset.upload_status == "deleting" for asset in assets) == 1
+        assert elapsed < run_seconds - 1
+        assert any("Maintenance unit failed name=media class=TimeoutError" in record.message
+                   for record in caplog.records)
+
+
+async def test_stuck_media_storage_phase_times_out_with_committed_marker_and_no_database_lock(
+    store: async_sessionmaker[Any],
+) -> None:
+    async with store() as session, session.begin():
+        asset = EditorMedia(owner_id=1, descriptor=descriptor("stuck-orphan"),
+                            created_at=datetime.now(UTC) - timedelta(days=2))
+        session.add(asset)
+        await session.flush()
+        media_id = asset.id
+    entered = asyncio.Event()
+
+    async def stuck_storage(_: list[str]) -> None:
+        entered.set()
+        await asyncio.Event().wait()
+
+    storage = cast(ObjectStorage, SimpleNamespace(delete_many=stuck_storage))
+    task = asyncio.create_task(media_cleanup.cleanup_media(storage))
+    try:
+        await asyncio.wait_for(entered.wait(), timeout=2)
+        # Storage I/O begins after the marking transaction commits. Another
+        # writer can immediately lock the same row, even while I/O is stuck.
+        async with asyncio.timeout(1), store() as session, session.begin():
+            row = await session.scalar(select(EditorMedia).where(EditorMedia.id == media_id)
+                                       .with_for_update(nowait=True))
+            assert row is not None and row.upload_status == "deleting"
+        with pytest.raises(TimeoutError):
+            await asyncio.wait_for(asyncio.shield(task), timeout=3.2)
+        assert task.done(), "The storage phase must time out itself before the test watchdog"
+        async with store() as session:
+            row = await session.get(EditorMedia, media_id)
+            assert row is not None and row.upload_status == "deleting"
+    finally:
+        if not task.done():
+            task.cancel()
+        await asyncio.gather(task, return_exceptions=True)

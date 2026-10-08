@@ -82,7 +82,8 @@ async def cleanup_media(storage: ObjectStorage, *, limit: int = 20, session_make
                 continue
             asset.upload_status = "deleting"
         # Consumers require ready assets. Object I/O holds no database locks.
-        await storage.delete_many([key])
+        async with asyncio.timeout(2.5):
+            await storage.delete_many([key])
         async with asyncio.timeout(2.5), maker() as session, session.begin():
             await session.execute(text("SET LOCAL statement_timeout = '2s'"))
             await session.execute(text("SET LOCAL lock_timeout = '1s'"))

@@ -513,7 +513,12 @@ async def maintain() -> None:
                     result = await session.execute(statements[category])
                     count = int(getattr(result, "rowcount", 0) or 0)
             if category == "media":
-                async with asyncio.timeout(2.5):
+                remaining = RUN_SECONDS - 3 - (monotonic() - started)
+                if remaining <= 0:
+                    break
+                # The batch uses remaining run time; each DB/storage phase
+                # retains its own 2.5-second cap.
+                async with asyncio.timeout(remaining):
                     await cleanup_media(
                         ObjectStorage(settings), session_maker=_sessions.get() or independent_session
                     )
