@@ -16,13 +16,12 @@ from .models import (
     FlowDelivery,
     ManagedBot,
     Owner,
-    Plan,
     RotationChannel,
     RotationConversion,
     RotationImpression,
     RotationRecommendation,
-    Subscription,
 )
+from .private_subscriptions import business_access_condition
 
 MAX_ROTATION_DESTINATIONS = 7
 MAX_PRIORITY_CHANNELS = 7
@@ -206,20 +205,13 @@ async def eligible_rotation_destinations(
         select(RotationChannel, Channel, ManagedBot)
         .join(Channel, Channel.id == RotationChannel.channel_id)
         .join(ManagedBot, ManagedBot.id == RotationChannel.bot_id)
-        .join(Subscription, Subscription.owner_id == RotationChannel.owner_id)
-        .join(Plan, Plan.id == Subscription.plan_id)
         .where(
             RotationChannel.is_enabled.is_(True),
             Channel.is_active.is_(True),
             Channel.can_invite_users.is_(True),
             ManagedBot.is_active.is_(True),
             RotationChannel.channel_id != context.source_channel.id,
-            Subscription.status == "active",
-            Subscription.starts_at <= now,
-            Subscription.ends_at.is_not(None),
-            Subscription.ends_at > now,
-            Plan.slug == "business",
-            Plan.is_active.is_(True),
+            business_access_condition(RotationChannel.owner_id, now),
         )
     )
     priority_rows = (

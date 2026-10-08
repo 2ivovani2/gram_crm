@@ -683,6 +683,8 @@ class Payment(Base):
     provider_payload: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
     invoice_url: Mapped[str] = mapped_column(String(1024), default="")
     period_days: Mapped[int] = mapped_column(Integer, default=30)
+    offer: Mapped[str] = mapped_column(String(24), default="business", server_default="business")
+    purchase_snapshot: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     expires_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=text("(now() + interval '15 minutes')"), index=True
@@ -691,6 +693,43 @@ class Payment(Base):
     reconcile_attempts: Mapped[int] = mapped_column(Integer, default=0)
     paid_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
     refunded_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class PrivateSubscription(Base):
+    __tablename__ = "private_subscription"
+    __table_args__ = (
+        CheckConstraint("ends_at > starts_at", name="ck_private_subscription_period"),
+        Index("ix_private_subscription_notice", "notice_due_at", "lease_expires_at"),
+        Index("ix_private_subscription_access", "ends_at", "owner_id"),
+    )
+    owner_id: Mapped[int] = mapped_column(ForeignKey("owner.id", ondelete="CASCADE"), primary_key=True)
+    manager_owner_id: Mapped[int] = mapped_column(ForeignKey("owner.id", ondelete="RESTRICT"))
+    last_payment_id: Mapped[int] = mapped_column(ForeignKey("payment.id", ondelete="RESTRICT"))
+    starts_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    ends_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    renewal_enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    revision: Mapped[int] = mapped_column(Integer, default=1)
+    notice_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    reminder_sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    expiry_notified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    payment_check_pending: Mapped[bool] = mapped_column(Boolean, default=False)
+    lease_owner: Mapped[str | None] = mapped_column(String(64))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now())
+
+
+class StarsRenewalCancellation(Base):
+    __tablename__ = "stars_renewal_cancellation"
+    __table_args__ = (Index("ix_stars_renewal_cancellation_due", "status", "due_at", "lease_expires_at"),)
+    charge_id: Mapped[str] = mapped_column(String(128), primary_key=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("owner.id", ondelete="CASCADE"), index=True)
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    lease_owner: Mapped[str | None] = mapped_column(String(64))
+    lease_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    last_error: Mapped[str] = mapped_column(String(64), default="")
 
 
 class PaymentEvent(Base):

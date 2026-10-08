@@ -38,6 +38,9 @@ async def access_for_owner(
     session: AsyncSession, owner_id: int, *, now: datetime | None = None
 ) -> AccessSnapshot:
     current = now or datetime.now(UTC)
+    from .models import PrivateSubscription
+    private = await session.get(PrivateSubscription, owner_id)
+    private_active = private is not None and private.starts_at <= current < private.ends_at
     row = (
         await session.execute(
             select(Subscription, Plan)
@@ -53,8 +56,17 @@ async def access_for_owner(
             and (subscription.ends_at is None or current < subscription.ends_at)
             and plan.is_active
         )
-        if entitled:
+        if entitled and plan.slug == "business":
+            ends_at = subscription.ends_at
+            if private_active and private is not None and ends_at is not None:
+                ends_at = max(ends_at, private.ends_at)
+            return _access_snapshot(plan, status=subscription.status, ends_at=ends_at)
+        if entitled and not private_active:
             return _access_snapshot(plan, status=subscription.status, ends_at=subscription.ends_at)
+    if private_active and private is not None:
+        business = await session.scalar(select(Plan).where(Plan.slug == "business", Plan.is_active.is_(True)))
+        if business is not None:
+            return _access_snapshot(business, status="active", ends_at=private.ends_at)
     free = await session.scalar(select(Plan).where(Plan.slug == "free", Plan.is_active.is_(True)))
     if free is None:
         return no_access("configuration_error")
@@ -164,7 +176,9 @@ def payment_method_ready(plan: Plan, method: str) -> bool:
 
 
 def public_plan_payload(plan: Plan) -> dict[str, Any]:
+    from .billing_offers import BUSINESS_DISCOUNTS, business_quote
     return {
+        "offers": [{key: value for key, value in business_quote(plan, months).items() if key != "referral_base_rub"} for months in BUSINESS_DISCOUNTS] if plan.slug == "business" else [],
         "slug": plan.slug,
         "name": plan.display_name,
         "entitlements": plan.entitlements,

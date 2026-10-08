@@ -27,9 +27,7 @@ from .models import (
     ManagedBot,
     Owner,
     Payment,
-    Plan,
     SubscriberChallenge,
-    Subscription,
     WeeklyBusinessSnapshot,
 )
 
@@ -268,18 +266,10 @@ async def legacy_dashboard(
     owners_active = int(
         await session.scalar(select(func.count(Owner.id)).where(Owner.last_seen_at >= since)) or 0
     )
-    business_active = int(
-        await session.scalar(
-            select(func.count(Subscription.id))
-            .join(Plan, Plan.id == Subscription.plan_id)
-            .where(
-                Plan.slug == "business",
-                Subscription.status == "active",
-                or_(Subscription.ends_at.is_(None), Subscription.ends_at > datetime.now(UTC)),
-            )
-        )
-        or 0
-    )
+    from .private_subscriptions import business_access_condition
+    business_active = int(await session.scalar(select(func.count(Owner.id)).where(
+        business_access_condition(Owner.id, datetime.now(UTC)),
+    )) or 0)
     bot_count = int(
         await session.scalar(select(func.count(ManagedBot.id)).where(ManagedBot.is_active.is_(True))) or 0
     )

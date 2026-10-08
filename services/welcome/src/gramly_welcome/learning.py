@@ -17,8 +17,6 @@ from .models import (
     ManualSection,
     Owner,
     OwnerNotification,
-    Plan,
-    Subscription,
     Tip,
     TipSession,
     TipViewState,
@@ -49,16 +47,9 @@ def order_tip_ids(tip_ids: list[int], last_tip_id: int | None) -> list[int]:
 
 
 async def _owner_plan_slug(session: AsyncSession, owner_id: int, now: datetime) -> str:
-    slug = await session.scalar(
-        select(Plan.slug)
-        .join(Subscription, Subscription.plan_id == Plan.id)
-        .where(
-            Subscription.owner_id == owner_id,
-            Subscription.status == "active",
-            or_(Subscription.ends_at.is_(None), Subscription.ends_at > now),
-        )
-    )
-    return str(slug or "free")
+    from .commercial import access_for_owner
+    access = await access_for_owner(session, owner_id, now=now)
+    return str(access.plan_slug or "free")
 
 
 async def schedule_learning_notifications(

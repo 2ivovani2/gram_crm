@@ -7,7 +7,7 @@ from sqlalchemy import exists, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .models import Channel, ManagedBot, Owner, Payment, Plan, Subscription, WeeklyBusinessSnapshot
+from .models import Channel, ManagedBot, Owner, Payment, Plan, WeeklyBusinessSnapshot
 
 MONEY = Decimal("0.01")
 
@@ -24,24 +24,11 @@ async def live_business_metrics(
     current = now or datetime.now(UTC)
     plan = await session.scalar(select(Plan).where(Plan.slug == "business"))
     calculation_price = Decimal(plan.calculation_price_rub or 0) if plan else Decimal("0")
-    active_paid = int(
-        await session.scalar(
-            select(func.count(Subscription.id))
-            .join(Plan, Plan.id == Subscription.plan_id)
-            .where(
-                Plan.slug == "business",
-                Subscription.status == "active",
-                Subscription.ends_at > current,
-                exists(
-                    select(Payment.id).where(
-                        Payment.owner_id == Subscription.owner_id,
-                        Payment.status == "paid",
-                    )
-                ),
-            )
-        )
-        or 0
-    )
+    from .private_subscriptions import business_access_condition
+    active_paid = int(await session.scalar(select(func.count(Owner.id)).where(
+        business_access_condition(Owner.id, current),
+        exists(select(Payment.id).where(Payment.owner_id == Owner.id, Payment.status == "paid")),
+    )) or 0)
     first_paid = (
         select(Payment.owner_id, func.min(Payment.paid_at).label("first_paid_at"))
         .where(Payment.status == "paid", Payment.paid_at.is_not(None))

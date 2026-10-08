@@ -45,6 +45,8 @@ async def _reusable_checkout(
     plan_id: int,
     provider: str,
     surface: str,
+    offer: str = "business",
+    period_days: int = 30,
 ) -> Payment | None:
     now = datetime.now(UTC)
     return cast(
@@ -54,6 +56,8 @@ async def _reusable_checkout(
             .where(
                 Payment.owner_id == owner_id,
                 Payment.plan_id == plan_id,
+                Payment.offer == offer,
+                Payment.period_days == period_days,
                 Payment.provider == provider,
                 Payment.status == "created",
                 Payment.expires_at > now,
@@ -74,75 +78,71 @@ async def business_plan(session: AsyncSession) -> Plan:
 
 
 async def create_crypto_checkout(
-    session: AsyncSession, owner_id: int, client: CryptoPayClient, *, surface: str
+    session: AsyncSession, owner_id: int, client: CryptoPayClient, *, surface: str,
+    months: int = 1, offer: str = "business",
 ) -> Payment:
-    flag = f"crypto_pay_{surface}_checkout"
-    if not await feature_flag_enabled(session, flag):
+    from .billing_offers import business_quote
+    from .private_subscriptions import private_manager
+    if not await feature_flag_enabled(session, f"crypto_pay_{surface}_checkout"):
         raise FinanceError("Crypto Pay checkout is disabled")
+    if offer not in {"business", "private_weekly"} or (offer == "private_weekly" and months != 1):
+        raise FinanceError("Unsupported offer")
     plan = await business_plan(session)
     if not payment_method_ready(plan, "crypto_pay") or plan.price_rub is None:
         raise FinanceError("Crypto Pay price is not configured")
-    reusable = await _reusable_checkout(
-        session,
-        owner_id=owner_id,
-        plan_id=plan.id,
-        provider="crypto_pay",
-        surface=surface,
-    )
+    snapshot = business_quote(plan, months)
+    manager_id = await private_manager(session) if offer == "private_weekly" else None
+    if offer == "private_weekly" and manager_id is None:
+        raise FinanceError("Private service is unavailable")
+    days = 7 if offer == "private_weekly" else int(snapshot["period_days"])
+    reusable = await _reusable_checkout(session, owner_id=owner_id, plan_id=plan.id,
+                                       provider="crypto_pay", surface=surface, offer=offer, period_days=days)
     if reusable is not None:
         return reusable
-    payment = await create_payment(
-        session,
-        owner_id=owner_id,
-        plan=plan,
-        provider="crypto_pay",
-        amount_rub=Decimal(plan.price_rub),
-    )
     await session.commit()
-    invoice = await client.create_invoice(
-        amount_rub=payment.amount_rub,
-        payload=str(payment.checkout_token),
-        description="GramlyHello Business — 30 days",
-    )
+    if offer == "private_weekly":
+        rate = await client.usd_rub_rate()
+        snapshot = {"offer": offer, "period_days": 7, "fiat": "USD", "amount": "15.00",
+                    "usd_rub_rate": str(rate), "manager_owner_id": manager_id, "surface": surface}
+        amount = Decimal("15") * rate
+    else:
+        amount = Decimal(str(snapshot["rub"]))
+        snapshot.update(fiat="RUB", amount=str(amount), surface=surface)
+    payment = await create_payment(session, owner_id=owner_id, plan=plan, provider="crypto_pay",
+                                   amount_rub=amount, period_days=days, offer=offer, purchase_snapshot=snapshot)
+    await session.commit()
+    if offer == "private_weekly":
+        invoice = await client.create_invoice(amount_rub=Decimal("15"), fiat="USD",
+            payload=str(payment.checkout_token), description="GramlyHello Business + приват — 7 days")
+    else:
+        invoice = await client.create_invoice(amount_rub=payment.amount_rub,
+            payload=str(payment.checkout_token), description=f"GramlyHello Business — {days} days")
     payment.provider_invoice_id = invoice.invoice_id
-    payment.invoice_url = (
-        invoice.mini_app_invoice_url if surface == "mini_app" else invoice.bot_invoice_url
-    )
-    payment.provider_payload = {
-        "currency_type": invoice.currency_type,
-        "fiat": invoice.fiat,
-        "surface": surface,
-    }
+    payment.invoice_url = invoice.mini_app_invoice_url if surface == "mini_app" else invoice.bot_invoice_url
+    payment.provider_payload = {"currency_type": invoice.currency_type, "fiat": invoice.fiat, "surface": surface}
     await session.commit()
     return payment
 
 
 async def create_stars_checkout(
-    session: AsyncSession, owner_id: int, *, surface: str = "bot"
+    session: AsyncSession, owner_id: int, *, surface: str = "bot", months: int = 1,
 ) -> Payment:
+    from .billing_offers import business_quote
     if not await feature_flag_enabled(session, "telegram_stars_checkout"):
         raise FinanceError("Telegram Stars checkout is disabled")
     plan = await business_plan(session)
     if not payment_method_ready(plan, "telegram_stars") or plan.referral_base_rub is None:
         raise FinanceError("Telegram Stars price is not configured")
-    reusable = await _reusable_checkout(
-        session,
-        owner_id=owner_id,
-        plan_id=plan.id,
-        provider="telegram_stars",
-        surface=surface,
-    )
+    snapshot = business_quote(plan, months)
+    days = int(snapshot["period_days"])
+    reusable = await _reusable_checkout(session, owner_id=owner_id, plan_id=plan.id,
+                                       provider="telegram_stars", surface=surface, period_days=days)
     if reusable is not None:
         return reusable
-    payment = await create_payment(
-        session,
-        owner_id=owner_id,
-        plan=plan,
-        provider="telegram_stars",
-        amount_rub=Decimal(plan.referral_base_rub),
-        original_amount=Decimal(plan.price_xtr or 0),
-        original_currency="XTR",
-    )
+    snapshot["surface"] = surface
+    payment = await create_payment(session, owner_id=owner_id, plan=plan, provider="telegram_stars",
+        amount_rub=Decimal(str(snapshot["referral_base_rub"])), original_amount=Decimal(str(snapshot["xtr"])),
+        original_currency="XTR", period_days=days, purchase_snapshot=snapshot)
     payment.provider_payload = {"surface": surface}
     await session.commit()
     return payment
@@ -176,8 +176,22 @@ async def reconcile_one_expired_payment(
             payment.reconcile_after = now + timedelta(minutes=5)
             await session.commit()
             return payment.provider, "retry"
+        claim_until = now + timedelta(seconds=60)
+        payment.reconcile_after = claim_until
+        invoice_id = payment.provider_invoice_id
+        payment_id = payment.id
+        await session.commit()
         try:
-            invoice = await client.get_invoice(payment.provider_invoice_id)
+            invoice = await client.get_invoice(invoice_id)
+        except CryptoPayError:
+            invoice = None
+        payment = await session.scalar(select(Payment).where(Payment.id == payment_id)
+            .with_for_update().execution_options(populate_existing=True))
+        if payment is None or payment.status != "created" or payment.reconcile_after != claim_until:
+            return "crypto_pay", "superseded"
+        try:
+            if invoice is None:
+                raise CryptoPayError("Invoice verification unavailable")
             if invoice.status == "paid":
                 await verify_and_settle_crypto_invoice(
                     session, client, payment.provider_invoice_id, invoice=invoice
@@ -190,7 +204,7 @@ async def reconcile_one_expired_payment(
                 await session.commit()
                 return payment.provider, "pending"
             payment.provider_payload = safe_invoice_snapshot(invoice)
-        except CryptoPayError:
+        except (CryptoPayError, FinanceError):
             payment.reconcile_attempts += 1
             delay = min(
                 PAYMENT_RECONCILE_MAX_BACKOFF_SECONDS,
@@ -253,16 +267,18 @@ async def verify_and_settle_crypto_invoice(
     invoice: CryptoInvoice | None = None,
 ) -> SettlementResult:
     invoice = invoice or await client.get_invoice(invoice_id)
-    if invoice.status != "paid" or invoice.currency_type != "fiat" or invoice.fiat != "RUB":
-        raise FinanceError("Invoice is not a paid RUB invoice")
+    if invoice.status != "paid" or invoice.currency_type != "fiat":
+        raise FinanceError("Invoice is not a paid fiat invoice")
     token = payment_token_from_payload(invoice.payload)
     payment = await session.scalar(
         select(Payment).where(Payment.checkout_token == token, Payment.provider == "crypto_pay")
     )
     if payment is None or payment.provider_invoice_id != invoice.invoice_id:
         raise FinanceError("Invoice does not match a Gramly checkout")
-    if invoice.amount != payment.amount_rub:
-        raise FinanceError("Invoice amount mismatch")
+    expected_fiat = payment.purchase_snapshot.get("fiat", "RUB")
+    expected_amount = Decimal(str(payment.purchase_snapshot.get("amount", payment.amount_rub)))
+    if invoice.fiat != expected_fiat or invoice.amount != expected_amount:
+        raise FinanceError("Invoice currency or amount mismatch")
     paid_at_raw = invoice.raw.get("paid_at")
     paid_at = (
         datetime.fromisoformat(str(paid_at_raw).replace("Z", "+00:00"))
@@ -276,10 +292,10 @@ async def verify_and_settle_crypto_invoice(
         payment_id=payment.id,
         provider_invoice_id=invoice.invoice_id,
         paid_at=paid_at,
-        original_amount=invoice.paid_amount or invoice.amount,
-        original_currency=invoice.paid_asset or "RUB",
+        original_amount=invoice.amount if payment.offer == "private_weekly" else invoice.paid_amount or invoice.amount,
+        original_currency="USD" if payment.offer == "private_weekly" else invoice.paid_asset or "RUB",
         paid_asset=invoice.paid_asset,
-        exchange_rate_rub=invoice.paid_fiat_rate,
+        exchange_rate_rub=Decimal(str(payment.purchase_snapshot["usd_rub_rate"])) if payment.offer == "private_weekly" else invoice.paid_fiat_rate,
         verified_payload=safe_invoice_snapshot(invoice),
     )
 
@@ -291,10 +307,11 @@ async def settle_stars_payment(
     telegram_payment_charge_id: str,
     stars: int,
     paid_at: datetime | None = None,
+    is_recurring: bool = True,
 ) -> SettlementResult:
     token = payment_token_from_payload(payload)
     payment = await session.scalar(
-        select(Payment).where(Payment.checkout_token == token, Payment.provider == "telegram_stars")
+        select(Payment).where(Payment.checkout_token == token, Payment.provider == "telegram_stars").with_for_update().execution_options(populate_existing=True)
     )
     if payment is None or payment.original_amount != Decimal(stars):
         raise FinanceError("Stars payment does not match checkout")
@@ -307,6 +324,8 @@ async def settle_stars_payment(
     if settled is not None:
         return SettlementResult(settled.id, True, Decimal("0.00"))
     if payment.status == "paid":
+        if not is_recurring or not payment.purchase_snapshot.get("recurring", payment.period_days == 30):
+            raise FinanceError("One-time Stars checkout cannot renew")
         plan = await session.get(Plan, payment.plan_id)
         if plan is None:
             raise FinanceError("Business plan is unavailable")
@@ -318,6 +337,8 @@ async def settle_stars_payment(
             amount_rub=payment.amount_rub,
             original_amount=Decimal(stars),
             original_currency="XTR",
+            period_days=payment.period_days,
+            purchase_snapshot={**payment.purchase_snapshot, "stars_parent_charge": payment.provider_invoice_id},
         )
         await session.flush()
     return await settle_payment(
@@ -468,6 +489,14 @@ async def claim_due_reminder(
         .join(Subscription, Subscription.owner_id == Owner.id)
         .where(Subscription.id == reminder.subscription_id)
     )
+    from .models import PrivateSubscription
+    subscription = await session.get(Subscription, reminder.subscription_id)
+    private = await session.get(PrivateSubscription, subscription.owner_id) if subscription is not None else None
+    if private is not None and subscription is not None and subscription.ends_at is not None and private.ends_at >= subscription.ends_at:
+        reminder.status = "sent"
+        reminder.sent_at = now
+        await session.commit()
+        return None
     if telegram_id is None:
         reminder.status = "failed"
         reminder.last_error = "Subscription owner is unavailable"
@@ -536,6 +565,11 @@ async def expire_one_business_subscription(session: AsyncSession) -> bool:
         )
     )
     affected = ", ".join(str(name) for name in bot_names) or "подключённые боты"
+    from .models import PrivateSubscription
+    private = await session.get(PrivateSubscription, subscription.owner_id)
+    if private is not None and private.starts_at <= now < private.ends_at:
+        await session.commit()
+        return True
     long_welcome = await has_long_published_welcome(session, subscription.owner_id)
     await session.execute(
         insert(OwnerNotification)

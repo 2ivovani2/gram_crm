@@ -63,3 +63,10 @@
 - Failed refresh keeps the previous product and period visibly labelled. Missing data is not zero.
 - View analysis history starts with instrumentation; worker retries do not create new requests.
 - Dashboard charts expose labelled axes, keyboard values and a data table.
+
+## Business periods and private service
+
+- The existing subscription page owns period choice (30/90/180/360 days), fixed server prices and savings. Only monthly Stars auto-renews; longer periods are one-off and cancel the previous monthly renewal after verified payment.
+- Business + приват is an independent $15 / 7 day service. Crypto Pay renewal is manual; cancel stops notices and retains paid access. The same Business capabilities apply while either paid period is active.
+- Invoices owns the Приват tab, with server pagination and notification history. Failed reads retain previous rows; manager notification failures do not mean a failed payment.
+- Native buttons/selects and current Lumen cards keep keyboard focus, existing themes and responsive layouts. Verified by welcome-subscriptions.spec.js on 390/1440 px and private_subscription_smoke.py against fake providers.

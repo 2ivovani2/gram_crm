@@ -12,7 +12,7 @@ from urllib.parse import urlparse
 import httpx
 from fastapi import APIRouter, Depends, File, Header, HTTPException, Response, UploadFile, status
 from pydantic import BaseModel, ConfigDict, Field
-from sqlalchemy import String, and_, delete, func, or_, select
+from sqlalchemy import String, and_, case, delete, func, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.sql.elements import ColumnElement
@@ -48,6 +48,7 @@ from .models import (
     OwnerServiceActivity,
     Payment,
     Plan,
+    PrivateSubscription,
     RequiredChannelMembership,
     Subscription,
     SubscriptionReminder,
@@ -57,6 +58,7 @@ from .models import (
     ViewPoolAlertRecipient,
     ViewPrivateChannel,
 )
+from .private_subscriptions import business_access_condition, private_payload
 from .transfer_preflight import transfer_preview
 from .view_pool import (
     MAX_ACCOUNTS,
@@ -592,6 +594,10 @@ def _payment_row(payment: Payment, owner: Owner, plan: Plan) -> dict[str, object
         ),
         "invoice_url": payment.invoice_url,
         "period_days": payment.period_days,
+        "offer": payment.offer,
+        "invoice_currency": (payment.purchase_snapshot or {}).get("fiat", "XTR" if payment.provider == "telegram_stars" else "RUB"),
+        "invoice_amount": (payment.purchase_snapshot or {}).get("amount", str(payment.original_amount) if payment.provider == "telegram_stars" else str(payment.amount_rub)),
+        "discount_percent": (payment.purchase_snapshot or {}).get("discount_percent", 0),
         "created_at": _iso(payment.created_at),
         "expires_at": _iso(payment.expires_at),
         "paid_at": _iso(payment.paid_at),
@@ -613,6 +619,72 @@ def _payment_base(filters: list[ColumnElement[bool]]) -> Select[tuple[Payment, O
         .join(Plan, Plan.id == Payment.plan_id)
         .where(*filters)
     )
+
+
+def _private_state_sql(now: datetime) -> Any:
+    return case(
+        (and_(PrivateSubscription.renewal_enabled.is_(False), PrivateSubscription.ends_at > now), "canceled"),
+        (PrivateSubscription.ends_at > now, "active"),
+        (PrivateSubscription.renewal_enabled.is_(True), "past_due"),
+        else_="expired",
+    )
+
+
+@router.get("/private-subscriptions")
+async def private_subscriptions(_admin: AdminDep, session: SessionDep, q: str = "",
+    subscription_status: str = "all", page: int = 1, page_size: int = 25) -> dict[str, object]:
+    now = datetime.now(UTC)
+    state = _private_state_sql(now)
+    if subscription_status not in {"all", "active", "past_due", "canceled", "expired"}:
+        raise HTTPException(422, "Unknown private status")
+    filters = []
+    if q.strip():
+        search = "%" + q.strip().lstrip("@").lower() + "%"
+        filters.append(or_(func.lower(Owner.username).like(search), func.lower(Owner.first_name).like(search),
+                           func.lower(Owner.last_name).like(search), func.cast(Owner.telegram_id, String).like(search)))
+    if subscription_status != "all":
+        filters.append(state == subscription_status)
+    base = select(PrivateSubscription, Owner).join(Owner, Owner.id == PrivateSubscription.owner_id).where(*filters)
+    total = int(await session.scalar(base.with_only_columns(func.count()).order_by(None)) or 0)
+    summary_rows = (await session.execute(select(state, func.count()).select_from(PrivateSubscription).group_by(state))).all()
+    page = max(1, page)
+    page_size = max(10, min(100, page_size))
+    rows = (await session.execute(base.order_by(PrivateSubscription.ends_at.desc(), PrivateSubscription.owner_id)
+                                 .offset((page-1)*page_size).limit(page_size))).all()
+    ids = [row.owner_id for row, _ in rows]
+    notices = (await session.scalars(select(OwnerNotification).where(
+        OwnerNotification.payload["subject_owner_id"].astext.in_([str(i) for i in ids]),
+        OwnerNotification.dedupe_key.like("private-%"),
+        OwnerNotification.dedupe_key.like("%:manager"),
+    ).distinct(OwnerNotification.payload["subject_owner_id"].astext).order_by(OwnerNotification.payload["subject_owner_id"].astext, OwnerNotification.id.desc()))).all() if ids else []
+    latest: dict[int, OwnerNotification] = {}
+    for notice in notices:
+        latest.setdefault(int(notice.payload["subject_owner_id"]), notice)
+    return {"total": total, "page": page, "page_size": page_size,
+        "summary": {**{key: 0 for key in ("active", "past_due", "canceled", "expired")}, **{str(key): int(count) for key, count in summary_rows}},
+        "items": [{"owner": {"id": owner.id, "telegram_id": owner.telegram_id, "username": owner.username,
+                              "name": " ".join(filter(None, (owner.first_name, owner.last_name)))},
+                   "subscription": private_payload(row), "last_payment_id": row.last_payment_id,
+                   "manager_notification_status": latest[row.owner_id].status if row.owner_id in latest else None}
+                  for row, owner in rows]}
+
+
+@router.get("/private-subscriptions/{owner_id}")
+async def private_subscription_detail(owner_id: int, _admin: AdminDep, session: SessionDep) -> dict[str, object]:
+    row = await session.get(PrivateSubscription, owner_id)
+    if row is None:
+        raise HTTPException(404, "Private subscription not found")
+    payments = (await session.scalars(select(Payment).where(Payment.owner_id == owner_id, Payment.offer == "private_weekly")
+                                    .order_by(Payment.id.desc()).limit(30))).all()
+    notices = (await session.scalars(select(OwnerNotification).where(
+        OwnerNotification.payload["subject_owner_id"].astext == str(owner_id),
+        OwnerNotification.dedupe_key.like("private-%"),
+    ).order_by(OwnerNotification.id.desc()).limit(40))).all()
+    return {"subscription": private_payload(row),
+            "payments": [{"id": p.id, "status": p.status, "amount_usd": "15.00", "amount_rub": str(p.amount_rub),
+                          "paid_at": _iso(p.paid_at), "created_at": _iso(p.created_at)} for p in payments],
+            "notifications": [{"id": n.id, "status": n.status, "recipient": "manager" if n.owner_id == row.manager_owner_id else "client",
+                               "created_at": _iso(n.created_at), "sent_at": _iso(n.sent_at), "attempts": n.attempts} for n in notices]}
 
 
 @router.get("/payments")
@@ -714,13 +786,9 @@ async def _campaign_payload(
     active_clients = int(
         await session.scalar(
             select(func.count(func.distinct(CampaignAttribution.owner_id)))
-            .join(Subscription, Subscription.owner_id == CampaignAttribution.owner_id)
-            .join(Plan, Plan.id == Subscription.plan_id)
             .where(
                 CampaignAttribution.campaign_id == campaign.id,
-                Plan.slug == "business",
-                Subscription.status == "active",
-                Subscription.ends_at > datetime.now(UTC),
+                business_access_condition(CampaignAttribution.owner_id, datetime.now(UTC)),
             )
         )
         or 0
@@ -1016,6 +1084,7 @@ async def payment_detail(
             }
             if subscription is not None
             else None,
+            "private_subscription": private_payload(await session.get(PrivateSubscription, payment.owner_id)),
             "ledger": [
                 {
                     "id": item.id,
@@ -1153,15 +1222,11 @@ async def owners(
             )
         )
     now = datetime.now(UTC)
-    business_condition = and_(
-        Plan.slug == "business",
-        Subscription.status == "active",
-        or_(Subscription.ends_at.is_(None), Subscription.ends_at > now),
-    )
+    business_condition = business_access_condition(Owner.id, now)
     if plan == "business":
         filters.append(business_condition)
     elif plan == "free":
-        filters.append(or_(Subscription.id.is_(None), ~business_condition))
+        filters.append(~business_condition)
     if segment == "with_bot":
         filters.append(Owner.id.in_(select(ManagedBot.owner_id).where(ManagedBot.is_active.is_(True))))
     elif segment == "high_activity":
@@ -1211,8 +1276,13 @@ async def owners(
             "last_seen_at": _iso(activity.last_seen_at),
             "last_event": activity.last_event,
         }
+    private_rows = (await session.scalars(select(PrivateSubscription).where(PrivateSubscription.owner_id.in_(owner_ids)))).all() if owner_ids else []
+    private_by_owner = {row.owner_id: row for row in private_rows}
     result = []
     for owner, subscription, subscription_plan in rows:
+        private = private_by_owner.get(owner.id)
+        private_active = private is not None and private.starts_at <= now < private.ends_at
+        is_business = private_active or _subscription_is_business(subscription, subscription_plan)
         bot_ids = select(ManagedBot.id).where(ManagedBot.owner_id == owner.id)
         bots = int(
             await session.scalar(select(func.count(ManagedBot.id)).where(ManagedBot.owner_id == owner.id))
@@ -1238,10 +1308,9 @@ async def owners(
                 "last_name": owner.last_name,
                 "created_at": _iso(owner.created_at),
                 "last_seen_at": _iso(owner.last_seen_at),
-                "plan": "business" if _subscription_is_business(subscription, subscription_plan) else "free",
-                "plan_name": subscription_plan.display_name
-                if _subscription_is_business(subscription, subscription_plan)
-                else "Free",
+                "plan": "business" if is_business else "free",
+                "plan_name": "Business" if is_business else "Free",
+                "private_subscription": private_payload(private),
                 "subscription": {
                     "source": subscription.source,
                     "status": subscription.status,
@@ -1315,6 +1384,7 @@ async def owner_detail(owner_id: int, _admin: AdminDep, session: SessionDep) -> 
             "created_at": _iso(owner.created_at),
             "last_seen_at": _iso(owner.last_seen_at),
         },
+        "private_subscription": private_payload(await session.get(PrivateSubscription, owner_id)),
         "subscription": {
             "plan": plan.slug,
             "plan_name": plan.display_name,

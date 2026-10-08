@@ -25,7 +25,6 @@ from aiogram.types import (
     CallbackQuery,
     ChatMemberUpdated,
     InlineKeyboardMarkup,
-    LabeledPrice,
     Message,
     PreCheckoutQuery,
     TelegramObject,
@@ -39,6 +38,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from .billing import create_crypto_checkout, create_stars_checkout, settle_stars_payment
+from .billing_offers import BUSINESS_DISCOUNTS, business_quote, stars_invoice_options
 from .bot_diagnostics import diagnostics_text, resolve_incident
 from .bot_ui import (
     inline_button,
@@ -89,7 +89,7 @@ from .content_service import (
 )
 from .crypto import TokenDecryptionError, TokenKeyring
 from .crypto_pay import CryptoPayClient, CryptoPayError
-from .db import session_factory
+from .db import independent_session, session_factory
 from .delays import DelayParseError, format_delay_clock, parse_delay
 from .finance import (
     FinanceError,
@@ -112,6 +112,7 @@ from .models import (
     OwnerServiceActivity,
     Payment,
     Plan,
+    PrivateSubscription,
 )
 from .owner_repository import (
     bot_channels,
@@ -129,6 +130,7 @@ from .owner_repository import (
 from .owner_ui import OwnerUiMiddleware, show_owner_ui_page, track_preview
 from .owner_ui import render_owner_ui as answer_with_ui_fallback
 from .owner_ui import render_owner_ui as edit_with_ui_fallback
+from .private_subscriptions import private_manager, private_payload, set_private_renewal
 from .required_channel import check_required_membership, record_required_membership_update
 from .rotation import (
     owner_rotation_channels,
@@ -627,6 +629,9 @@ async def remove_customer_webhook(managed: ManagedBot, settings: Settings) -> No
 async def start(message: Message, owner: Owner, state: FSMContext) -> None:
     await state.clear()
     command = (message.text or "").split(maxsplit=1)
+    if len(command) == 2 and command[1] == "private":
+        await send_crypto_checkout(message, owner, months=1, offer="private_weekly")
+        return
     if len(command) == 2 and command[1] == "from_view":
         async with session_factory() as session:
             activity = await session.scalar(select(OwnerServiceActivity).where(
@@ -3333,39 +3338,53 @@ async def subscription_menu(message: Message, owner: Owner) -> None:
         plan = await session.scalar(select(Plan).where(Plan.slug == "business"))
         stars_enabled = await feature_flag_enabled(session, "telegram_stars_checkout")
         crypto_enabled = await feature_flag_enabled(session, "crypto_pay_bot_checkout")
+        private_enabled = await private_manager(session)
+        private = private_payload(await session.get(PrivateSubscription, owner.id))
+        from .models import StarsRenewalCancellation
+        cancel_status = await session.scalar(select(StarsRenewalCancellation.status).where(
+            StarsRenewalCancellation.owner_id == owner.id, StarsRenewalCancellation.status != "sent"
+        ).order_by(StarsRenewalCancellation.due_at.desc()).limit(1))
     rows: list[list[TelegramInlineKeyboardButton]] = []
-    if plan is not None and stars_enabled and payment_method_ready(plan, "telegram_stars"):
-        rows.append(
-            [
-                owner_button(
-                    text=f"⭐ Telegram Stars · {plan.price_xtr} XTR",
-                    callback_data="pay:stars",
-                    emoji_key="subscription",
-                )
-            ]
-        )
-    if plan is not None and crypto_enabled and payment_method_ready(plan, "crypto_pay"):
-        rows.append(
-            [
-                owner_button(
-                    text=f"💎 Crypto Pay · {plan.price_rub} ₽",
-                    callback_data="pay:crypto",
-                    emoji_key="subscription",
-                )
-            ]
-        )
+    if plan is not None:
+        for months, discount in BUSINESS_DISCOUNTS.items():
+            quote = business_quote(plan, months)
+            period_rows = []
+            label = f"{months} мес. · {months * 30} дн." + (f" · −{discount}%" if discount else "")
+            if stars_enabled and payment_method_ready(plan, "telegram_stars"):
+                period_rows.append(owner_button(text=f"⭐ {label} · {quote['xtr']} XTR", callback_data=f"pay:stars:{months}"))
+            if crypto_enabled and payment_method_ready(plan, "crypto_pay"):
+                period_rows.append(owner_button(text=f"💎 {label} · {quote['rub']} ₽", callback_data=f"pay:crypto:{months}"))
+            if period_rows:
+                rows.append(period_rows)
+    if private_enabled and crypto_enabled:
+        rows.append([owner_button(text="Business + приват · $15 / 7 дней", callback_data="pay:private")])
+    if private:
+        action = "cancel" if private["renewal_enabled"] else "resume"
+        rows.append([owner_button(text="Отменить продление привата" if action == "cancel" else "Возобновить продление привата", callback_data=f"private:{action}")])
+    ends_label = access.ends_at.astimezone(ZoneInfo("Europe/Minsk")).strftime("%d.%m.%Y %H:%M (Минск)") if access.ends_at else "без ограничения срока"
     status_text = (
-        f"Ваш Business активен до <b>{access.ends_at:%d.%m.%Y}</b>. "
+        f"Ваш Business активен: <b>{ends_label}</b>. "
         "Доступно до 10 сообщений в приветствии и до 10 файлов в цепочке."
-        if access.plan_slug == "business" and access.ends_at is not None
+        if access.plan_slug == "business"
         else "Сейчас у вас <b>Free</b>: все основные инструменты работают, но в конце "
         "приветствий показывается реклама GramlyHello, а ротация каналов недоступна."
     )
+    if private:
+        private_end = datetime.fromisoformat(str(private["ends_at"])).astimezone(ZoneInfo("Europe/Minsk")).strftime("%d.%m.%Y %H:%M (Минск)")
+        status_text += f"\nПриват оплачен до <b>{private_end}</b>. "
+        status_text += "Напоминания включены." if private["renewal_enabled"] else "Продление отменено, оплаченный срок сохранён."
+        if private["payment_check_pending"]:
+            status_text += " Проверяем оплату."
+    if cancel_status:
+        status_text += "\nНе удалось отключить прежнее автопродление Stars. Проверьте его в Telegram." if cancel_status == "failed" else "\nОтключаем прежнее автопродление Stars. Оплаченный срок уже сохранён."
     await answer_with_ui_fallback(
         message,
         f"💎 <b>{_owner_display_name(owner)}, ваш тариф GramlyHello</b>\n\n"
         f"{status_text}\n\n"
-        "Business оформляется на 30 дней. Выберите удобный способ оплаты: Telegram Stars "
+        "Business: 30/90/180/360 дней. На длинные периоды скидки 5/10/15%. "
+        "Длинные периоды оплачиваются один раз; прежнее автопродление Stars отключим после оплаты. "
+        "Приват: $15 за 7 дней, продление оплачивается вручную. "
+        "Выберите удобный способ оплаты: Telegram Stars "
         "откроются прямо в Telegram, а Crypto Pay позволит оплатить счёт через Crypto Bot. "
         "После подтверждения платежа доступ обновится автоматически.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[*rows, _home_row()]),
@@ -3378,18 +3397,28 @@ async def subscription_menu_callback(callback: CallbackQuery, owner: Owner) -> N
     await callback.answer()
 
 
-@router.callback_query(F.data == "pay:crypto")
+@router.callback_query((F.data == "pay:crypto") | F.data.startswith("pay:crypto:") | (F.data == "pay:private"))
 async def pay_crypto(callback: CallbackQuery, owner: Owner) -> None:
     message = _callback_message(callback)
-    settings = get_settings()
+    offer = "private_weekly" if callback.data == "pay:private" else "business"
+    raw_months = (callback.data or "").split(":")[-1]
+    months = int(raw_months) if raw_months.isdigit() else 1
+    if months not in BUSINESS_DISCOUNTS:
+        await callback.answer("Неизвестный период", show_alert=True)
+        return
     await callback.answer("Готовлю счёт в Crypto Pay…")
+    await send_crypto_checkout(message, owner, months=months, offer=offer)
+
+
+async def send_crypto_checkout(message: Message, owner: Owner, *, months: int, offer: str) -> None:
+    settings = get_settings()
     try:
-        async with session_factory() as session:
+        async with independent_session() as session:
             payment = await create_crypto_checkout(
                 session,
                 owner.id,
                 CryptoPayClient(settings.crypto_pay_api_token, settings.crypto_pay_api_base_url),
-                surface="bot",
+                surface="bot", months=months, offer=offer,
             )
     except (FinanceError, CryptoPayError) as exc:
         await owner_answer(
@@ -3407,7 +3436,9 @@ async def pay_crypto(callback: CallbackQuery, owner: Owner) -> None:
     await owner_answer(
         message,
         f"💎 <b>{_owner_display_name(owner)}, счёт Crypto Pay готов</b>\n\n"
-        "Он оформлен на 30 дней Business. После подтверждения оплаты мы автоматически "
+        f"Он оформлен на {payment.period_days} дней. "
+        + ("Приват: $15, продление вручную. " if offer == "private_weekly" else "Business. ")
+        + "После подтверждения оплаты мы автоматически "
         "уберём рекламу из приветствий и включим ротацию каналов — дополнительно сообщать "
         "об оплате не нужно.\n\n"
         f"⏱ Счёт действует 15 минут — до "
@@ -3422,19 +3453,9 @@ async def pay_crypto(callback: CallbackQuery, owner: Owner) -> None:
 
 
 async def _create_owner_stars_invoice_link(payment: Payment, plan: Plan) -> str:
-    """Export recurring Stars invoices; Telegram forbids sending them directly."""
-
     if plan.price_xtr is None:
         raise FinanceError("Цена Stars не настроена")
-    return await interface_bot().create_invoice_link(
-        title="GramlyHello Business",
-        description="Business на 30 дней: до 10 приветственных сообщений и расширенные возможности.",
-        payload=str(payment.checkout_token),
-        currency="XTR",
-        prices=[LabeledPrice(label="Business · 30 дней", amount=plan.price_xtr)],
-        provider_token="",
-        subscription_period=2_592_000,
-    )
+    return await interface_bot().create_invoice_link(**stars_invoice_options(payment))
 
 
 async def _fail_created_payment(payment_id: int) -> None:
@@ -3445,23 +3466,28 @@ async def _fail_created_payment(payment_id: int) -> None:
             await session.commit()
 
 
-@router.callback_query(F.data == "pay:stars")
+@router.callback_query((F.data == "pay:stars") | F.data.startswith("pay:stars:"))
 async def pay_stars(callback: CallbackQuery, owner: Owner) -> None:
     message = _callback_message(callback)
     await callback.answer("Открываю оплату в Telegram Stars…")
+    raw_months = (callback.data or "").split(":")[-1]
+    months = int(raw_months) if raw_months.isdigit() else 1
+    if months not in BUSINESS_DISCOUNTS:
+        return
     payment_id: int | None = None
     try:
-        async with session_factory() as session:
-            payment = await create_stars_checkout(session, owner.id, surface="bot")
+        async with independent_session() as session:
+            payment = await create_stars_checkout(session, owner.id, surface="bot", months=months)
             payment_id = payment.id
             plan = await session.get(Plan, payment.plan_id)
             if plan is None:
                 raise FinanceError("Тариф Business временно недоступен")
             invoice_url = payment.invoice_url
             if not invoice_url:
+                await session.commit()
                 invoice_url = await _create_owner_stars_invoice_link(payment, plan)
                 payment.invoice_url = invoice_url
-                payment.provider_payload = {"subscription_period": 2_592_000, "surface": "bot"}
+                payment.provider_payload = {"subscription_period": stars_invoice_options(payment).get("subscription_period"), "surface": "bot"}
                 await session.commit()
     except (FinanceError, TelegramAPIError):
         if payment_id is not None:
@@ -3488,18 +3514,31 @@ async def pay_stars(callback: CallbackQuery, owner: Owner) -> None:
     await owner_answer(
         message,
         f"⭐ <b>{_owner_display_name(owner)}, счёт в Telegram Stars готов</b>\n\n"
-        f"Стоимость — <b>{plan.price_xtr} XTR</b> за 30 дней Business. Telegram покажет "
+        f"Стоимость — <b>{payment.original_amount} XTR</b> за {payment.period_days} дней Business. Telegram покажет "
         "итоговую сумму до подтверждения. После оплаты подписка активируется автоматически, "
         "реклама исчезнет из приветствий, а ротация каналов станет доступна сразу.\n\n"
         f"⏱ Счёт действует 15 минут — до "
         f"<b>{payment.expires_at.astimezone(ZoneInfo('Europe/Moscow')):%H:%M} МСК</b>.",
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[
-                [owner_button(text=f"⭐ Оплатить {plan.price_xtr} XTR", url=invoice_url)],
+                [owner_button(text=f"⭐ Оплатить {payment.original_amount} XTR", url=invoice_url)],
                 [owner_button(text="↩️ К способам оплаты", callback_data="menu:subscription")],
             ]
         ),
     )
+
+
+@router.callback_query(F.data.in_({"private:cancel", "private:resume"}))
+async def private_renewal_callback(callback: CallbackQuery, owner: Owner) -> None:
+    async with session_factory() as session:
+        try:
+            await set_private_renewal(session, owner.id, callback.data == "private:resume")
+            await session.commit()
+        except ValueError:
+            await callback.answer("Подписка не найдена", show_alert=True)
+            return
+    await callback.answer("Настройка сохранена")
+    await subscription_menu(_callback_message(callback), owner)
 
 
 @router.pre_checkout_query()
@@ -3514,7 +3553,11 @@ async def approve_stars_checkout(query: PreCheckoutQuery) -> None:
                     Payment.expires_at > datetime.now(UTC),
                 )
             )
-        valid = payment is not None and payment.original_amount == query.total_amount
+        valid = payment is not None and payment.original_amount == query.total_amount and query.currency == "XTR"
+        if valid and payment is not None:
+            async with session_factory() as session:
+                purchaser = await session.get(Owner, payment.owner_id)
+            valid = purchaser is not None and purchaser.telegram_id == query.from_user.id
     except (ValueError, FinanceError):
         valid = False
     await query.answer(ok=valid, error_message=None if valid else "Счёт больше не действителен")
@@ -3532,6 +3575,7 @@ async def stars_paid(message: Message, owner: Owner) -> None:
                 payload=payment.invoice_payload,
                 telegram_payment_charge_id=payment.telegram_payment_charge_id,
                 stars=payment.total_amount,
+                is_recurring=bool(payment.is_recurring),
             )
     except FinanceError:
         logger.exception("Stars payment reconciliation failed owner_id=%s", owner.id)
@@ -3544,7 +3588,7 @@ async def stars_paid(message: Message, owner: Owner) -> None:
     await owner_answer(
         message,
         f"✅ <b>{_owner_display_name(owner)}, Business активирован</b>\n\n"
-        "Оплата подтверждена, подписка действует 30 дней. Реклама уже убрана из новых "
+        "Оплата подтверждена, оплаченный срок добавлен к Business. Реклама уже убрана из новых "
         "приветствий, а ротация каналов доступна в настройках. Спасибо, что развиваете "
         "свой Telegram-проект вместе с GramlyHello.",
         reply_markup=await main_keyboard(),

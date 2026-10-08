@@ -168,13 +168,13 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
             pass
 
         async def get(self, *args: Any) -> Any:
-            return managed
+            return owner if args[0] is Owner else managed
 
         async def scalars(self, *args: Any) -> Any:
             return SimpleNamespace(all=lambda: [])
 
         async def scalar(self, *args: Any) -> Any:
-            return SimpleNamespace(original_amount=100)
+            return SimpleNamespace(original_amount=100, owner_id=1)
 
         async def commit(self) -> None:
             pass

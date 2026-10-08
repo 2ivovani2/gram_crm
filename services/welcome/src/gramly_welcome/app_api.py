@@ -8,12 +8,11 @@ from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
-from typing import Annotated
+from typing import Annotated, Literal
 
 from aiogram import Bot
 from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError
-from aiogram.types import LabeledPrice
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
 from sqlalchemy import and_, case, func, select, update
@@ -22,6 +21,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .audience import reachable_contacts
 from .billing import create_crypto_checkout, create_stars_checkout
+from .billing_offers import stars_invoice_options
 from .broadcasts import cancel_broadcast, launch_broadcast, save_broadcast
 from .campaigns import record_campaign_touch
 from .channel_approval import (
@@ -88,13 +88,16 @@ from .models import (
     MessageTemplate,
     Payment,
     Plan,
+    PrivateSubscription,
     ReferralAttribution,
     RotationChannel,
     RotationConversion,
     RotationImpression,
+    StarsRenewalCancellation,
     Withdrawal,
 )
 from .owner_repository import set_audience_captcha
+from .private_subscriptions import private_manager, private_payload, set_private_renewal
 from .required_channel import check_required_membership
 from .retention_stats import contacts_ever_query, delivery_history, operation_history, registry_ready
 from .rotation import set_priority_channel
@@ -419,7 +422,11 @@ async def telegram_session(
 async def me(user: CurrentUserDep, session: SessionDep) -> dict[str, object]:
     owner = user.auth.owner
     access = await access_for_owner(session, owner.id)
+    private = await session.get(PrivateSubscription, owner.id)
+    cancellation = await session.scalar(select(StarsRenewalCancellation.status).where(StarsRenewalCancellation.owner_id == owner.id, StarsRenewalCancellation.status != "sent").order_by(StarsRenewalCancellation.due_at.desc()).limit(1))
     return {
+        "private_subscription": private_payload(private),
+        "stars_cancellation_status": cancellation,
         "owner": {
             "id": owner.id,
             "telegram_id": owner.telegram_id,
@@ -446,7 +453,7 @@ async def me(user: CurrentUserDep, session: SessionDep) -> dict[str, object]:
 
 @router.get("/plans")
 async def plans(session: SessionDep) -> dict[str, object]:
-    return {"plans": await list_sellable_plans(session)}
+    return {"plans": await list_sellable_plans(session), "private_weekly": {"price_usd": "15.00", "period_days": 7, "manual_renewal": True} if await private_manager(session) else None}
 
 
 @router.get("/dashboard")
@@ -1651,14 +1658,45 @@ async def withdrawals(user: CurrentUserDep, session: SessionDep) -> dict[str, ob
     }
 
 
+class CheckoutRequest(BaseModel):
+    offer: Literal["business", "private_weekly"] = "business"
+    months: Literal[1, 3, 6, 12] = 1
+
+
+@router.get("/subscriptions/private")
+async def private_subscription(user: CurrentUserDep, session: SessionDep) -> dict[str, object]:
+    return {"subscription": private_payload(await session.get(PrivateSubscription, user.auth.owner.id))}
+
+
+@router.post("/subscriptions/private/{action}")
+async def private_renewal(action: Literal["cancel", "resume"], user: CsrfUserDep, session: SessionDep,
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key")]) -> dict[str, object]:
+    payload = {"action": action, "product": "private_weekly"}
+    try:
+        stored = await claim_request(session, owner_id=user.auth.owner.id, key=idempotency_key, payload=payload)
+        if stored is not None:
+            return stored.body
+        body = await set_private_renewal(session, user.auth.owner.id, action == "resume")
+        await store_response(session, owner_id=user.auth.owner.id, key=idempotency_key, status=200, body=body)
+        return body
+    except IdempotencyConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
 @router.post("/payments/crypto")
 async def crypto_checkout(
     user: CsrfUserDep,
     session: SessionDep,
     settings: SettingsDep,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
+    checkout: CheckoutRequest | None = None,
 ) -> dict[str, object]:
-    payload = {"plan": "business", "provider": "crypto_pay", "surface": "mini_app"}
+    checkout = checkout or CheckoutRequest()
+    if checkout.offer == "private_weekly" and checkout.months != 1:
+        raise HTTPException(422, "Unsupported private period")
+    payload = {"plan": "business", "provider": "crypto_pay", "surface": "mini_app", "offer": checkout.offer, "months": checkout.months}
     try:
         stored = await claim_request(
             session, owner_id=user.auth.owner.id, key=idempotency_key, payload=payload
@@ -1666,7 +1704,7 @@ async def crypto_checkout(
         if stored is not None:
             return stored.body
         client = CryptoPayClient(settings.crypto_pay_api_token, settings.crypto_pay_api_base_url)
-        payment = await create_crypto_checkout(session, user.auth.owner.id, client, surface="mini_app")
+        payment = await create_crypto_checkout(session, user.auth.owner.id, client, surface="mini_app", months=checkout.months, offer=checkout.offer)
         body: dict[str, object] = {
             "payment_id": payment.id,
             "invoice_url": payment.invoice_url,
@@ -1692,15 +1730,7 @@ async def _create_stars_invoice_link(settings: Settings, payment: Payment, plan:
         raise FinanceError("Telegram Stars checkout is not configured")
     bot = Bot(settings.interface_bot_token)
     try:
-        return await bot.create_invoice_link(
-            title="GramlyHello Business",
-            description="Business на 30 дней: до 10 приветственных сообщений и расширенные возможности.",
-            payload=str(payment.checkout_token),
-            currency="XTR",
-            prices=[LabeledPrice(label="Business · 30 дней", amount=plan.price_xtr)],
-            provider_token="",
-            subscription_period=2_592_000,
-        )
+        return await bot.create_invoice_link(**stars_invoice_options(payment))
     finally:
         await bot.session.close()
 
@@ -1711,24 +1741,29 @@ async def stars_checkout(
     session: SessionDep,
     settings: SettingsDep,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
+    checkout: CheckoutRequest | None = None,
 ) -> dict[str, object]:
-    payload = {"plan": "business", "provider": "telegram_stars", "surface": "mini_app"}
+    checkout = checkout or CheckoutRequest()
+    if checkout.offer != "business":
+        raise HTTPException(422, "Private service uses Crypto Pay")
+    payload = {"plan": "business", "provider": "telegram_stars", "surface": "mini_app", "months": checkout.months}
     try:
         stored = await claim_request(
             session, owner_id=user.auth.owner.id, key=idempotency_key, payload=payload
         )
         if stored is not None:
             return stored.body
-        payment = await create_stars_checkout(session, user.auth.owner.id, surface="mini_app")
+        payment = await create_stars_checkout(session, user.auth.owner.id, surface="mini_app", months=checkout.months)
         plan = await session.get(Plan, payment.plan_id)
         if plan is None:
             raise FinanceError("Business plan is unavailable")
         invoice_url = payment.invoice_url
         if not invoice_url:
+            await session.commit()
             invoice_url = await _create_stars_invoice_link(settings, payment, plan)
             payment.invoice_url = invoice_url
             payment.provider_payload = {
-                "subscription_period": 2_592_000,
+                "subscription_period": stars_invoice_options(payment).get("subscription_period"),
                 "surface": "mini_app",
             }
             await session.commit()

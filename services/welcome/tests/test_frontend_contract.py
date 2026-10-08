@@ -23,7 +23,7 @@ def test_control_center_exposes_invoice_section_and_safe_reconciliation() -> Non
     assert 'payment_status:status' in source
     assert 'Сверить с провайдером' in source
     assert 'Скачать CSV' in source
-    assert 'section==="Инвойсы"&&<Invoices initialStatus={invoiceStatusFilter}/>' in source
+    assert 'section==="Инвойсы"&&<InvoiceSection initialStatus={invoiceStatusFilter}/>' in source
 
 
 def test_control_center_dashboard_links_to_filtered_owners_and_invoices() -> None:

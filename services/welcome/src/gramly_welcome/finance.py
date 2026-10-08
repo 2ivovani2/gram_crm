@@ -162,6 +162,9 @@ async def create_payment(
     amount_rub: Decimal,
     original_amount: Decimal | None = None,
     original_currency: str = "RUB",
+    period_days: int = 30,
+    offer: str = "business",
+    purchase_snapshot: dict[str, object] | None = None,
 ) -> Payment:
     if plan.slug != "business" or amount_rub <= 0:
         raise FinanceError("Business plan price is not configured")
@@ -175,7 +178,9 @@ async def create_payment(
         amount_rub=amount_rub.quantize(MONEY),
         original_amount=original_amount,
         original_currency=original_currency,
-        period_days=30,
+        period_days=period_days,
+        offer=offer,
+        purchase_snapshot=purchase_snapshot or {},
         created_at=now,
         expires_at=now + PAYMENT_TTL,
         reconcile_after=now + PAYMENT_TTL,
@@ -218,7 +223,7 @@ async def settle_payment(
     verified_payload: dict[str, object] | None = None,
 ) -> SettlementResult:
     payment = await session.scalar(
-        select(Payment).where(Payment.id == payment_id).with_for_update()
+        select(Payment).where(Payment.id == payment_id).with_for_update().execution_options(populate_existing=True)
     )
     if payment is None:
         raise FinanceError("Unknown payment")
@@ -237,9 +242,39 @@ async def settle_payment(
     plan = await session.get(Plan, payment.plan_id)
     if plan is None or plan.slug != "business":
         raise FinanceError("Business plan is unavailable")
+    await session.execute(select(Owner.id).where(Owner.id == payment.owner_id).with_for_update())
+    if payment.offer == "private_weekly":
+        from .private_subscriptions import grant_private
+        await grant_private(session, payment, paid_at)
+        payment.provider_invoice_id = provider_invoice_id
+        payment.status = "paid"
+        payment.original_amount = original_amount
+        payment.original_currency = original_currency[:16]
+        payment.paid_asset = paid_asset
+        payment.exchange_rate_rub = exchange_rate_rub
+        payment.provider_payload = verified_payload or {}
+        payment.paid_at = paid_at
+        from .campaigns import attribute_campaign_payment
+        await attribute_campaign_payment(session, payment, paid_at=paid_at)
+        await session.commit()
+        return SettlementResult(payment.id, False, Decimal("0.00"))
     subscription = await session.scalar(
-        select(Subscription).where(Subscription.owner_id == payment.owner_id).with_for_update()
+        select(Subscription).where(Subscription.owner_id == payment.owner_id).with_for_update().execution_options(populate_existing=True)
     )
+    if payment.period_days > 30 and subscription is not None and subscription.source == "telegram_stars" and subscription.auto_renew and subscription.external_reference:
+        from .models import StarsRenewalCancellation
+        previous_payment = await session.scalar(select(Payment).where(
+            Payment.provider == "telegram_stars", Payment.provider_invoice_id == subscription.external_reference
+        ))
+        charge_id = (previous_payment.purchase_snapshot.get("stars_parent_charge") if previous_payment is not None else None) or subscription.external_reference
+        await session.execute(insert(StarsRenewalCancellation).values(
+            charge_id=charge_id, owner_id=payment.owner_id,
+            status="pending", attempts=0, due_at=now,
+        ).on_conflict_do_nothing())
+    from .models import StarsRenewalCancellation
+    parent_charge = payment.purchase_snapshot.get("stars_parent_charge")
+    canceled_stars = bool(parent_charge and await session.get(StarsRenewalCancellation, parent_charge))
+    auto_renew = payment.provider == "telegram_stars" and payment.period_days == 30 and not canceled_stars
     starts_at = paid_at
     if subscription is not None and subscription.ends_at is not None and subscription.ends_at > paid_at:
         starts_at = subscription.ends_at
@@ -252,7 +287,7 @@ async def settle_payment(
             status="active",
             starts_at=paid_at,
             ends_at=ends_at,
-            auto_renew=payment.provider == "telegram_stars",
+            auto_renew=auto_renew,
             external_reference=provider_invoice_id,
         )
         session.add(subscription)
@@ -262,7 +297,7 @@ async def settle_payment(
         subscription.status = "active"
         subscription.starts_at = paid_at
         subscription.ends_at = ends_at
-        subscription.auto_renew = payment.provider == "telegram_stars"
+        subscription.auto_renew = auto_renew
         subscription.external_reference = provider_invoice_id
     await schedule_subscription_reminders(session, subscription, ends_at)
 
@@ -301,7 +336,8 @@ async def settle_payment(
         if attribution.commission_ends_at is not None and paid_at < attribution.commission_ends_at:
             active = await _active_referral_count(session, attribution.referrer_owner_id, paid_at)
             rate = commission_rate(max(1, active))
-            base = plan.referral_base_rub or payment.amount_rub
+            frozen_base = payment.purchase_snapshot.get("referral_base_rub")
+            base = Decimal(str(frozen_base)) if frozen_base is not None else plan.referral_base_rub or payment.amount_rub
             commission = (base * rate / Decimal("100")).quantize(MONEY, ROUND_HALF_UP)
             if commission > 0:
                 session.add(
@@ -496,7 +532,7 @@ async def complete_withdrawal(
 async def refund_payment(
     session: AsyncSession, payment_id: int, *, reason: str, refunded_at: datetime | None = None
 ) -> Payment:
-    payment = await session.scalar(select(Payment).where(Payment.id == payment_id).with_for_update())
+    payment = await session.scalar(select(Payment).where(Payment.id == payment_id).with_for_update().execution_options(populate_existing=True))
     if payment is None or payment.status not in {"paid", "refunded"}:
         raise FinanceError("Only a paid payment can be refunded")
     if payment.status == "refunded":

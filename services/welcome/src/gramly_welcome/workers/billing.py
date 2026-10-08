@@ -5,10 +5,12 @@ import logging
 import signal
 import socket
 import uuid
+from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal
 
 from aiogram.exceptions import TelegramAPIError
 from prometheus_client import start_http_server
+from sqlalchemy import or_, select
 
 from ..billing import (
     claim_due_reminder,
@@ -26,9 +28,89 @@ from ..crypto_pay import CryptoPayClient, CryptoPayError
 from ..db import session_factory
 from ..finance import FinanceError, claim_withdrawal, complete_withdrawal, retry_withdrawal
 from ..metrics import BILLING_OPERATIONS, PAYMENT_EVENTS, WORKER_ACTIVE
+from ..models import Owner, Payment, StarsRenewalCancellation
 from ..owner_bot import interface_bot
+from ..private_subscriptions import claim_private_notice, finish_private_notice
 
 logger = logging.getLogger(__name__)
+
+
+async def process_private_notice(worker_id: str) -> bool:
+    async with session_factory() as session:
+        claimed = await claim_private_notice(session, worker_id)
+    if claimed is None:
+        return False
+    available = True
+    if claimed.ends_at <= datetime.now(UTC):
+        async with session_factory() as session:
+            payments = list((await session.scalars(select(Payment).where(
+                Payment.owner_id == claimed.owner_id, Payment.offer == "private_weekly",
+                Payment.status == "created", Payment.created_at >= claimed.starts_at,
+            ).order_by(Payment.id.desc()).limit(11))).all())
+        settings = get_settings()
+        client = (CryptoPayClient(settings.crypto_pay_api_token, settings.crypto_pay_api_base_url)
+                  if settings.crypto_pay_api_token else None)
+        available = client is not None and len(payments) <= 10
+        for payment in payments[:10]:
+            if client is None:
+                break
+            if not payment.provider_invoice_id:
+                if payment.expires_at > datetime.now(UTC):
+                    available = False
+                continue
+            try:
+                invoice = await client.get_invoice(payment.provider_invoice_id)
+                if invoice.status == "paid":
+                    async with session_factory() as session:
+                        await verify_and_settle_crypto_invoice(session, client, invoice.invoice_id, invoice=invoice)
+                elif invoice.status not in {"active", "expired", "failed"}:
+                    available = False
+            except (CryptoPayError, FinanceError):
+                available = False
+    async with session_factory() as session:
+        await finish_private_notice(session, claimed, worker_id, provider_available=available)
+    BILLING_OPERATIONS.labels("private_notice", "checked" if available else "retry").inc()
+    return True
+
+
+async def process_stars_cancellation(worker_id: str) -> bool:
+    now = datetime.now(UTC)
+    async with session_factory() as session:
+        row = await session.scalar(select(StarsRenewalCancellation).where(
+            StarsRenewalCancellation.status.in_(("pending", "retry")),
+            StarsRenewalCancellation.due_at <= now,
+            or_(StarsRenewalCancellation.lease_expires_at.is_(None), StarsRenewalCancellation.lease_expires_at < now),
+        ).order_by(StarsRenewalCancellation.due_at).with_for_update(skip_locked=True).limit(1))
+        if row is None:
+            return False
+        owner = await session.get(Owner, row.owner_id)
+        assert owner is not None
+        telegram_id = owner.telegram_id
+        row.attempts += 1
+        attempt = row.attempts
+        row.lease_owner = worker_id
+        row.lease_expires_at = now + timedelta(seconds=60)
+        await session.commit()
+    error = ""
+    try:
+        await interface_bot().edit_user_star_subscription(user_id=telegram_id,
+            telegram_payment_charge_id=row.charge_id, is_canceled=True)
+    except TelegramAPIError as exc:
+        error = type(exc).__name__
+    async with session_factory() as session:
+        current = await session.get(StarsRenewalCancellation, row.charge_id, with_for_update=True)
+        if current is not None and current.lease_owner == worker_id and current.attempts == attempt:
+            current.status = ("failed" if attempt >= 12 else "retry") if error else "sent"
+            current.last_error = error
+            current.due_at = datetime.now(UTC) + timedelta(seconds=min(900, 15 * 2**min(attempt, 6)))
+            current.lease_owner = None
+            current.lease_expires_at = None
+            if error and attempt >= 12:
+                from ..private_subscriptions import queue_notice
+                await queue_notice(session, owner_id=current.owner_id, key=f"stars-cancel-failed:{current.charge_id}",
+                    title="Проверьте автопродление Stars", body="Business оплачен, но Telegram не подтвердил отключение прежнего автопродления. Отключите его в Telegram или обратитесь в поддержку.")
+            await session.commit()
+    return True
 
 
 async def process_one_payment_event(worker_id: str) -> bool:
@@ -180,12 +262,14 @@ async def worker_loop() -> None:
     try:
         while not stopping.is_set():
             payment_event = await process_one_payment_event(worker_id)
+            private_notice = await process_private_notice(worker_id)
+            canceled = await process_stars_cancellation(worker_id)
             handled = await process_one()
             reminded = await process_one_reminder()
             expired = await process_one_expired_payment()
             purged = await purge_one_expired_payment()
             downgraded = await process_one_expired_subscription()
-            if payment_event or handled or reminded or expired or purged or downgraded:
+            if payment_event or private_notice or canceled or handled or reminded or expired or purged or downgraded:
                 continue
             try:
                 await asyncio.wait_for(stopping.wait(), timeout=1)

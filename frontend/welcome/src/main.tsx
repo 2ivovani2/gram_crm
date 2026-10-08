@@ -6,6 +6,7 @@ import { ApiError, api, setCsrfToken } from "./api";
 const AdminApp=lazy(()=>import("./admin").then(m=>({default:m.AdminApp})));
 const FlowEditor=lazy(()=>import("./editor/flow-editor").then(m=>({default:m.FlowEditor})));
 import { ChannelApproval } from "./channel-approval";
+import { Subscriptions, type SubscriptionPlan } from "./subscriptions";
 import { BotAudienceSettings } from "./bot-audience-settings";
 import { MessageCatalog } from "./catalog";
 import { AudiencePage, BroadcastsPage, LearningPage } from "./audience";
@@ -45,7 +46,7 @@ type Flow = {
   id: number; name: string; kind: string; assignment_mode: string;
   versions: Array<{ id: number; number: number; status: string; first_delay_seconds: number }>;
 };
-type Plan = { slug: string; name: string; prices: { rub: string | null; xtr: number | null } };
+type Plan = SubscriptionPlan;
 type Checkout = { payment_id: number; invoice_url: string; status: string; expires_at: string };
 type SubscriptionGate = { code: string; title: string; url: string; temporarily_unavailable?: boolean };
 type AppTheme = "dark" | "light";
@@ -129,6 +130,7 @@ function MiniApp() {
   const [approvalBot,setApprovalBot]=useState<Bot|null>(null);
   const [bots,setBots]=useState<Bot[]>([]); const [flows,setFlows]=useState<Flow[]>([]);
   const [analytics,setAnalytics]=useState<any>(null); const [partners,setPartners]=useState<any>(null);
+  const [privateAvailable,setPrivateAvailable]=useState(false);
   const [plans,setPlans]=useState<Plan[]>([]); const [tab,setTab]=useState<Tab>("Главная");
   const [activeBot,setActiveBot]=useState<number|null>(null); const [editor,setEditor]=useState<Flow|null>(null);
   const [botUsername,setBotUsername]=useState("GramlyHelloBot");
@@ -158,10 +160,11 @@ function MiniApp() {
         if(requestedSection==="catalog")setTab("Шаблоны");
         else if(requestedSection==="learning")setTab("Обучение");
         else if(requestedSection==="bots")setTab("Боты");
+        else if(requestedSection==="subscription")setTab("Подписка");
         setReady(true);
-        const optional=await Promise.allSettled([api<{plans:Plan[]}>("/plans"),api<any>("/analytics"),api<any>("/referrals")]);
+        const optional=await Promise.allSettled([api<{plans:Plan[];private_weekly?:unknown}>("/plans"),api<any>("/analytics"),api<any>("/referrals")]);
         if(!active)return;
-        if(optional[0].status==="fulfilled")setPlans(optional[0].value.plans);
+        if(optional[0].status==="fulfilled"){setPlans(optional[0].value.plans);setPrivateAvailable(Boolean(optional[0].value.private_weekly));}
         if(optional[1].status==="fulfilled")setAnalytics(optional[1].value);
         if(optional[2].status==="fulfilled")setPartners(optional[2].value);
         if(optional.some(result=>result.status==="rejected"))setSecondaryError("Часть дополнительной статистики временно недоступна. Основные функции продолжают работать.");
@@ -188,11 +191,18 @@ function MiniApp() {
   },[theme,tg]);
   useEffect(()=>{if(!paymentExpiresAt)return;const timer=window.setInterval(()=>setPaymentClock(Date.now()),1000);return()=>window.clearInterval(timer)},[paymentExpiresAt]);
   useEffect(()=>{if(activeBot) api<{flows:Flow[]}>(`/bots/${activeBot}/flows`).then(r=>setFlows(r.flows)).catch(e=>setError(e.message));},[activeBot]);
+  useEffect(()=>{
+    if(tab!=="Подписка")return;
+    const refresh=()=>{if(!document.hidden)void api<any>("/me").then(setMe).catch(e=>setError(e.message))};
+    document.addEventListener("visibilitychange",refresh);
+    return()=>document.removeEventListener("visibilitychange",refresh);
+  },[tab]);
   const openTab=(next:Tab)=>{tg?.HapticFeedback?.impactOccurred("light");setTab(next)};
   const openOwnerBot=()=>{const url=`https://t.me/${botUsername}`;if(tg?.openTelegramLink)tg.openTelegramLink(url);else location.href=url};
-  const refreshAccess=async()=>{for(let attempt=0;attempt<6;attempt+=1){const identity=await api<any>("/me");setMe(identity);if(identity?.access?.plan==="business")return;await new Promise(resolve=>setTimeout(resolve,1500));}};
-  const payCrypto=async()=>{setError("");setPaymentMessage("");setPaymentBusy("crypto");try{const checkout=await api<Checkout>("/payments/crypto",{method:"POST"});setPaymentExpiresAt(checkout.expires_at);setPaymentClock(Date.now());setPaymentMessage("Счёт создан. После оплаты Business включится автоматически.");if(tg?.openTelegramLink)tg.openTelegramLink(checkout.invoice_url);else location.href=checkout.invoice_url;}catch(e){setError((e as Error).message);}finally{setPaymentBusy(null)}};
-  const payStars=async()=>{setError("");setPaymentMessage("");setPaymentBusy("stars");try{const checkout=await api<Checkout>("/payments/stars",{method:"POST"});setPaymentExpiresAt(checkout.expires_at);setPaymentClock(Date.now());if(tg?.openInvoice){tg.openInvoice(checkout.invoice_url,status=>{if(status==="paid"){setPaymentExpiresAt("");setPaymentMessage("Оплата получена. Активируем Business…");void refreshAccess().then(()=>setPaymentMessage("Business активирован."));}else if(status==="pending")setPaymentMessage("Платёж обрабатывается Telegram.");else if(status==="failed")setError("Telegram не смог провести платёж. Попробуйте ещё раз.");});}else location.href=checkout.invoice_url;}catch(e){setError((e as Error).message);}finally{setPaymentBusy(null)}};
+  const refreshAccess=async()=>{const identity=await api<any>("/me");setMe(identity)};
+  const waitForPayment=async()=>{const oldEnd=me?.access?.ends_at;for(let attempt=0;attempt<6;attempt+=1){const identity=await api<any>("/me");setMe(identity);if(identity?.access?.ends_at!==oldEnd)return;await new Promise(resolve=>setTimeout(resolve,1500));}};
+  const payCrypto=async(months=1,offer:"business"|"private_weekly"="business")=>{setError("");setPaymentMessage("");setPaymentBusy("crypto");try{const checkout=await api<Checkout>("/payments/crypto",{method:"POST",body:JSON.stringify({months,offer})});setPaymentExpiresAt(checkout.expires_at);setPaymentClock(Date.now());setPaymentMessage("Счёт создан. После оплаты Business включится автоматически.");if(tg?.openTelegramLink)tg.openTelegramLink(checkout.invoice_url);else location.href=checkout.invoice_url;}catch(e){setError((e as Error).message);}finally{setPaymentBusy(null)}};
+  const payStars=async(months=1)=>{setError("");setPaymentMessage("");setPaymentBusy("stars");try{const checkout=await api<Checkout>("/payments/stars",{method:"POST",body:JSON.stringify({months})});setPaymentExpiresAt(checkout.expires_at);setPaymentClock(Date.now());if(tg?.openInvoice){tg.openInvoice(checkout.invoice_url,status=>{if(status==="paid"){setPaymentExpiresAt("");setPaymentMessage("Оплата получена. Активируем Business…");void waitForPayment().then(()=>setPaymentMessage("Данные подписки обновлены.")).catch(e=>setError(e.message));}else if(status==="pending")setPaymentMessage("Платёж обрабатывается Telegram.");else if(status==="failed")setError("Telegram не смог провести платёж. Попробуйте ещё раз.");});}else location.href=checkout.invoice_url;}catch(e){setError((e as Error).message);}finally{setPaymentBusy(null)}};
   if(!ready) return <div className="loading"><Logo/><Spinner className="loader" aria-label="Синхронизируем кабинет"/><span>Синхронизируем кабинет…</span></div>;
   if(!tg?.initData) return <OutsideTelegram username={botUsername}/>;
   if(subscriptionGate) return <main className="outside"><Logo/><div className="outside-copy"><span className="eyebrow">ОБЯЗАТЕЛЬНАЯ ПОДПИСКА</span><h1>Оставайтесь в курсе обновлений Gramly.</h1><p>Подпишитесь на «{subscriptionGate.title}», затем вернитесь сюда и проверьте подписку. Статус сверяется напрямую с Telegram.</p><a className="button acid" href={subscriptionGate.url}>📣 Подписаться</a><button className="button" onClick={()=>api<{allowed:boolean}>("/news-subscription/check",{method:"POST"}).then(result=>{if(result.allowed)location.reload();else setError("Telegram пока не видит подписку. Подпишитесь и попробуйте снова.")}).catch(e=>setError(e.message))}>🔄 Проверить подписку</button>{error&&<ErrorBox message={error}/>}</div></main>;
@@ -216,7 +226,7 @@ function MiniApp() {
       {tab==="Обучение"&&<LearningPage/>}
       {tab==="Аналитика"&&<section><div className="section-head"><div><span className="eyebrow">ТОЛЬКО РЕАЛЬНЫЕ ДАННЫЕ</span><h2>Аналитика</h2></div></div>{!((analytics?.deliveries?.completed||0)+(analytics?.deliveries?.failed||0)+(analytics?.deliveries?.partial||0)+(analytics?.rotation?.impressions||0)+(analytics?.rotation?.conversions||0))&&<EmptyState title="Данных пока нет" text="Статистика появится после первого события Telegram и попытки доставки цепочки."/>}<div className="metrics wet-panel"><Metric label="Успешные цепочки" value={analytics?.deliveries?.completed||0}/><Metric label="Ошибки" value={(analytics?.deliveries?.failed||0)+(analytics?.deliveries?.partial||0)}/><Metric label="Показы ротации" value={analytics?.rotation?.impressions||0}/><Metric label="Подписки" value={analytics?.rotation?.conversions||0}/></div><div className="note wet-panel">Telegram не передаёт пол и страну пользователя — поэтому мы не показываем выдуманные данные.</div></section>}
       {tab==="Ещё"&&<section><div className="section-head"><div><span className="eyebrow">НАСТРОЙКИ И ПОМОЩЬ</span><h2>Ещё</h2></div></div><div className="more-list"><button className="wet-panel" onClick={()=>openTab("Боты")}><span><b>Боты и каналы</b><small>{bots.length} подключено</small></span><Icon name="arrow"/></button><button className="wet-panel" onClick={()=>openTab("Аналитика")}><span><b>Аналитика</b><small>Доставки и конверсии</small></span><Icon name="arrow"/></button><button className="wet-panel" onClick={()=>openTab("Обучение")}><span><b>Обучение</b><small>Быстрый старт и видео</small></span><Icon name="arrow"/></button><button className="wet-panel" onClick={()=>openTab("Подписка")}><span><b>Тариф</b><small>{me?.access?.plan_name||"Free"}</small></span><Icon name="arrow"/></button><button className="wet-panel" onClick={()=>openTab("Партнёры")}><span><b>Партнёрская программа</b><small>{partners?.active_referrals||0} активных клиентов</small></span><Icon name="arrow"/></button><button className="wet-panel" onClick={()=>setTheme(value=>value==="dark"?"light":"dark")}><span><b>Оформление</b><small>{theme==="dark"?"Тёмная тема":"Светлая тема"} · изменить</small></span><span aria-hidden="true">{theme==="dark"?"☀":"☾"}</span></button></div></section>}
-      {tab==="Подписка"&&<section><button className="back-link" onClick={()=>openTab("Ещё")}>← Назад</button><div className="section-head"><div><span className="eyebrow">FREE / BUSINESS</span><h2>Тариф</h2></div></div>{plans.filter(p=>p.slug==="business").map(plan=><div className="plan wet-panel" key={plan.slug}><div><Status ok={me?.access?.plan==="business"}>{me?.access?.plan_name}</Status><h3>{me?.access?.plan==="business"?"До 10 приветственных сообщений, до 10 сообщений и 10 файлов в приветствии.":"До 10 приветственных сообщений, до 10 сообщений и 10 файлов в приветствии каналов."}</h3><p>Business действует 30 дней. Выберите удобный способ оплаты.</p></div><div className="payment-options" aria-label="Способы оплаты">{plan.prices.xtr&&<button className="payment-option stars" disabled={paymentBusy!==null} onClick={()=>void payStars()}><span className="payment-symbol">⭐</span><span><b>{paymentBusy==="stars"?"Открываем счёт…":"Telegram Stars"}</b><small>{plan.prices.xtr} Stars · автопродление</small></span><Icon name="arrow"/></button>}{plan.prices.rub&&<button className="payment-option crypto" disabled={paymentBusy!==null} onClick={()=>void payCrypto()}><span className="payment-symbol">💎</span><span><b>{paymentBusy==="crypto"?"Создаём счёт…":"Crypto Pay"}</b><small>{plan.prices.rub} ₽ · USDT или TON</small></span><Icon name="arrow"/></button>}</div>{paymentMessage&&<div className="payment-message" role="status">{paymentMessage}</div>}</div>)}</section>}
+      {tab==="Подписка"&&<><button className="back-link" onClick={()=>openTab("Ещё")}>← Назад</button><Subscriptions plans={plans} me={me} privateAvailable={privateAvailable} busy={paymentBusy!==null} message={paymentMessage} pay={(provider,months,offer)=>{if(provider==="crypto")void payCrypto(months,offer);else void payStars(months)}} refresh={refreshAccess}/></>}
       {tab==="Партнёры"&&<section><button className="back-link" onClick={()=>openTab("Ещё")}>← Назад</button><div className="section-head"><div><span className="eyebrow">ПАРТНЁРСКИЙ СЧЁТ</span><h2>Партнёрская программа</h2></div></div>{!(partners?.active_referrals||0)&&<EmptyState title="Активных рефералов пока нет" text="Поделитесь персональной ссылкой. Начисление появится после первой подтверждённой оплаты приглашённого клиента."/>}<div className="metrics wet-panel"><Metric label="Активные клиенты" value={partners?.active_referrals||0}/><Metric label="Доступно" value={`${partners?.balance_rub||0} ₽`}/></div><label className="copy-field wet-panel"><span>Ваша ссылка</span><input readOnly value={partners?.url||""}/><button onClick={()=>navigator.clipboard.writeText(partners?.url||"")}>Копировать</button></label></section>}
       {tab==="Ещё"&&<section className="wet-panel support-panel"><h2>Поддержка и обратная связь</h2><p>Расскажите: что нажали → что ожидали → что произошло. Приложите скриншот или видео, username бота и примерное время ошибки.</p><p>Не отправляйте токены, пароли и коды входа.</p><a className="button ghost" href="https://t.me/gramlymanager" onClick={event=>{if(tg?.openTelegramLink){event.preventDefault();tg.openTelegramLink("https://t.me/gramlymanager");}}}>Написать в поддержку</a></section>}
     </main>
