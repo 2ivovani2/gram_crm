@@ -39,16 +39,20 @@ async def delivery_daily_rows(session: AsyncSession, since: datetime, as_of: dat
         DeliveryOperation.error == "join_request_window_expired",
     ).distinct().subquery()
     day = func.date(func.timezone("Europe/Minsk", FlowDelivery.created_at))
-    live = select(
-        day.label("day"), FlowDelivery.status, ContentFlow.kind,
+    daily = select(
+        day.label("day"), FlowDelivery.status, FlowDelivery.version_id,
         func.count().label("count"),
         func.sum(case((or_(FlowDelivery.retention_expired_window,
                           expired.c.flow_delivery_id.is_not(None)), 1), else_=0)).label("expired_window_count"),
-    ).join(ContentFlowVersion, ContentFlowVersion.id == FlowDelivery.version_id).join(
-        ContentFlow, ContentFlow.id == ContentFlowVersion.flow_id,
     ).outerjoin(expired, expired.c.flow_delivery_id == FlowDelivery.id).where(
         FlowDelivery.created_at >= since, FlowDelivery.created_at < as_of,
-    ).group_by(day, FlowDelivery.status, ContentFlow.kind)
+    ).group_by(day, FlowDelivery.status, FlowDelivery.version_id).subquery()
+    # Join template metadata after folding deliveries, instead of once per chain.
+    live = select(
+        daily.c.day, daily.c.status, ContentFlow.kind, daily.c.count, daily.c.expired_window_count,
+    ).join(ContentFlowVersion, ContentFlowVersion.id == daily.c.version_id).join(
+        ContentFlow, ContentFlow.id == ContentFlowVersion.flow_id,
+    )
     archived = select(
         DeliveryHistoryDaily.day, DeliveryHistoryDaily.status, DeliveryHistoryDaily.kind,
         DeliveryHistoryDaily.count, DeliveryHistoryDaily.expired_window_count,
