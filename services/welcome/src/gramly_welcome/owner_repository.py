@@ -109,6 +109,24 @@ async def owned_bot(session: AsyncSession, owner_id: int, bot_id: int) -> Manage
     )
 
 
+async def set_audience_captcha(
+    session: AsyncSession, *, owner_id: int, bot_id: int, enabled: bool,
+) -> ManagedBot | None:
+    bot = cast(ManagedBot | None, await session.scalar(select(ManagedBot).where(
+        ManagedBot.id == bot_id, ManagedBot.owner_id == owner_id, ManagedBot.is_active.is_(True),
+    ).with_for_update()))
+    if bot is None or bool(bot.audience_captcha_enabled) == enabled:
+        return bot
+    bot.audience_captcha_enabled = enabled
+    if enabled:
+        bot.audience_captcha_enabled_at = datetime.now(UTC)
+    session.add(EventLog(
+        bot_id=bot.id, owner_id=owner_id, event_type="audience_captcha_changed",
+        message="Audience captcha setting changed", context={"enabled": enabled},
+    ))
+    return bot
+
+
 async def create_managed_bot(
     session: AsyncSession,
     owner_id: int,

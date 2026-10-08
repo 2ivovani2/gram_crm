@@ -2,14 +2,21 @@
 
 A private incoming message (including `/start`) establishes durable personal-dialog access.
 An accepted persistent-write activation also establishes access. Join requests, outgoing
-greetings and arbitrary callback queries do not. A separate captcha is optional legacy
-behavior and is no longer required for broadcasts.
+greetings and arbitrary callback queries do not. Captcha is off by default. Owners can
+require the existing emoji captcha for new people using the switch in each bot's card.
 
 The shared audience predicate requires an active bot, a started personal dialog, known
 reachability and no opt-out/block. `/stop` and the unsubscribe button persist across
 messages and repeated `/start`; `/subscribe` explicitly resumes broadcasts. A legacy
 captcha created before an opt-out cannot undo it. Contacts and evidence stay scoped
 to the bot through ownership transfers.
+
+The switch's UTC cutover preserves previously available personal dialogs and existing
+captcha confirmations. New personal starts, subscribe links, `/subscribe`, and write
+activations after the cutover require a successful captcha before broadcast eligibility.
+Disabling immediately removes that extra requirement. Repeated enabled requests preserve
+the cutover; a later off-to-on transition establishes a new one. The API counter, CSV,
+dashboard, recipient snapshot and worker recheck use the same availability predicate.
 
 ## Release order
 

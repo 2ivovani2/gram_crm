@@ -1,15 +1,20 @@
 from __future__ import annotations
 
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
+from typing import Any, cast
 from unittest.mock import AsyncMock
 from uuid import uuid4
 
 import pytest
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from gramly_welcome import telegram_delivery
 from gramly_welcome.audience import (
     CAPTCHA_EMOJI,
+    ClientMessageContext,
     answer_challenge,
     build_subscribe_token,
     captcha_callback,
@@ -18,6 +23,8 @@ from gramly_welcome.audience import (
 )
 from gramly_welcome.broadcasts import validate_broadcast_content
 from gramly_welcome.content_service import ContentValidationError
+from gramly_welcome.crypto import TokenKeyring
+from gramly_welcome.models import ClientMessage, Contact, ManagedBot
 
 
 def test_subscribe_token_is_bound_to_step_and_bot_secret() -> None:
@@ -76,6 +83,26 @@ async def test_invalid_unicode_captcha_answer_does_not_retry_or_confirm() -> Non
                                   public_token=str(uuid4()), answer="\ud800") == "invalid"
     assert challenge.status == "pending" and challenge.attempts == 0
     session.add.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_captcha_notice_preserves_emoji_and_only_promises_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+    send = AsyncMock()
+
+    @asynccontextmanager
+    async def client(*_args: Any, **_kwargs: Any) -> AsyncIterator[Any]:
+        yield SimpleNamespace(send_message=send)
+
+    monkeypatch.setattr(telegram_delivery, "bot_client", client)
+    context = ClientMessageContext(ClientMessage(payload={"kind": "captcha", "challenge": "synthetic",
+        "answer": "⭐", "options": ["⭐", "🦖"]}), ManagedBot(token_ciphertext="synthetic"), Contact(telegram_id=1))
+    await telegram_delivery.send_client_notice(context, cast(TokenKeyring, SimpleNamespace(decrypt=lambda _: "synthetic")))
+    call = send.await_args
+    assert call is not None and "/stop" in call.args[1] and "кнопкой в рассылке" not in call.args[1]
+    assert call.kwargs["parse_mode"] == "HTML"
+    assert [button.callback_data for button in call.kwargs["reply_markup"].inline_keyboard[0]] == [
+        "consent:synthetic:⭐", "consent:synthetic:🦖",
+    ]
 
 
 def test_captcha_callback_and_service_messages_are_stable() -> None:

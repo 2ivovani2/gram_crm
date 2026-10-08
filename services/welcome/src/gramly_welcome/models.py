@@ -1269,6 +1269,8 @@ class ManagedBot(Base):
     welcome_delay_seconds: Mapped[int] = mapped_column(Integer, default=0)
     approval_delay_seconds: Mapped[int] = mapped_column(Integer, default=0)
     auto_approve: Mapped[bool] = mapped_column(Boolean, default=False)
+    audience_captcha_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
+    audience_captcha_enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()

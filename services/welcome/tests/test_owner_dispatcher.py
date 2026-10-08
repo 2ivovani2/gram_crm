@@ -176,6 +176,9 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
         async def scalar(self, *args: Any) -> Any:
             return SimpleNamespace(original_amount=100)
 
+        async def commit(self) -> None:
+            pass
+
     monkeypatch.setattr(owner_bot, "session_factory", Database)
     monkeypatch.setattr(owner_bot, "owner_from_telegram", AsyncMock(return_value=owner))
     monkeypatch.setattr(
@@ -202,6 +205,12 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
     mutation = AsyncMock()
     monkeypatch.setattr(owner_bot, "set_step_delay", mutation)
     monkeypatch.setattr(owner_bot, "settle_stars_payment", AsyncMock())
+    async def captcha_setting(_session: Any, *, owner_id: int, bot_id: int, enabled: bool) -> ManagedBot:
+        assert owner_id == owner.id and bot_id == managed.id
+        managed.audience_captcha_enabled = enabled
+        return managed
+    captcha_mutation = AsyncMock(side_effect=captcha_setting)
+    monkeypatch.setattr(owner_bot, "set_audience_captcha", captcha_mutation)
 
     storage, telegram = TestStorage(), TelegramSession()
     client = Bot("100:TEST", session=telegram, default=DefaultBotProperties(parse_mode="HTML"))
@@ -267,6 +276,14 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
     assert "Видеообучение и поддержка" in (telegram.messages[anchor].text or "")
     await click("menu:home")
     await click("menu:bots")
+    await click("bot:7")
+    await click("bot-more:7")
+    assert "Капча для новых подписчиков: <b>выключена</b>" in (telegram.messages[anchor].text or "")
+    await click("bot-captcha:7:1")
+    assert "Капча для новых подписчиков: <b>включена</b>" in (telegram.messages[anchor].text or "")
+    await click("bot-captcha:7:0")
+    assert "сразу добавляет" in (telegram.messages[anchor].text or "")
+    assert captcha_mutation.await_count == 2
     await click("bot:7")
     await click("msg:7")
     await click("chain:step:9:10")
@@ -403,3 +420,60 @@ async def test_legacy_guide_accepts_middleware_owner(monkeypatch: pytest.MonkeyP
     assert answer.await_args is not None
     assert "Старый гайд заменён видеообучением" in answer.await_args.args[1]
     await client.session.close()
+
+
+@pytest.mark.asyncio
+async def test_captcha_setting_is_owner_scoped_and_repeated_state_preserves_cutover() -> None:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from gramly_welcome.owner_repository import set_audience_captcha
+
+    database = AsyncMock(spec=AsyncSession)
+    bot = ManagedBot(id=7, owner_id=1, telegram_id=77, audience_captcha_enabled=False)
+    database.scalar.return_value = bot
+    assert await set_audience_captcha(database, owner_id=1, bot_id=7, enabled=True) is bot
+    cutoff = bot.audience_captcha_enabled_at
+    assert cutoff is not None and bot.audience_captcha_enabled
+    assert database.add.call_count == 1
+    event = database.add.call_args.args[0]
+    assert event.owner_id == 1 and event.bot_id == 7 and event.context == {"enabled": True}
+    assert await set_audience_captcha(database, owner_id=1, bot_id=7, enabled=True) is bot
+    assert bot.audience_captcha_enabled_at == cutoff and database.add.call_count == 1
+    assert await set_audience_captcha(database, owner_id=1, bot_id=7, enabled=False) is bot
+    assert not bot.audience_captcha_enabled and bot.audience_captcha_enabled_at == cutoff
+    assert database.add.call_count == 2
+    database.scalar.return_value = None
+    assert await set_audience_captcha(database, owner_id=2, bot_id=7, enabled=True) is None
+    assert database.add.call_count == 2
+    assert database.scalar.await_args is not None
+    query = database.scalar.await_args.args[0]
+    assert "FOR UPDATE" in str(query)
+    assert query.compile().params == {"id_1": 7, "owner_id_1": 2}
+
+
+@pytest.mark.asyncio
+async def test_captcha_callback_denies_foreign_bot_without_render_or_commit(monkeypatch: pytest.MonkeyPatch) -> None:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    database = AsyncMock(spec=AsyncSession)
+    database.__aenter__.return_value = database
+    monkeypatch.setattr(owner_bot, "session_factory", lambda: database)
+    mutation = AsyncMock(return_value=None)
+    render = AsyncMock()
+    monkeypatch.setattr(owner_bot, "set_audience_captcha", mutation)
+    monkeypatch.setattr(owner_bot, "send_bot_more", render)
+    telegram = TelegramSession()
+    client = Bot("100:TEST", session=telegram)
+    callback = CallbackQuery(id="captcha", chat_instance="test", from_user=User(
+        id=22, is_bot=False, first_name="Other owner"), data="bot-captcha:7:1").as_(client)
+    try:
+        await owner_bot.set_bot_captcha(callback, Owner(id=2, telegram_id=22))
+        assert mutation.await_args is not None
+        assert mutation.await_args.kwargs == {"owner_id": 2, "bot_id": 7, "enabled": True}
+        database.commit.assert_not_awaited()
+        render.assert_not_awaited()
+        assert len(telegram.calls) == 1
+        assert isinstance(telegram.calls[0], AnswerCallbackQuery)
+        assert telegram.calls[0].show_alert and telegram.calls[0].text == "Нет доступа."
+    finally:
+        await client.session.close()

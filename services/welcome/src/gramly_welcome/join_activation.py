@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
+from .audience import ensure_audience_challenge
 from .channel_approval import approval_settings, channel_approval_enabled
 from .flow_delivery import schedule_content_flow
 from .models import (
@@ -254,6 +255,9 @@ async def grant_activation(
     # Activation is granted after a verified persistent-write probe or private /start.
     if context.contact.personal_dialog_started_at is None:
         context.contact.personal_dialog_started_at = current
+    await session.flush()
+    await ensure_audience_challenge(session, bot=context.bot, contact_id=context.contact.id,
+                                    channel_id=context.channel.id)
     delivery_id = await schedule_content_flow(
         session,
         bot=context.bot,

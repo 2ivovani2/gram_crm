@@ -122,6 +122,7 @@ from .owner_repository import (
     list_owned_bots,
     owned_bot,
     owner_from_telegram,
+    set_audience_captcha,
     set_webhook_configured,
     update_delay,
 )
@@ -1223,12 +1224,25 @@ async def bot_more(callback: CallbackQuery, owner: Owner) -> None:
     if bot is None:
         await callback.answer("Нет доступа.", show_alert=True)
         return
+    await send_bot_more(_callback_message(callback), bot)
+    await callback.answer()
+
+
+async def send_bot_more(message: Message, bot: ManagedBot) -> None:
+    captcha = bool(bot.audience_captcha_enabled)
     await owner_answer(
-        _callback_message(callback),
+        message,
         f"<b>Дополнительные настройки · @{html.escape(bot.username or bot.display_name)}</b>\n\n"
-        "Редкие действия собраны отдельно, чтобы основной экран оставался коротким.",
+        f"Капча для новых подписчиков: <b>{'включена' if captcha else 'выключена'}</b>.\n"
+        + ("После личного запуска бота новый подписчик добавляется в доступную базу после проверки."
+           if captcha else "Личный запуск бота или сообщение ему сразу добавляет пользователя в доступную базу.")
+        + "\nУже добавленные подписчики сохраняются. /stop отключает рассылки.",
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[
+                [owner_button(
+                    text="Выключить капчу" if captcha else "Включить капчу",
+                    callback_data=f"bot-captcha:{bot.id}:{int(not captcha)}", emoji_key="settings",
+                )],
                 [
                     owner_button(text="Прощание", callback_data=f"farewell:{bot.id}", emoji_key="message"),
                     owner_button(text="Ротация", callback_data=f"rotation:{bot.id}", emoji_key="rotation"),
@@ -1239,7 +1253,26 @@ async def bot_more(callback: CallbackQuery, owner: Owner) -> None:
             ]
         ),
     )
-    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("bot-captcha:"))
+async def set_bot_captcha(callback: CallbackQuery, owner: Owner) -> None:
+    parts = (callback.data or "").split(":")
+    if (len(parts) != 3 or not parts[1].isascii() or not parts[1].isdigit()
+            or not 0 < int(parts[1]) < 2**63 or parts[2] not in {"0", "1"}):
+        await callback.answer("Некорректная настройка.", show_alert=True)
+        return
+    async with session_factory() as session:
+        bot = await set_audience_captcha(
+            session, owner_id=owner.id, bot_id=int(parts[1]), enabled=parts[2] == "1",
+        )
+        if bot is not None:
+            await session.commit()
+    if bot is None:
+        await callback.answer("Нет доступа.", show_alert=True)
+        return
+    await send_bot_more(_callback_message(callback), bot)
+    await callback.answer("Капча включена" if bot.audience_captcha_enabled else "Капча выключена")
 
 
 @router.callback_query(F.data.startswith("reconnect:"))

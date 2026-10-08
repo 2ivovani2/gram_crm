@@ -8,7 +8,13 @@ from sqlalchemy import case, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .audience import answer_challenge, resubscribe, unsubscribe, verify_subscribe_token
+from .audience import (
+    answer_challenge,
+    ensure_audience_challenge,
+    resubscribe,
+    unsubscribe,
+    verify_subscribe_token,
+)
 from .bot_diagnostics import record_incident
 from .channel_approval import approval_not_before, approval_settings, channel_approval_enabled
 from .config import get_settings
@@ -443,6 +449,9 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
     if isinstance(message, dict) and isinstance(message.get("chat"), dict):
         chat = message["chat"]
         if chat.get("type") == "private":
+            # A setting change and the first personal message share one cutover.
+            # Shared row locks allow different contacts to proceed concurrently.
+            await session.refresh(bot, with_for_update={"read": True})
             contact_id = await _upsert_contact(session, bot.id, user, bot_started=True)
             text = str(message.get("text") or "").strip()
             parts = text.split(maxsplit=1)
@@ -452,6 +461,7 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
             if parts and parts[0].split("@", 1)[0].lower() == "/subscribe":
                 await resubscribe(session, bot_id=bot.id, contact_id=contact_id)
                 return
+            await ensure_audience_challenge(session, bot=bot, contact_id=contact_id)
             if len(parts) == 2 and parts[0].split("@", 1)[0] == "/start" and parts[1].startswith("sub_"):
                 subscribe_context = verify_subscribe_token(parts[1], bot.path_secret)
                 if subscribe_context is None:

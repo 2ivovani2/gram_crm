@@ -30,6 +30,7 @@ from gramly_welcome.models import (
     Owner,
     SubscriberChallenge,
 )
+from gramly_welcome.owner_repository import set_audience_captcha
 from gramly_welcome.processor import process_event
 from gramly_welcome.rotation import schedule_rotation_recommendation
 
@@ -340,6 +341,145 @@ async def test_existing_subscribe_link_no_longer_creates_captcha(audience_db: Fi
         assert contact is not None and contact.source_channel_id == channel_id
         assert contact.personal_dialog_started_at is not None
         assert await s.scalar(select(func.count(SubscriberChallenge.id)).where(SubscriberChallenge.bot_id == bot_id)) == 0
+
+
+async def test_per_bot_captcha_switch_preserves_old_audience_and_shared_counts(audience_db: Fixture) -> None:
+    from gramly_welcome.dashboard_collect import sample
+
+    sessions, owner_id, bot_id, _ = audience_db
+    async with sessions() as s:
+        await private_message(s, bot_id, 801, "/start")
+        await s.commit()
+        bot = await set_audience_captcha(s, owner_id=owner_id, bot_id=bot_id, enabled=True)
+        assert bot is not None
+        await s.commit()
+        cutoff = bot.audience_captcha_enabled_at
+        await private_message(s, bot_id, 802, "/start")
+        await private_message(s, bot_id, 802, "/start")
+        other = ManagedBot(owner_id=owner_id, public_id=uuid.uuid4(), telegram_id=-uuid.uuid4().int % 1_000_000_000,
+            username="other_bot", display_name="Other", token_ciphertext="test", webhook_secret="test", path_secret="test")
+        s.add(other)
+        await s.flush()
+        await private_message(s, other.id, 803, "/start")
+        await s.commit()
+        challenge = await s.scalar(select(SubscriberChallenge).where(SubscriberChallenge.bot_id == bot_id))
+        assert challenge is not None
+        assert await s.scalar(select(func.count(SubscriberChallenge.id)).where(SubscriberChallenge.bot_id == bot_id)) == 1
+        assert await s.scalar(select(func.count(ClientMessage.id)).where(ClientMessage.bot_id == bot_id)) == 1
+        pending = await s.get(Contact, challenge.contact_id)
+        assert pending is not None and not contact_reachable(bot, pending)
+        assert await set_audience_captcha(s, owner_id=owner_id + 1, bot_id=bot_id, enabled=False) is None
+        await set_audience_captcha(s, owner_id=owner_id, bot_id=bot_id, enabled=True)
+        assert bot.audience_captcha_enabled_at == cutoff
+        user = cast(CurrentWebUser, SimpleNamespace(auth=SimpleNamespace(owner=SimpleNamespace(id=owner_id))))
+        result = await audience(user=user, session=s, bot_id=None, source_channel_id=None,
+                               status_filter="active", q="", page=1)
+        exported = await audience_export(user=user, session=s, bot_id=None, source_channel_id=None)
+        assert result["total"] == 2 and len(bytes(exported.body).decode().splitlines()) == 3
+        now = datetime.now(UTC)
+        usage = await sample(s, "hello", "usage", {"since": now - timedelta(days=7), "until": now, "days": 7})
+        assert usage["bot_subscriptions"] == 2
+        assert await s.scalar(select(func.count(Contact.id)).join(ManagedBot).where(
+            ManagedBot.owner_id == owner_id, *reachable_contacts())) == 2
+        broadcast = await save_broadcast(s, owner_id=owner_id, bot_id=bot_id, source_channel_id=None,
+            name="Test", content={"payload": {"type": "text", "text": "Test"}, "attachments": [], "keyboard": None},
+            idempotency_key=uuid.uuid4().hex)
+        _, count = await launch_broadcast(s, owner_id=owner_id, broadcast_id=broadcast.id, scheduled_at=None)
+        assert count == 1  # Old personal start is grandfathered; new pending captcha is excluded.
+        await process_event(s, InboxEvent(bot_id=bot_id, update_id=900, payload={"callback_query": {
+            "from": {"id": 802}, "data": f"consent:{challenge.public_token}:{challenge.answer}"}}))
+        await s.commit()
+        await s.refresh(pending)
+        assert contact_reachable(bot, pending)
+        await private_message(s, bot_id, 802, "/stop")
+        await private_message(s, bot_id, 802, "/start")
+        await s.commit()
+        await s.refresh(pending)
+        assert not contact_reachable(bot, pending)
+        await private_message(s, bot_id, 802, "/subscribe")
+        await s.commit()
+        await s.refresh(pending)
+        assert contact_reachable(bot, pending)
+        await private_message(s, bot_id, 804, "/start")
+        await s.commit()
+        fresh = await s.scalar(select(Contact).where(Contact.bot_id == bot_id, Contact.telegram_id == 804))
+        assert fresh is not None and not contact_reachable(bot, fresh)
+        await set_audience_captcha(s, owner_id=owner_id, bot_id=bot_id, enabled=False)
+        await s.commit()
+        assert contact_reachable(bot, fresh)
+        await set_audience_captcha(s, owner_id=owner_id, bot_id=bot_id, enabled=True)
+        await s.commit()
+        assert contact_reachable(bot, fresh)  # Already available during the off interval.
+
+
+@pytest.mark.parametrize("entry", ["start", "subscribe", "link", "message"])
+async def test_captcha_covers_all_personal_entries(audience_db: Fixture, entry: str) -> None:
+    from gramly_welcome.audience import build_subscribe_token
+
+    sessions, owner_id, bot_id, channel_id = audience_db
+    async with sessions() as s:
+        bot = await set_audience_captcha(s, owner_id=owner_id, bot_id=bot_id, enabled=True)
+        assert bot is not None
+        text = {"start": "/start", "subscribe": "/subscribe", "message": "hello"}.get(entry, "")
+        if entry == "link":
+            flow = ContentFlow(bot_id=bot_id, name="Test", kind="welcome")
+            s.add(flow)
+            await s.flush()
+            version = ContentFlowVersion(flow_id=flow.id, version=1, status="published", author_telegram_id=1)
+            s.add(version)
+            await s.flush()
+            step = ContentStep(version_id=version.id, position=0, payload={"type": "text", "text": "Test"})
+            s.add(step)
+            await s.flush()
+            text = "/start " + build_subscribe_token(step.id, channel_id, "test")
+        await s.commit()
+        await private_message(s, bot_id, 805, text)
+        await s.commit()
+        challenge = await s.scalar(select(SubscriberChallenge).where(SubscriberChallenge.bot_id == bot_id))
+        assert challenge is not None
+        contact = await s.get(Contact, challenge.contact_id)
+        assert contact is not None and not contact_reachable(bot, contact)
+        assert await answer_challenge(s, bot_id=bot_id, contact_id=contact.id,
+                                      public_token=str(challenge.public_token), answer=challenge.answer) == "passed"
+        await s.commit()
+        await s.refresh(contact)
+        assert contact_reachable(bot, contact)
+        if entry == "link":
+            assert contact.source_channel_id == channel_id
+        challenge.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        await private_message(s, bot_id, 805, text)
+        await s.commit()
+        assert await s.scalar(select(func.count(SubscriberChallenge.id)).where(SubscriberChallenge.bot_id == bot_id)) == 1
+
+
+async def test_persistent_activation_does_not_bypass_captcha(audience_db: Fixture, monkeypatch: pytest.MonkeyPatch) -> None:
+    from gramly_welcome import join_activation
+    from gramly_welcome.join_activation import grant_activation, load_activation_context
+    from gramly_welcome.models import JoinRequest, JoinRequestActivation
+
+    sessions, owner_id, bot_id, channel_id = audience_db
+    async with sessions() as s:
+        bot = await set_audience_captcha(s, owner_id=owner_id, bot_id=bot_id, enabled=True)
+        assert bot is not None
+        now = datetime.now(UTC)
+        contact = Contact(bot_id=bot_id, telegram_id=806, delivery_status="live")
+        s.add(contact)
+        await s.flush()
+        request = JoinRequest(bot_id=bot_id, channel_id=channel_id, contact_id=contact.id, telegram_update_id=800)
+        s.add(request)
+        await s.flush()
+        activation = JoinRequestActivation(join_request_id=request.id, bot_id=bot_id, contact_id=contact.id,
+            public_id=uuid.uuid4(), token_digest="test", due_at=now, expires_at=now + timedelta(days=1))
+        s.add(activation)
+        await s.commit()
+        monkeypatch.setattr(join_activation, "schedule_content_flow", AsyncMock(return_value=None))
+        context = await load_activation_context(s, activation_id=activation.id, for_update=True)
+        assert context is not None
+        await grant_activation(s, context=context, event_key="test", now=now)
+        await s.commit()
+        await s.refresh(contact)
+        assert contact.bot_started and not contact_reachable(bot, contact)
+        assert await s.scalar(select(func.count(SubscriberChallenge.id)).where(SubscriberChallenge.bot_id == bot_id)) == 1
 
 
 async def test_rotation_is_fail_closed_without_enable_flag() -> None:

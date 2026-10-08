@@ -94,6 +94,7 @@ from .models import (
     RotationImpression,
     Withdrawal,
 )
+from .owner_repository import set_audience_captcha
 from .required_channel import check_required_membership
 from .retention_stats import contacts_ever_query, delivery_history, operation_history, registry_ready
 from .rotation import set_priority_channel
@@ -153,6 +154,10 @@ class ChannelApprovalRequest(BaseModel):
     approval_delay_seconds: int = Field(ge=0, le=MAX_DELAY_SECONDS)
     revision: int = Field(ge=0)
     include_pending: bool = False
+
+
+class AudienceCaptchaRequest(BaseModel):
+    enabled: bool = Field(strict=True)
 
 
 class DraftStepRequest(BaseModel):
@@ -529,6 +534,7 @@ async def bots(user: CurrentUserDep, session: SessionDep) -> dict[str, object]:
                 "username": bot.username,
                 "display_name": bot.display_name,
                 "webhook_configured": bot.webhook_configured,
+                "audience_captcha_enabled": bot.audience_captcha_enabled,
                 "auto_approve": bot.auto_approve,
                 "welcome_delay_seconds": bot.welcome_delay_seconds,
                 "approval_delay_seconds": bot.approval_delay_seconds,
@@ -557,6 +563,30 @@ async def _owned_bot_or_404(session: AsyncSession, owner_id: int, bot_id: int) -
     return bot
 
 
+@router.patch("/bots/{bot_id}/audience-captcha")
+async def update_audience_captcha_setting(
+    bot_id: int, payload: AudienceCaptchaRequest, user: CsrfUserDep, session: SessionDep,
+    idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
+) -> dict[str, object]:
+    await _owned_bot_or_404(session, user.auth.owner.id, bot_id)
+    try:
+        stored = await claim_request(session, owner_id=user.auth.owner.id, key=idempotency_key,
+            payload={"action": "audience_captcha", "bot_id": bot_id, **payload.model_dump()})
+        if stored is not None:
+            return stored.body
+        bot = await set_audience_captcha(session, owner_id=user.auth.owner.id, bot_id=bot_id,
+                                        enabled=payload.enabled)
+        if bot is None:
+            raise HTTPException(404, "Bot not found")
+        body: dict[str, object] = {"bot_id": bot.id, "audience_captcha_enabled": bot.audience_captcha_enabled}
+        await store_response(session, owner_id=user.auth.owner.id, key=idempotency_key, status=200, body=body)
+        return body
+    except IdempotencyConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc
+
+
 @router.get("/bots/{bot_id}")
 async def bot_detail(bot_id: int, user: CurrentUserDep, session: SessionDep) -> dict[str, object]:
     bot = await _owned_bot_or_404(session, user.auth.owner.id, bot_id)
@@ -583,6 +613,7 @@ async def bot_detail(bot_id: int, user: CurrentUserDep, session: SessionDep) -> 
             "username": bot.username,
             "display_name": bot.display_name,
             "webhook_configured": bot.webhook_configured,
+            "audience_captcha_enabled": bot.audience_captcha_enabled,
             "auto_approve": bot.auto_approve,
             "welcome_delay_seconds": bot.welcome_delay_seconds,
             "approval_delay_seconds": bot.approval_delay_seconds,

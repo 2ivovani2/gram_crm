@@ -33,7 +33,18 @@ def reachable_contacts() -> tuple[ColumnElement[bool], ...]:
         Contact.delivery_status != "dead",
         Contact.consent_status.notin_(("unsubscribed", "blocked")),
         Contact.unsubscribed_at.is_(None),
+        or_(ManagedBot.audience_captcha_enabled.is_(False), Contact.consent_status == "active",
+            Contact.consented_at.is_not(None),
+            Contact.personal_dialog_started_at <= ManagedBot.audience_captcha_enabled_at),
     )
+
+
+def captcha_required(bot: ManagedBot, contact: Contact) -> bool:
+    return bool(bot.audience_captcha_enabled and contact.consent_status != "active"
+                and contact.consented_at is None and (
+                    contact.personal_dialog_started_at is None or bot.audience_captcha_enabled_at is None
+                    or contact.personal_dialog_started_at > bot.audience_captcha_enabled_at
+                ))
 
 
 def contact_reachable(bot: ManagedBot, contact: Contact) -> bool:
@@ -42,6 +53,7 @@ def contact_reachable(bot: ManagedBot, contact: Contact) -> bool:
         and contact.delivery_status != "dead"
         and contact.consent_status not in {"unsubscribed", "blocked"}
         and contact.unsubscribed_at is None
+        and not captcha_required(bot, contact)
     )
 
 
@@ -51,6 +63,9 @@ async def resubscribe(session: AsyncSession, *, bot_id: int, contact_id: int) ->
         Contact.id == contact_id, Contact.bot_id == bot_id, Contact.bot_started.is_(True),
         Contact.delivery_status != "dead",
     ).values(consent_status="none", unsubscribed_at=None))
+    bot = await session.get(ManagedBot, bot_id)
+    if bot is not None and await ensure_audience_challenge(session, bot=bot, contact_id=contact_id):
+        return
     session.add(ClientMessage(bot_id=bot_id, contact_id=contact_id,
                               payload={"kind": "consent_confirmed"}))
 
@@ -77,7 +92,8 @@ def verify_subscribe_token(token: str, secret: str) -> tuple[int, int] | None:
 
 
 async def create_challenge(
-    session: AsyncSession, *, bot_id: int, contact_id: int, step_id: int, channel_id: int
+    session: AsyncSession, *, bot_id: int, contact_id: int,
+    step_id: int | None = None, channel_id: int | None = None,
 ) -> SubscriberChallenge:
     now = datetime.now(UTC)
     existing = await session.scalar(
@@ -119,6 +135,23 @@ async def create_challenge(
         )
     )
     return challenge
+
+
+async def ensure_audience_challenge(
+    session: AsyncSession, *, bot: ManagedBot, contact_id: int,
+    step_id: int | None = None, channel_id: int | None = None,
+) -> bool:
+    if not bot.audience_captcha_enabled:
+        return False
+    # Serialize repeated private updates without adding duplicate captcha notices.
+    contact = await session.get(Contact, contact_id, with_for_update=True, populate_existing=True)
+    if contact is None or contact.unsubscribed_at is not None or contact.consent_status in {"unsubscribed", "blocked"}:
+        return False
+    if contact.delivery_status == "dead" or not captcha_required(bot, contact):
+        return False
+    await create_challenge(session, bot_id=bot.id, contact_id=contact_id, step_id=step_id,
+                           channel_id=channel_id if channel_id is not None else contact.source_channel_id)
+    return True
 
 
 async def answer_challenge(
@@ -172,7 +205,7 @@ async def answer_challenge(
             consented_at=now,
             consent_version=CONSENT_VERSION,
             consent_source=f"step:{challenge.step_id or 0}",
-            source_channel_id=challenge.source_channel_id,
+            source_channel_id=func.coalesce(challenge.source_channel_id, Contact.source_channel_id),
             unsubscribed_at=None,
             delivery_status="live",
             bot_started=True,

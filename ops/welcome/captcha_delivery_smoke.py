@@ -13,6 +13,7 @@ from aiogram.methods import AnswerCallbackQuery
 from gramly_welcome.audience import (
     answer_challenge,
     build_subscribe_token,
+    contact_reachable,
     verify_subscribe_token,
 )
 from gramly_welcome.config import get_settings
@@ -28,6 +29,8 @@ from gramly_welcome.models import (
     Owner,
     SubscriberChallenge,
 )
+from gramly_welcome.owner_repository import set_audience_captcha
+from gramly_welcome.processor import process_event
 from gramly_welcome.workers import events
 from sqlalchemy import func, select, text
 from sqlalchemy.engine import make_url
@@ -95,6 +98,32 @@ async def main():
             assert await session.scalar(select(func.count(ClientMessage.id))) == 1
             session.add(DeliveryHistoryDaily(bot_id=1, channel_id=0, version_id=0,
                 day=now.astimezone(ZoneInfo("Europe/Minsk")).date(), status="completed", count=3_000_000_000))
+        async with sessions() as session, session.begin():
+            bot = await set_audience_captcha(session, owner_id=1, bot_id=1, enabled=True)
+            old = await session.get(Contact, 1)
+            assert contact_reachable(bot, old), "Existing audience lost access"
+        private = {"message": {"from": {"id": 21}, "chat": {"type": "private", "id": 21}, "text": "/start"}}
+        async with sessions() as session, session.begin():
+            await process_event(session, InboxEvent(bot_id=1, update_id=2, payload=private))
+            await process_event(session, InboxEvent(bot_id=1, update_id=3, payload=private))
+            fresh = await session.scalar(select(Contact).where(Contact.telegram_id == 21))
+            bot = await session.get(ManagedBot, 1)
+            assert not contact_reachable(bot, fresh)
+            pending = list(await session.scalars(select(SubscriberChallenge).where(
+                SubscriberChallenge.contact_id == fresh.id)))
+            assert len(pending) == 1
+            assert await answer_challenge(session, bot_id=1, contact_id=fresh.id,
+                public_token=str(pending[0].public_token), answer=pending[0].answer) == "passed"
+            await session.refresh(fresh)
+            assert contact_reachable(bot, fresh)
+        async with sessions() as session, session.begin():
+            await set_audience_captcha(session, owner_id=1, bot_id=1, enabled=False)
+            private["message"]["from"]["id"] = 22
+            private["message"]["chat"]["id"] = 22
+            await process_event(session, InboxEvent(bot_id=1, update_id=4, payload=private))
+            fresh = await session.scalar(select(Contact).where(Contact.telegram_id == 22))
+            bot = await session.get(ManagedBot, 1)
+            assert contact_reachable(bot, fresh)
         async with sessions() as session:
             data = await sample(session, "hello", "usage",
                 {"since": now - timedelta(days=1), "until": now, "days": 7, "product": "hello"})
@@ -113,6 +142,7 @@ async def main():
         assert acknowledgements == ["expired-query"]
         print(json.dumps({"synthetic_staging": True, "emoji_captcha": True, "repeat_effects": 1,
             "ack_outside_transaction": True, "ack_failure_did_not_retry_business": True,
+            "per_bot_captcha_toggle": True, "existing_audience_preserved": True,
             "dashboard_numeric_counts": True, "money_format_preserved": True, "telegram_network_calls": 0}))
     finally:
         async with engine.begin() as connection:
