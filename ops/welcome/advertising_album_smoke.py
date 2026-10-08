@@ -104,7 +104,8 @@ async def main():
             await session.flush()
             session.add(ContentStep(id=1,version_id=1,position=0,payload={'type':'text','text':'Client'}))
         async with sessions() as session, session.begin():
-            flow_id = await flow_delivery.schedule_content_flow(session, bot_id=1,channel_id=1,contact_id=1,event_key='synthetic')
+            bot = await session.get(ManagedBot, 1)
+            flow_id = await flow_delivery.schedule_content_flow(session, bot=bot,channel_id=1,contact_id=1,event_key='synthetic')
         async with sessions() as session:
             operations = await flow_delivery.claim_operation_batch(session,worker_id='synthetic',limit=10,lease_seconds=60)
             assert len(operations)==1
@@ -139,7 +140,7 @@ async def main():
         telegram.fail_text=True
         limiter=SimpleNamespace(acquire=AsyncMock(return_value=True),block_bot=AsyncMock())
         with patch.object(delivery,'session_factory',sessions),patch.object(delivery,'load_broadcast_context',context),patch.object(delivery,'bot_client',lambda _:telegram):
-            args=dict(settings=get_settings(),limiter=limiter,keyring=SimpleNamespace(decrypt=lambda _:'synthetic'),storage=Storage())
+            args={'settings':get_settings(),'limiter':limiter,'keyring':SimpleNamespace(decrypt=lambda _:'synthetic'),'storage':Storage()}
             await delivery._process_broadcast_recipient(1,'synthetic',**args)
             async with sessions() as session,session.begin():
                 recipient=await session.get(BroadcastRecipient,1)
