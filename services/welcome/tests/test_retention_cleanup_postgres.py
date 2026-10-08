@@ -546,9 +546,7 @@ async def test_partitioned_job_history_ctid_is_bounded_by_partition(store: Any) 
         assert await session.get(JobReceipt, "delivery_operation:101")
 
 
-async def test_join_batches_keep_trigger_budget_lower_limits_and_atomic_history(store: Any) -> None:
-    now = datetime.now(UTC)
-    old = now - timedelta(days=9)
+def _join_scheduler_function() -> str:
     migration = ast.parse((Path(__file__).parents[1] / "alembic/versions/0032_delivery_jobs.py").read_text())
     trigger = next(node.value for node in ast.walk(migration)
                    if isinstance(node, ast.Constant) and isinstance(node.value, str)
@@ -561,6 +559,13 @@ async def test_join_batches_keep_trigger_budget_lower_limits_and_atomic_history(
     trigger = trigger.replace("IF TG_OP = 'DELETE' THEN",
         "PERFORM pg_advisory_xact_lock(hashtextextended('job:' || TG_TABLE_NAME::text || ':' || "
         "CASE WHEN TG_OP='DELETE' THEN OLD.id ELSE NEW.id END::text,0)); IF TG_OP = 'DELETE' THEN")
+    return trigger
+
+
+async def test_join_batches_keep_trigger_budget_lower_limits_and_atomic_history(store: Any) -> None:
+    now = datetime.now(UTC)
+    old = now - timedelta(days=9)
+    trigger = _join_scheduler_function()
     async with store() as session, session.begin():
         await session.execute(text("""INSERT INTO join_request
           (id,bot_id,channel_id,contact_id,telegram_update_id,status,delay_snapshot_seconds,
@@ -614,3 +619,244 @@ async def test_join_batches_keep_trigger_budget_lower_limits_and_atomic_history(
         assert await session.get(JoinRequestActivation, 1)
         assert await session.scalar(text("SELECT count(*) FROM delivery_job")) == 10000
         assert await session.scalar(text("SELECT count(*) FROM delivery_job WHERE updated_at<>:old"), {"old": old}) == 0
+
+
+async def _retention_limits(session: Any) -> None:
+    await session.execute(text("SET LOCAL statement_timeout='2s'"))
+    await session.execute(text("SET LOCAL lock_timeout='1s'"))
+    for option in ("jit", "enable_hashjoin", "enable_mergejoin", "enable_material"):
+        await session.execute(text("SET LOCAL " + option + "=off"))
+
+
+def _plan_nodes(node: dict[str, Any]) -> list[dict[str, Any]]:
+    return [node] + [item for child in node.get("Plans", []) for item in _plan_nodes(child)]
+
+
+async def test_sparse_terminal_join_index_avoids_protected_prefix_and_preserves_trigger_history(store: Any) -> None:
+    import importlib.util
+
+    from alembic.migration import MigrationContext
+    from alembic.operations import Operations
+
+    now = datetime.now(UTC)
+    old = now - timedelta(days=9)
+    async with store() as session, session.begin():
+        session.add(FlowDelivery(id=1, bot_id=1, channel_id=1, contact_id=1, version_id=1,
+                                 event_key="protected", status="processing"))
+        await session.flush()
+        await session.execute(text("DROP INDEX ix_join_request_terminal_retention"))
+        await session.execute(text("""INSERT INTO join_request
+          (id,bot_id,channel_id,contact_id,telegram_update_id,welcome_delivery_id,status,
+           delay_snapshot_seconds,attempts,error,created_at,processed_at)
+          SELECT n,1,1,1,n,CASE WHEN n<=375000 THEN 1 ELSE NULL END,
+           (ARRAY['approved','joined','failed'])[1+n%3],0,0,'',
+           CASE WHEN n BETWEEN 375001 AND 415000 THEN CAST(:now AS timestamptz) ELSE CAST(:old AS timestamptz) END,
+           CASE WHEN n BETWEEN 375001 AND 415000 THEN CAST(:now AS timestamptz) ELSE CAST(:old AS timestamptz) END
+          FROM generate_series(1,415067)n"""), {"now": now, "old": old})
+        await session.execute(text("""UPDATE join_request SET error=
+          (ARRAY['telegram_temporary_error','internal_error','uncertain','sending_uncertain'])[id-415060]
+          WHERE id BETWEEN 415061 AND 415064"""))
+        await session.execute(text("UPDATE join_request SET processed_at=:now WHERE id=415067"), {"now": now})
+        session.add(JoinRequestActivation(id=1, public_id=uuid4(), join_request_id=415065,
+            bot_id=1, contact_id=1, token_digest="synthetic", status="expired", due_at=old, expires_at=old))
+        await session.execute(text("""INSERT INTO delivery_job
+          (id,source_kind,source_id,lane,priority,status,due_at,next_attempt_at,
+           attempts,dedupe_key,error_code,created_at,updated_at)
+          SELECT n,'join_request',n,'standard',100,
+           CASE WHEN n=415066 THEN 'processing' ELSE 'completed' END,
+           :old,:old,0,'synthetic-'||n,'',:old,:old FROM generate_series(1,415067)n"""), {"old": old})
+        await session.execute(text(_join_scheduler_function()))
+        await session.execute(text("CREATE TRIGGER trg_join_request_deleted_job AFTER DELETE ON join_request "
+                                   "FOR EACH ROW EXECUTE FUNCTION gramly_sync_delivery_job()"))
+        for table in ("join_request", "join_request_activation", "delivery_job"):
+            await session.execute(text("ANALYZE " + table))
+
+    class Recorder:
+        statement: Any
+        parameters: Any
+
+        async def scalar(self, statement: Any, parameters: Any) -> int:
+            self.statement, self.parameters = statement, parameters
+            return 0
+
+    recorder = Recorder()
+    await prune_terminal(recorder, "join_request", now)
+    candidate = str(recorder.statement).split("WITH candidates AS MATERIALIZED (", 1)[1].split("), removed AS", 1)[0]
+    async with asyncio.timeout(2.5), store() as session, session.begin():
+        await _retention_limits(session)
+        before = (await session.scalar(text("EXPLAIN (ANALYZE,TIMING OFF,FORMAT JSON) " + candidate),
+                                       recorder.parameters))[0]
+        assert sum(node.get("Rows Removed by Filter", 0) for node in _plan_nodes(before["Plan"])
+                   if node.get("Relation Name") == "join_request") >= 400000
+        assert await prune_terminal(session, "join_request", now) == 60
+        assert await session.scalar(text("SELECT sum(count) FROM legacy_history_daily")) == 60
+        await session.rollback()
+
+    path = Path(__file__).parents[1] / "alembic/versions/0052_join_retention_index.py"
+    spec = importlib.util.spec_from_file_location("join_retention_migration", path)
+    assert spec and spec.loader
+    migration: Any = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+
+    def upgrade(connection: Any) -> None:
+        context = MigrationContext.configure(connection)
+        migration.op = Operations(context)
+        with context.begin_transaction():
+            migration.upgrade()
+
+    async with store.kw["bind"].connect() as connection:
+        await connection.run_sync(upgrade)
+
+    async with asyncio.timeout(2.5), store() as session, session.begin():
+        await _retention_limits(session)
+        improved = (await session.scalar(text("EXPLAIN (ANALYZE,TIMING OFF,FORMAT JSON) " + candidate),
+                                         recorder.parameters))[0]
+        assert any(node.get("Index Name") == migration.INDEX for node in _plan_nodes(improved["Plan"]))
+        assert await prune_terminal(session, "join_request", now) == 60
+        assert await session.scalar(text("SELECT sum(count) FROM legacy_history_daily")) == 60
+        assert await session.scalar(text("SELECT count(*) FROM join_request WHERE id>=415061")) == 7
+        assert await session.scalar(text("SELECT count(*) FROM join_request WHERE welcome_delivery_id IS NOT NULL")) == 375000
+        assert await session.scalar(text("SELECT count(*) FROM delivery_job WHERE updated_at<>:old"), {"old": old}) == 0
+        await session.rollback()
+    async with store() as session:
+        assert await session.scalar(text("SELECT count(*) FROM join_request")) == 415067
+        assert await session.scalar(text("SELECT count(*) FROM legacy_history_daily")) == 0
+    print(f"join_sparse_before_ms={before['Execution Time']:.3f} after_ms={improved['Execution Time']:.3f}")
+
+
+async def test_sparse_flow_fence_preserves_weighted_fk_budget_and_atomic_receipts(store: Any) -> None:
+    from gramly_welcome.retention_cleanup import FLOWS
+
+    now = datetime.now(UTC)
+    old = now - timedelta(days=9)
+    async with store() as session, session.begin():
+        await session.execute(text("""INSERT INTO flow_delivery
+          (id,bot_id,channel_id,contact_id,version_id,event_key,status,created_at,completed_at)
+          SELECT n,1,1,1,1,'synthetic-'||n,CASE WHEN n=100001 THEN 'processing' ELSE 'completed' END,
+           :old,:old FROM generate_series(1,100001)n"""), {"old": old})
+        await session.execute(text("""INSERT INTO delivery_operation
+          (id,flow_delivery_id,step_id,position,operation_type,payload,media,status,attempts,due_at,error)
+          SELECT n,1+(n-1)/4,1,(n-1)%4,'sendMessage','{}','[]','sent',0,:old,''
+          FROM generate_series(1,228000)n"""), {"old": old})
+        await session.execute(text("""INSERT INTO join_request
+          (id,bot_id,channel_id,contact_id,telegram_update_id,welcome_delivery_id,status,
+           delay_snapshot_seconds,attempts,error,created_at,processed_at)
+          SELECT n,1,1,1,n,57000+n,'approved',0,0,'',:old,:old FROM generate_series(1,500)n"""), {"old": old})
+        await session.execute(text("""INSERT INTO join_request_activation
+          (id,public_id,join_request_id,bot_id,contact_id,token_digest,status,due_at,expires_at,
+           delivery_id,attempts,error)
+          SELECT n,gen_random_uuid(),n,1,1,'synthetic-'||n,'expired',:old,:old,57000+n,0,''
+          FROM generate_series(1,100)n"""), {"old": old})
+        await session.execute(text("""INSERT INTO ad_creative
+          (id,name,text,entities,cta_text,cta_url,weight,is_active) VALUES(1,'Synthetic','','[]','','',1,false)"""))
+        await session.execute(text("""INSERT INTO ad_impression
+          (id,public_token,creative_id,owner_id,bot_id,channel_id,contact_id,flow_delivery_id,
+           status,destination_url,click_count,error)
+          SELECT n,gen_random_uuid(),1,1,1,1,1,57000+n,'sent','',0,'' FROM generate_series(1,50)n"""))
+        await session.execute(text("""INSERT INTO departure_event
+          (id,bot_id,owner_id,channel_id,contact_id,telegram_update_id,reason,farewell_delivery_id)
+          SELECT n,1,1,1,1,n,'left',57000+n FROM generate_series(1,25)n"""))
+        await session.execute(text(_join_scheduler_function()))
+        # Released scheduler UPDATE triggers deliberately do not fire on the
+        # retention FK pointer-only SET NULL updates.
+        await session.execute(text("CREATE TRIGGER trg_join_request_updated_job AFTER UPDATE OF status,due_at "
+                                   "ON join_request FOR EACH ROW EXECUTE FUNCTION gramly_sync_delivery_job()"))
+        for table in ("delivery_operation", "greeting_delivery", "join_request_activation",
+                      "client_message", "broadcast_recipient", "rotation_recommendation"):
+            await session.execute(text(f"CREATE TRIGGER trg_{table}_delivery_job "
+                                       f"AFTER INSERT OR UPDATE OF status,due_at OR DELETE ON {table} "
+                                       "FOR EACH ROW EXECUTE FUNCTION gramly_sync_delivery_job()"))
+        for table in ("flow_delivery", "delivery_operation", "join_request", "join_request_activation",
+                      "ad_impression", "departure_event"):
+            await session.execute(text("ANALYZE " + table))
+    async with store.kw["bind"].connect() as connection:
+        await connection.execution_options(isolation_level="AUTOCOMMIT")
+        await connection.execute(text("VACUUM ANALYZE delivery_operation"))
+
+    original = FLOWS.replace("o.flow_delivery_id=f.id OFFSET 0", "o.flow_delivery_id=f.id")
+    fenced = original.replace("o.flow_delivery_id=f.id)", "o.flow_delivery_id=f.id OFFSET 0)", 1)
+    assert FLOWS == fenced
+    parameters = {"cutoff": now-timedelta(days=7), "expires": now+timedelta(days=180), "limit": 1000, "budget": 1000}
+    for label, sql in (("original", original), ("fenced", fenced)):
+        async with asyncio.timeout(2.5), store() as session, session.begin():
+            await _retention_limits(session)
+            plan = (await session.scalar(text("EXPLAIN (ANALYZE,TIMING OFF,FORMAT JSON) " + sql), parameters))[0]
+            if label == "fenced":
+                assert any(node.get("Relation Name") == "delivery_operation" and node["Node Type"] == "Index Only Scan"
+                           for node in _plan_nodes(plan["Plan"]))
+            assert await session.scalar(text("SELECT sum(count) FROM delivery_history_daily")) == 412
+            assert await session.scalar(text("SELECT count(*) FROM flow_receipt")) == 412
+            for table, column, expected in (("join_request", "welcome_delivery_id", 412),
+                                             ("join_request_activation", "delivery_id", 100),
+                                             ("ad_impression", "flow_delivery_id", 50),
+                                             ("departure_event", "farewell_delivery_id", 25)):
+                assert await session.scalar(text(f"SELECT count(*) FROM {table} WHERE {column} IS NULL")) == expected
+            assert await session.scalar(text("SELECT count(*) FROM delivery_job")) == 0
+            await session.rollback()
+        print(f"flow_{label}_full_dml_ms={plan['Execution Time']:.3f}")
+    async with asyncio.timeout(2.5), store() as session, session.begin():
+        await _retention_limits(session)
+        assert await session.scalar(text(fenced), parameters) == 999
+        await session.rollback()
+    async with store() as session:
+        assert await session.scalar(text("SELECT count(*) FROM flow_delivery")) == 100001
+        assert await session.scalar(text("SELECT count(*) FROM delivery_operation")) == 228000
+        assert await session.scalar(text("SELECT count(*) FROM join_request WHERE welcome_delivery_id IS NULL")) == 0
+        assert await session.scalar(text("SELECT count(*) FROM flow_receipt")) == 0
+        assert await session.scalar(text("SELECT count(*) FROM delivery_history_daily")) == 0
+
+
+async def test_contact_membership_fence_preserves_all_refs_registry_and_personal_rights(
+    store: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    now = datetime.now(UTC)
+    async with store() as session, session.begin():
+        await session.execute(text("UPDATE contact SET personal_dialog_started_at=:now WHERE id=2"), {"now": now})
+        await session.execute(text("""INSERT INTO contact
+          (id,bot_id,telegram_id,username,first_name,last_name,language_code,gender,delivery_status,
+           bot_started,consent_status,consent_version,consent_source,last_seen_at,last_error)
+          SELECT n,1,1000000+n,'','','','unknown','unknown','unknown',false,'none','','',
+           :old,'' FROM generate_series(10,400009)n"""), {"old": now-timedelta(days=9)})
+        await session.execute(text("""INSERT INTO channel_membership
+          (id,channel_id,contact_id,status,last_update_id,joined_at)
+          SELECT n,1,n,'active',n,:old FROM generate_series(1010,400009)n"""), {"old": now-timedelta(days=9)})
+        await session.execute(text("UPDATE contact SET bot_started=true WHERE id=10"))
+        await session.execute(text("UPDATE contact SET personal_dialog_started_at=:now WHERE id=11"), {"now": now})
+        await session.execute(text("UPDATE contact SET unsubscribed_at=:now,delivery_status='blocked' WHERE id=12"), {"now": now})
+        await session.execute(text("UPDATE contact SET consent_status='active',consented_at=:now WHERE id=13"), {"now": now})
+        for table in ("contact", "channel_membership"):
+            await session.execute(text("ANALYZE " + table))
+    async with store.kw["bind"].connect() as connection:
+        await connection.execution_options(isolation_level="AUTOCOMMIT")
+        await connection.execute(text("VACUUM ANALYZE channel_membership"))
+
+    statements: list[Any] = []
+    execute: Any = AsyncSession.execute
+
+    async def measured(session: Any, statement: Any, *args: Any, **kwargs: Any) -> Any:
+        if "FROM contact JOIN managed_bot" in str(statement):
+            statements.append(statement)
+        return await execute(session, statement, *args, **kwargs)
+
+    monkeypatch.setattr(AsyncSession, "execute", measured)
+    async with asyncio.timeout(2.5), store() as session, session.begin():
+        await _retention_limits(session)
+        assert await prune_contacts(session, now, KEY) == 996
+        assert await session.scalar(text("SELECT sum(registered) FROM contact_registry_counter")) == 996
+        assert await session.scalar(text("SELECT count(*) FROM contact WHERE id BETWEEN 10 AND 13")) == 4
+        assert await session.scalar(text("SELECT count(*) FROM channel_membership")) == 399000
+        native = statements[0].compile(dialect=store.kw["bind"].dialect, compile_kwargs={"literal_binds": True})
+        plan = (await session.scalar(text("EXPLAIN (FORMAT JSON) " + str(native))))[0]
+        assert any(node.get("Relation Name") == "channel_membership" and node["Node Type"] == "Index Only Scan"
+                   for node in _plan_nodes(plan["Plan"]))
+        # All ten current FK tables remain guards; only the dominant membership
+        # subquery receives the planner fence.
+        assert str(native).count("OFFSET 0") == 1
+        assert str(native).count("NOT (EXISTS") == 10
+        await session.rollback()
+    async with store() as session:
+        assert await session.scalar(text("SELECT count(*) FROM contact")) == 400002
+        assert await session.scalar(text("SELECT count(*) FROM contact_registry")) == 0
+        assert await session.scalar(text("SELECT count(*) FROM contact_registry_counter")) == 0

@@ -45,11 +45,12 @@ WITH candidates AS MATERIALIZED (
 SELECT count(*) FROM removed
 """
 
+# OFFSET 0 keeps child probes index-only while FOR UPDATE locks the parent flows.
 FLOWS = f"""
 WITH candidates AS MATERIALIZED (
  SELECT f.id FROM flow_delivery f WHERE f.status IN {TERMINAL_FLOW}
  AND coalesce(f.completed_at,f.created_at)<:cutoff
- AND NOT EXISTS(SELECT 1 FROM delivery_operation o WHERE o.flow_delivery_id=f.id)
+ AND NOT EXISTS(SELECT 1 FROM delivery_operation o WHERE o.flow_delivery_id=f.id OFFSET 0)
  AND NOT EXISTS(SELECT 1 FROM ad_impression a WHERE a.flow_delivery_id=f.id AND a.status='scheduled')
  AND NOT EXISTS(SELECT 1 FROM join_request j WHERE j.welcome_delivery_id=f.id AND j.status IN ('pending','scheduled','processing','retry'))
  AND NOT EXISTS(SELECT 1 FROM join_request_activation a WHERE a.delivery_id=f.id AND a.status IN ('pending','processing','sent'))
@@ -163,8 +164,11 @@ async def prune_contacts(session: AsyncSession, now: datetime, key: str, *, limi
     from .retention_stats import register_contacts
 
     # Keep any referenced contact, even a terminal reference; no child cascades.
+    # Fence only membership: a pulled-up anti-join under FOR UPDATE otherwise
+    # forces heap reads for the dominant membership probes instead of index-only.
     dependencies = [
-        ~exists(select(table.c.id).where(column == Contact.id))
+        ~exists(select(1).where(column == Contact.id)
+                .offset(0 if table.name == "channel_membership" else None))
         for table in Base.metadata.tables.values()
         for column in table.columns
         if any(foreign.target_fullname == "contact.id" for foreign in column.foreign_keys)

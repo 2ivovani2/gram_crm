@@ -1723,6 +1723,15 @@ class GreetingDelivery(Base):
 class JoinRequest(Base):
     __tablename__ = "join_request"
     __table_args__ = (
+        Index(
+            "ix_join_request_terminal_retention",
+            "id",
+            text("coalesce(processed_at,created_at)"),
+            postgresql_where=text(
+                "status IN ('approved','joined','failed') AND welcome_delivery_id IS NULL "
+                "AND error NOT IN ('telegram_temporary_error','internal_error','uncertain','sending_uncertain')"
+            ),
+        ),
         UniqueConstraint("bot_id", "telegram_update_id", name="uq_join_bot_update"),
         Index(
             "uq_join_open_contact",
