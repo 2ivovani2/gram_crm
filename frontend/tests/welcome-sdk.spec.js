@@ -33,3 +33,36 @@ test("loaded Telegram SDK reaches server-side session validation",async({page})=
   await expect(page.getByText("Test session rejected",{exact:true})).toBeVisible();
   expect(validated).toBe(true);
 });
+
+
+test("Mini App follows Telegram theme and keeps all five destinations", async ({page}) => {
+  await page.setViewportSize({width:390,height:844});
+  await page.addInitScript(() => {
+    localStorage.setItem("gramly-hello-theme", "dark");
+    window.themeEvents = {};
+    window.chromeColors = {};
+    window.Telegram = {WebApp:{initData:"synthetic",colorScheme:"light",ready(){},expand(){},
+      onEvent(name,handler){window.themeEvents[name]=handler;},offEvent(name){delete window.themeEvents[name];},
+      setHeaderColor(color){window.chromeColors.header=color;},setBackgroundColor(color){window.chromeColors.background=color;},setBottomBarColor(color){window.chromeColors.bottom=color;}}};
+  });
+  await page.route("https://fonts.googleapis.com/**",r=>r.fulfill({contentType:"text/css",body:""}));
+  await page.route("**/api/v1/**",r=>{
+    const path=new URL(r.request().url()).pathname.replace("/api/v1","");
+    const data={"/session/telegram":{csrf_token:"synthetic"},"/me":{owner:{first_name:"Тест"},access:{plan_name:"Free"}},"/bots":{bots:[]},"/plans":{plans:[]},"/dashboard":{bots:0,channels:0,contacts:0,delivered:0},"/audience":{items:[],total:0},"/broadcasts":{items:[]}};
+    return r.fulfill({json:data[path]||{}});
+  });
+  await page.goto(`${process.env.WELCOME_CATALOG_TEST_URL}/app.html`);
+  await expect(page.locator("html")).toHaveAttribute("data-gramly-theme","light");
+  const nav=page.getByRole("navigation",{name:"Основные разделы"});
+  await expect(nav.getByRole("button")).toHaveCount(5);
+  for(const name of ["Приветствие","База","Рассылки","Ещё","Главная"]){
+    await nav.getByRole("button",{name,exact:true}).click();
+    await expect(nav.getByRole("button",{name,exact:true})).toHaveAttribute("aria-current","page");
+    expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  }
+  await page.screenshot({path:"/private/tmp/gramly-miniapp-refresh-light.png",fullPage:true,animations:"disabled"});
+  await page.evaluate(()=>{window.Telegram.WebApp.colorScheme="dark";window.themeEvents.themeChanged();});
+  await expect(page.locator("html")).toHaveAttribute("data-gramly-theme","dark");
+  expect(await page.evaluate(()=>window.chromeColors)).toEqual({header:"#070908",background:"#070908",bottom:"#070908"});
+  await page.screenshot({path:"/private/tmp/gramly-miniapp-refresh-dark.png",fullPage:true,animations:"disabled"});
+});

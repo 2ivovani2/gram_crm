@@ -5,9 +5,25 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from functools import lru_cache
 
+from sqlalchemy.exc import DBAPIError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from .config import Settings, get_settings
+
+
+def database_failure_category(exc: Exception) -> str:
+    """Classify driver SQLSTATE without logging SQL, parameters or provider text."""
+    if not isinstance(exc, DBAPIError):
+        return "not_database_error"
+    categories = {"57014": "query_cancelled", "55P03": "lock_unavailable", "40P01": "deadlock",
+                  "40001": "serialization_failure"}
+    for driver_error in (exc.orig, getattr(exc.orig, "__cause__", None)):
+        state = getattr(driver_error, "sqlstate", None) or getattr(driver_error, "pgcode", None)
+        if isinstance(state, str) and state in categories:
+            return categories[state]
+        if isinstance(state, str) and len(state) == 5 and state.startswith("08"):
+            return "connection_error"
+    return "other_database_error"
 
 
 def build_engine(settings: Settings) -> AsyncEngine:

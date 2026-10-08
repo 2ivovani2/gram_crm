@@ -12,6 +12,8 @@ import { MessageCatalog } from "./catalog";
 import { AudiencePage, BroadcastsPage, LearningPage } from "./audience";
 import { loadTelegramSdk } from "./telegram-sdk";
 import "./styles.css";
+import "./gramly-theme.css";
+import "./miniapp-refresh.css";
 
 declare global {
   interface Window {
@@ -180,14 +182,19 @@ function MiniApp() {
     return()=>{active=false};
   },[]);
   useEffect(()=>{
+    const syncTheme=()=>setTheme(tg?.colorScheme === "light" ? "light" : "dark");
+    if(tg?.colorScheme)syncTheme();
+    tg?.onEvent?.("themeChanged",syncTheme);
+    return()=>tg?.offEvent?.("themeChanged",syncTheme);
+  },[tg]);
+  useEffect(()=>{
     document.documentElement.dataset.gramlyTheme=theme;
     document.documentElement.dataset.theme=theme;
-    try { localStorage.setItem("gramly-hello-theme",theme); } catch { /* Private storage mode. */ }
     const dark=theme==="dark";
-    document.querySelector('meta[name="theme-color"]')?.setAttribute("content",dark?"#090c0a":"#dcded5");
-    try { tg?.setHeaderColor?.(dark?"#111512":"#e9e7dc"); } catch { /* Legacy Telegram client. */ }
-    try { tg?.setBackgroundColor?.(dark?"#090c0a":"#dcded5"); } catch { /* Legacy Telegram client. */ }
-    try { tg?.setBottomBarColor?.(dark?"#111512":"#e9e7dc"); } catch { /* Legacy Telegram client. */ }
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content",dark?"#070908":"#f0eee4");
+    try { tg?.setHeaderColor?.(dark?"#070908":"#f0eee4"); } catch { /* Legacy Telegram client. */ }
+    try { tg?.setBackgroundColor?.(dark?"#070908":"#f0eee4"); } catch { /* Legacy Telegram client. */ }
+    try { tg?.setBottomBarColor?.(dark?"#070908":"#f0eee4"); } catch { /* Legacy Telegram client. */ }
   },[theme,tg]);
   useEffect(()=>{if(!paymentExpiresAt)return;const timer=window.setInterval(()=>setPaymentClock(Date.now()),1000);return()=>window.clearInterval(timer)},[paymentExpiresAt]);
   useEffect(()=>{if(activeBot) api<{flows:Flow[]}>(`/bots/${activeBot}/flows`).then(r=>setFlows(r.flows)).catch(e=>setError(e.message));},[activeBot]);
@@ -209,7 +216,7 @@ function MiniApp() {
   if(error && !me) return <main className="outside"><Logo/><ErrorBox message={error}/><button className="button" onClick={()=>location.reload()}>Повторить</button></main>;
   const firstName=me?.owner?.first_name||"друг";
   return <div className="app-shell mini-app">
-    <header className="topbar"><div><span className="topbar-kicker">GRAMLY HELLO</span><strong>Привет, {firstName}</strong></div><div className="account"><button className="theme-toggle" onClick={()=>setTheme(value=>value==="dark"?"light":"dark")} aria-label={theme==="dark"?"Включить светлую тему":"Включить тёмную тему"}>{theme==="dark"?"☀":"☾"}</button><span className="account-avatar">{firstName.slice(0,1).toUpperCase()}</span><Status ok={me?.access?.plan === "business"}>{me?.access?.plan_name || "Free"}</Status></div></header>
+    <header className="topbar"><div><span className="topbar-kicker">GRAMLY HELLO</span><strong>Привет, {firstName}</strong></div><div className="account"><span className="account-avatar">{firstName.slice(0,1).toUpperCase()}</span><Status ok={me?.access?.plan === "business"}>{me?.access?.plan_name || "Free"}</Status></div></header>
     <main className="content">{error&&<ErrorBox message={error}/>} {secondaryError&&<ErrorBox message={secondaryError}/>}
       {(tab==="Приветствие"||tab==="Ещё")&&<button className="button ghost" onClick={()=>openTab("Шаблоны")}>Шаблоны сообщений <Icon name="arrow"/></button>}
       {tab==="Шаблоны"&&<><button className="back-link" onClick={()=>openTab("Приветствие")}>Назад к приветствиям</button><MessageCatalog bots={bots} botId={activeBot} onBotChange={setActiveBot} onInstalled={result=>{
@@ -225,7 +232,7 @@ function MiniApp() {
       {tab==="Рассылки"&&<BroadcastsPage bots={bots} activeBot={activeBot} onBotChange={setActiveBot}/>}
       {tab==="Обучение"&&<LearningPage/>}
       {tab==="Аналитика"&&<section><div className="section-head"><div><span className="eyebrow">ТОЛЬКО РЕАЛЬНЫЕ ДАННЫЕ</span><h2>Аналитика</h2></div></div>{!((analytics?.deliveries?.completed||0)+(analytics?.deliveries?.failed||0)+(analytics?.deliveries?.partial||0)+(analytics?.rotation?.impressions||0)+(analytics?.rotation?.conversions||0))&&<EmptyState title="Данных пока нет" text="Статистика появится после первого события Telegram и попытки доставки цепочки."/>}<div className="metrics wet-panel"><Metric label="Успешные цепочки" value={analytics?.deliveries?.completed||0}/><Metric label="Ошибки" value={(analytics?.deliveries?.failed||0)+(analytics?.deliveries?.partial||0)}/><Metric label="Показы ротации" value={analytics?.rotation?.impressions||0}/><Metric label="Подписки" value={analytics?.rotation?.conversions||0}/></div><div className="note wet-panel">Telegram не передаёт пол и страну пользователя — поэтому мы не показываем выдуманные данные.</div></section>}
-      {tab==="Ещё"&&<section><div className="section-head"><div><span className="eyebrow">НАСТРОЙКИ И ПОМОЩЬ</span><h2>Ещё</h2></div></div><div className="more-list"><button className="wet-panel" onClick={()=>openTab("Боты")}><span><b>Боты и каналы</b><small>{bots.length} подключено</small></span><Icon name="arrow"/></button><button className="wet-panel" onClick={()=>openTab("Аналитика")}><span><b>Аналитика</b><small>Доставки и конверсии</small></span><Icon name="arrow"/></button><button className="wet-panel" onClick={()=>openTab("Обучение")}><span><b>Обучение</b><small>Быстрый старт и видео</small></span><Icon name="arrow"/></button><button className="wet-panel" onClick={()=>openTab("Подписка")}><span><b>Тариф</b><small>{me?.access?.plan_name||"Free"}</small></span><Icon name="arrow"/></button><button className="wet-panel" onClick={()=>openTab("Партнёры")}><span><b>Партнёрская программа</b><small>{partners?.active_referrals||0} активных клиентов</small></span><Icon name="arrow"/></button><button className="wet-panel" onClick={()=>setTheme(value=>value==="dark"?"light":"dark")}><span><b>Оформление</b><small>{theme==="dark"?"Тёмная тема":"Светлая тема"} · изменить</small></span><span aria-hidden="true">{theme==="dark"?"☀":"☾"}</span></button></div></section>}
+      {tab==="Ещё"&&<section><div className="section-head"><div><span className="eyebrow">НАСТРОЙКИ И ПОМОЩЬ</span><h2>Ещё</h2></div></div><div className="more-list"><button className="wet-panel" onClick={()=>openTab("Боты")}><span><b>Боты и каналы</b><small>{bots.length} подключено</small></span><Icon name="arrow"/></button><button className="wet-panel" onClick={()=>openTab("Аналитика")}><span><b>Аналитика</b><small>Доставки и конверсии</small></span><Icon name="arrow"/></button><button className="wet-panel" onClick={()=>openTab("Обучение")}><span><b>Обучение</b><small>Быстрый старт и видео</small></span><Icon name="arrow"/></button><button className="wet-panel" onClick={()=>openTab("Подписка")}><span><b>Тариф</b><small>{me?.access?.plan_name||"Free"}</small></span><Icon name="arrow"/></button><button className="wet-panel" onClick={()=>openTab("Партнёры")}><span><b>Партнёрская программа</b><small>{partners?.active_referrals||0} активных клиентов</small></span><Icon name="arrow"/></button><div className="appearance-row"><span><b>Оформление</b><small>Как в Telegram · {theme==="dark"?"тёмная тема":"светлая тема"}</small></span></div></div></section>}
       {tab==="Подписка"&&<><button className="back-link" onClick={()=>openTab("Ещё")}>← Назад</button><Subscriptions plans={plans} me={me} privateAvailable={privateAvailable} busy={paymentBusy!==null} message={paymentMessage} pay={(provider,months,offer)=>{if(provider==="crypto")void payCrypto(months,offer);else void payStars(months)}} refresh={refreshAccess}/></>}
       {tab==="Партнёры"&&<section><button className="back-link" onClick={()=>openTab("Ещё")}>← Назад</button><div className="section-head"><div><span className="eyebrow">ПАРТНЁРСКИЙ СЧЁТ</span><h2>Партнёрская программа</h2></div></div>{!(partners?.active_referrals||0)&&<EmptyState title="Активных рефералов пока нет" text="Поделитесь персональной ссылкой. Начисление появится после первой подтверждённой оплаты приглашённого клиента."/>}<div className="metrics wet-panel"><Metric label="Активные клиенты" value={partners?.active_referrals||0}/><Metric label="Доступно" value={`${partners?.balance_rub||0} ₽`}/></div><label className="copy-field wet-panel"><span>Ваша ссылка</span><input readOnly value={partners?.url||""}/><button onClick={()=>navigator.clipboard.writeText(partners?.url||"")}>Копировать</button></label></section>}
       {tab==="Ещё"&&<section className="wet-panel support-panel"><h2>Поддержка и обратная связь</h2><p>Расскажите: что нажали → что ожидали → что произошло. Приложите скриншот или видео, username бота и примерное время ошибки.</p><p>Не отправляйте токены, пароли и коды входа.</p><a className="button ghost" href="https://t.me/gramlymanager" onClick={event=>{if(tg?.openTelegramLink){event.preventDefault();tg.openTelegramLink("https://t.me/gramlymanager");}}}>Написать в поддержку</a></section>}

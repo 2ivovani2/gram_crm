@@ -1,6 +1,13 @@
+import pytest
+
 from django.test import override_settings
 from django.template.loader import get_template
 from django.urls import reverse
+
+
+@pytest.fixture(autouse=True)
+def no_public_price_network(monkeypatch):
+    monkeypatch.setattr("apps.common.views.landing_plans", lambda: None)
 
 
 @override_settings(
@@ -111,3 +118,16 @@ def test_public_surface_keeps_landing_available(client):
 
     assert response.status_code == 200
     assert "Gramly — приветствия и аналитика Telegram-каналов" in response.content.decode()
+
+
+def test_landing_prices_are_available_without_javascript(client, monkeypatch):
+    monkeypatch.setattr("apps.common.views.landing_plans", lambda: {"offers": [
+        {"months": 1, "days": 30, "discount": 0, "usd": "5"},
+        {"months": 3, "days": 90, "discount": 5, "usd": "14.25"}], "private_available": True})
+    content = client.get(reverse("landing")).content.decode()
+    assert "$5" in content and "$14.25" in content
+    assert "₽" not in content and "143 Stars" not in content
+    assert "Банка России" not in content and "≈" not in content
+    assert "Продление оплачивается вручную" in content and "$15" in content
+    assert 'data-price-offer="3"' in content and 'id="prices"' in content
+    assert "Аналитика канала — $0" in content

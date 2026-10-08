@@ -3,6 +3,8 @@ from django.shortcuts import render
 from django.views import View
 from django.db import connection
 
+from .public_plans import landing_plans
+
 
 LEARNING_VIDEOS = (
     ("01-podklyuchenie-bota-i-kanala", "Подключение бота и канала", 24, "first_launch"),
@@ -45,6 +47,7 @@ class LandingView(View):
             for index, (slug, title, duration, chapter) in enumerate(LEARNING_VIDEOS, 1)
         ]
         return render(request, "landing.html", {
+            "public_plans": landing_plans(),
             "bot_username": bot_username,
             "welcome_bot_username": welcome_bot_username,
             "view_bot_username": view_bot_username,

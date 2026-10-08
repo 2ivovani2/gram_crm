@@ -7,6 +7,7 @@ import logging
 import uuid
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
 from pathlib import PurePath
 from typing import Any, cast
 from zoneinfo import ZoneInfo
@@ -3331,6 +3332,31 @@ async def cancel(callback: CallbackQuery, state: FSMContext) -> None:
     await callback.answer()
 
 
+def _subscription_amount(value: object) -> str:
+    return format(Decimal(str(value)), ".2f").rstrip("0").rstrip(".").replace(".", ",")
+
+
+def _checkout_offer_details(payment: Payment, *, method: str) -> str:
+    snapshot = payment.purchase_snapshot or {}
+    private = payment.offer == "private_weekly"
+    amount = snapshot.get("amount", payment.amount_rub) if method == "crypto_pay" else payment.original_amount
+    currency = str(snapshot.get("fiat", "RUB")) if method == "crypto_pay" else "XTR"
+    symbol = {"RUB": "₽", "USD": "$", "XTR": "⭐"}.get(currency, currency)
+    title = "Business+" if private else "Business"
+    result = f"<b>{title} · {payment.period_days} дней</b>\nСтоимость: <b>{_subscription_amount(amount)} {html.escape(symbol)}</b>."
+    discount = int(snapshot.get("discount_percent", BUSINESS_DISCOUNTS.get(payment.period_days // 30, 0))) if not private else 0
+    if discount:
+        result += f" Скидка {discount}% уже учтена."
+    if private:
+        return result + "\nВсе возможности Business. Менеджер настроит приветственного бота и приветственную цепочку — вам не нужно заниматься настройками.\n$15 за 7 дней. Продление оплачивается вручную. Напоминания можно отменить или возобновить в разделе «Подписка»."
+    if method == "telegram_stars" and snapshot.get("recurring", payment.period_days == 30):
+        return result + "\nАвтопродление каждые 30 дней. Отключить его можно в Telegram, в списке подписок Stars."
+    result += "\nРазовая оплата, без автопродления."
+    if payment.period_days > 30:
+        result += " Прежнее автопродление Stars отключим после подтверждения оплаты."
+    return result
+
+
 @router.message(F.text == "💎 ПОДПИСКА")
 async def subscription_menu(message: Message, owner: Owner) -> None:
     async with session_factory() as session:
@@ -3346,32 +3372,30 @@ async def subscription_menu(message: Message, owner: Owner) -> None:
         ).order_by(StarsRenewalCancellation.due_at.desc()).limit(1))
     rows: list[list[TelegramInlineKeyboardButton]] = []
     if plan is not None:
-        for months, discount in BUSINESS_DISCOUNTS.items():
+        for months in BUSINESS_DISCOUNTS:
             quote = business_quote(plan, months)
             period_rows = []
-            label = f"{months} мес. · {months * 30} дн." + (f" · −{discount}%" if discount else "")
+            label = f"{months} мес."
             if stars_enabled and payment_method_ready(plan, "telegram_stars"):
-                period_rows.append(owner_button(text=f"⭐ {label} · {quote['xtr']} XTR", callback_data=f"pay:stars:{months}"))
+                period_rows.append(owner_button(text=f"{label} · {quote['xtr']} ⭐", callback_data=f"pay:stars:{months}"))
             if crypto_enabled and payment_method_ready(plan, "crypto_pay"):
-                period_rows.append(owner_button(text=f"💎 {label} · {quote['rub']} ₽", callback_data=f"pay:crypto:{months}"))
+                period_rows.append(owner_button(text=f"{label} · {_subscription_amount(quote['rub'])} ₽", callback_data=f"pay:crypto:{months}"))
             if period_rows:
                 rows.append(period_rows)
     if private_enabled and crypto_enabled:
-        rows.append([owner_button(text="Business + приват · $15 / 7 дней", callback_data="pay:private")])
+        rows.append([owner_button(text="Business+ · $15 / нед.", callback_data="pay:private")])
     if private:
         action = "cancel" if private["renewal_enabled"] else "resume"
-        rows.append([owner_button(text="Отменить продление привата" if action == "cancel" else "Возобновить продление привата", callback_data=f"private:{action}")])
+        rows.append([owner_button(text="Отменить продление" if action == "cancel" else "Возобновить продление", callback_data=f"private:{action}")])
     ends_label = access.ends_at.astimezone(ZoneInfo("Europe/Minsk")).strftime("%d.%m.%Y %H:%M (Минск)") if access.ends_at else "без ограничения срока"
     status_text = (
-        f"Ваш Business активен: <b>{ends_label}</b>. "
-        "Доступно до 10 сообщений в приветствии и до 10 файлов в цепочке."
+        f"<b>Business</b> · до {ends_label}"
         if access.plan_slug == "business"
-        else "Сейчас у вас <b>Free</b>: все основные инструменты работают, но в конце "
-        "приветствий показывается реклама GramlyHello, а ротация каналов недоступна."
+        else "Ваш тариф — <b>Free</b>."
     )
     if private:
         private_end = datetime.fromisoformat(str(private["ends_at"])).astimezone(ZoneInfo("Europe/Minsk")).strftime("%d.%m.%Y %H:%M (Минск)")
-        status_text += f"\nПриват оплачен до <b>{private_end}</b>. "
+        status_text += f"\nBusiness+ оплачен до <b>{private_end}</b>. "
         status_text += "Напоминания включены." if private["renewal_enabled"] else "Продление отменено, оплаченный срок сохранён."
         if private["payment_check_pending"]:
             status_text += " Проверяем оплату."
@@ -3379,14 +3403,10 @@ async def subscription_menu(message: Message, owner: Owner) -> None:
         status_text += "\nНе удалось отключить прежнее автопродление Stars. Проверьте его в Telegram." if cancel_status == "failed" else "\nОтключаем прежнее автопродление Stars. Оплаченный срок уже сохранён."
     await answer_with_ui_fallback(
         message,
-        f"💎 <b>{_owner_display_name(owner)}, ваш тариф GramlyHello</b>\n\n"
+        "💎 <b>Подписка</b>\n\n"
         f"{status_text}\n\n"
-        "Business: 30/90/180/360 дней. На длинные периоды скидки 5/10/15%. "
-        "Длинные периоды оплачиваются один раз; прежнее автопродление Stars отключим после оплаты. "
-        "Приват: $15 за 7 дней, продление оплачивается вручную. "
-        "Выберите удобный способ оплаты: Telegram Stars "
-        "откроются прямо в Telegram, а Crypto Pay позволит оплатить счёт через Crypto Bot. "
-        "После подтверждения платежа доступ обновится автоматически.",
+        + ("Выберите срок Business.\n⭐ — Telegram Stars · ₽ — Crypto Pay." if rows else "Оплата сейчас недоступна. Попробуйте позже.")
+        + ("\n\nBusiness+ · $15 за 7 дней: все возможности Business и настройка приветственного бота и цепочки менеджером. Продление вручную." if private_enabled and crypto_enabled else ""),
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[*rows, _home_row()]),
     )
 
@@ -3435,14 +3455,10 @@ async def send_crypto_checkout(message: Message, owner: Owner, *, months: int, o
         return
     await owner_answer(
         message,
-        f"💎 <b>{_owner_display_name(owner)}, счёт Crypto Pay готов</b>\n\n"
-        f"Он оформлен на {payment.period_days} дней. "
-        + ("Приват: $15, продление вручную. " if offer == "private_weekly" else "Business. ")
-        + "После подтверждения оплаты мы автоматически "
-        "уберём рекламу из приветствий и включим ротацию каналов — дополнительно сообщать "
-        "об оплате не нужно.\n\n"
-        f"⏱ Счёт действует 15 минут — до "
-        f"<b>{payment.expires_at.astimezone(ZoneInfo('Europe/Moscow')):%H:%M} МСК</b>.",
+        "💎 <b>Счёт Crypto Pay</b>\n\n"
+        f"{_checkout_offer_details(payment, method='crypto_pay')}\n\n"
+        "Доступ обновится после подтверждения оплаты.\n"
+        f"Счёт действует до <b>{payment.expires_at.astimezone(ZoneInfo('Europe/Minsk')):%H:%M} (Минск)</b>.",
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[
                 [owner_button(text="💎 Оплатить в Crypto Bot", url=payment.invoice_url)],
@@ -3513,15 +3529,13 @@ async def pay_stars(callback: CallbackQuery, owner: Owner) -> None:
         return
     await owner_answer(
         message,
-        f"⭐ <b>{_owner_display_name(owner)}, счёт в Telegram Stars готов</b>\n\n"
-        f"Стоимость — <b>{payment.original_amount} XTR</b> за {payment.period_days} дней Business. Telegram покажет "
-        "итоговую сумму до подтверждения. После оплаты подписка активируется автоматически, "
-        "реклама исчезнет из приветствий, а ротация каналов станет доступна сразу.\n\n"
-        f"⏱ Счёт действует 15 минут — до "
-        f"<b>{payment.expires_at.astimezone(ZoneInfo('Europe/Moscow')):%H:%M} МСК</b>.",
+        "⭐ <b>Счёт Telegram Stars</b>\n\n"
+        f"{_checkout_offer_details(payment, method='telegram_stars')}\n\n"
+        "Telegram покажет сумму перед подтверждением. Доступ обновится после оплаты.\n"
+        f"Счёт действует до <b>{payment.expires_at.astimezone(ZoneInfo('Europe/Minsk')):%H:%M} (Минск)</b>.",
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[
-                [owner_button(text=f"⭐ Оплатить {payment.original_amount} XTR", url=invoice_url)],
+                [owner_button(text=f"Оплатить {_subscription_amount(payment.original_amount)} ⭐", url=invoice_url)],
                 [owner_button(text="↩️ К способам оплаты", callback_data="menu:subscription")],
             ]
         ),
@@ -3588,9 +3602,7 @@ async def stars_paid(message: Message, owner: Owner) -> None:
     await owner_answer(
         message,
         f"✅ <b>{_owner_display_name(owner)}, Business активирован</b>\n\n"
-        "Оплата подтверждена, оплаченный срок добавлен к Business. Реклама уже убрана из новых "
-        "приветствий, а ротация каналов доступна в настройках. Спасибо, что развиваете "
-        "свой Telegram-проект вместе с GramlyHello.",
+        "Оплата подтверждена, оплаченный срок добавлен к Business.",
         reply_markup=await main_keyboard(),
     )
 

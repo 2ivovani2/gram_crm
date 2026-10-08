@@ -113,7 +113,7 @@ async def create_crypto_checkout(
     await session.commit()
     if offer == "private_weekly":
         invoice = await client.create_invoice(amount_rub=Decimal("15"), fiat="USD",
-            payload=str(payment.checkout_token), description="GramlyHello Business + приват — 7 days")
+            payload=str(payment.checkout_token), description="GramlyHello Business+ — 7 days")
     else:
         invoice = await client.create_invoice(amount_rub=payment.amount_rub,
             payload=str(payment.checkout_token), description=f"GramlyHello Business — {days} days")

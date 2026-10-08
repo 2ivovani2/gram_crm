@@ -67,6 +67,15 @@
 ## Business periods and private service
 
 - The existing subscription page owns period choice (30/90/180/360 days), fixed server prices and savings. Only monthly Stars auto-renews; longer periods are one-off and cancel the previous monthly renewal after verified payment.
-- Business + приват is an independent $15 / 7 day service. Crypto Pay renewal is manual; cancel stops notices and retains paid access. The same Business capabilities apply while either paid period is active.
-- Invoices owns the Приват tab, with server pagination and notification history. Failed reads retain previous rows; manager notification failures do not mean a failed payment.
+- Business+ is an independent $15 / 7 day service, including all Business capabilities and full setup of the welcome bot and welcome chain by the manager. Crypto Pay renewal is manual; cancel stops notices and retains paid access. The same Business capabilities apply while either paid period is active.
+- Invoices owns the Business+ tab, with server pagination and notification history. Failed reads retain previous rows; manager notification failures do not mean a failed payment.
 - Native buttons/selects and current Lumen cards keep keyboard focus, existing themes and responsive layouts. Verified by welcome-subscriptions.spec.js on 390/1440 px and private_subscription_smoke.py against fake providers.
+
+## Visual refresh contract
+
+- Presentation changes preserve existing actions, draft guards, revisions, subscriptions and advertising dependencies.
+- Public pricing is a safe projection of `/plans`, cached across replicas for five minutes. Cache failure never causes visitor-driven API fan-out; show the Telegram price fallback. Landing Business uses the requested $5 monthly presentation and the existing period discounts; final checkout amounts are confirmed in Telegram; Business+ is exactly $15 per seven days. Invoice currencies stay unchanged.
+- Decorative landing motion pauses off screen and in hidden tabs; reduced motion leaves immediately readable static content.
+- Admin and Mini App styles remain scoped. Loading, missing measurements, zero and stale data remain distinct; chart values are available by keyboard and in a table.
+- Mini App initial theme and live changes follow Telegram; editor and Telegram chrome use the same palette.
+- Owner subscription controls show a short term and server price. Detailed amount, discount and renewal terms are disclosed for the selected frozen purchase before payment.

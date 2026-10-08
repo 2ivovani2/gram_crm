@@ -22,3 +22,9 @@ Gramly helps a channel owner welcome a new Telegram participant. Every screen sh
 - Interactive controls have visible focus, a 44 px minimum touch target and a textual accessible name.
 - Status is expressed by text as well as colour. Dialogs trap focus and return it to their trigger.
 - Layouts must work at 390, 430 and 1440 px and with long Russian copy.
+
+## October 2026 refresh
+
+The landing uses the approved animated Crocosaurus mascot, a strong typographic opening and distinct product accents: lime for Hello, cyan for View. Working interfaces use opaque surfaces and restrained 160–240 ms feedback. Admin and Mini App styles are scoped separately; shared palette tokens live in `frontend/welcome/src/gramly-theme.css`.
+
+The Mini App follows Telegram's theme, including theme changes while open. Graphs use bars for daily volume, stacked bars for outcomes and lines with thresholds for technical latency. Different units have separate scales. The five activation steps describe current owner status, not measured conversion.

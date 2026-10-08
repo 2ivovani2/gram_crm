@@ -20,7 +20,7 @@ from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from .audience import reachable_contacts
 from .config import get_settings
 from .dashboard_snapshots import snapshot_key
-from .db import build_engine
+from .db import build_engine, database_failure_category
 from .models import AdImpression, Contact, DashboardSnapshot, ManagedBot, WeeklyBusinessSnapshot
 from .queue_metrics import diagnostic_redis
 
@@ -280,7 +280,6 @@ async def collect_sources(sessions: Any, now: datetime) -> dict[str, Any]:
         delivery_daily_rows,
     )
     from .business_metrics import live_business_metrics
-    from .telegram_errors import database_failure_category
 
     async def weekly(session: AsyncSession) -> list[Any]:
         return list(await session.scalars(select(WeeklyBusinessSnapshot)

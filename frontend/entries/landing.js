@@ -53,3 +53,17 @@ addEventListener("pagehide", () => {
   removeEventListener("scroll", syncNav);
   removeEventListener("keydown", onKeydown);
 }, { once: true });
+
+const periods = document.querySelector("[data-price-periods]");
+const offers = [...document.querySelectorAll("[data-price-offer]")];
+const selectPeriod = (months) => {
+  offers.forEach((offer) => { offer.hidden = offer.dataset.priceOffer !== months; });
+  periods?.querySelectorAll("button").forEach((button) => {
+    button.setAttribute("aria-pressed", String(button.dataset.priceMonths === months));
+  });
+};
+if (offers.length) selectPeriod(offers[0].dataset.priceOffer);
+periods?.addEventListener("click", (event) => {
+  const button = event.target.closest("[data-price-months]");
+  if (button) selectPeriod(button.dataset.priceMonths);
+});

@@ -67,26 +67,26 @@ async def private_notices(session: AsyncSession, row: PrivateSubscription, event
     name = " ".join(filter(None, (owner.first_name, owner.last_name))) or "Клиент"
     contact = f"@{owner.username}" if owner.username else f"tg://user?id={owner.telegram_id}"
     customer = {
-        "paid": "Оплата получена. Для настройки привата напишите @gramlymanager — менеджер также сможет связаться с вами.",
-        "reminder": "Завтра заканчивается оплаченная неделя. Оплатите следующую неделю в разделе «Подписка».",
-        "unpaid": "Продление привата не оплачено. Для продолжения оплатите $15 в разделе «Подписка».",
-        "canceled": "Продление привата отменено. Оплаченный доступ сохранится до конца срока.",
-        "resumed": "Напоминания о продлении привата включены. Продление оплачивается вручную.",
+        "paid": "Business+ оплачен. Все возможности Business доступны на 7 дней. Менеджер настроит приветственного бота и приветственную цепочку — вам не нужно заниматься настройками. Напишите @gramlymanager — менеджер также сможет связаться с вами.",
+        "reminder": "Завтра заканчивается оплаченная неделя Business+. Оплатите следующие 7 дней в разделе «Подписка».",
+        "unpaid": "Продление Business+ не оплачено. Для продолжения оплатите $15 за 7 дней в разделе «Подписка».",
+        "canceled": "Продление Business+ отменено. Оплаченный доступ сохранится до конца срока.",
+        "resumed": "Напоминания о продлении Business+ включены. Продление оплачивается вручную.",
     }[event]
     from .config import get_settings
     bot_name = get_settings().interface_bot_username
     reminder_url = f"https://t.me/{bot_name}?start=private" if bot_name else get_settings().mini_app_url
-    await queue_notice(session, owner_id=row.owner_id, key=key+":client", title="Business + приват", subject_owner_id=row.owner_id,
+    await queue_notice(session, owner_id=row.owner_id, key=key+":client", title="Business+", subject_owner_id=row.owner_id,
                        body=f"{customer}\nОплачено до {until} (Минск).",
                        button_text="Оплатить неделю" if event in {"reminder", "unpaid"} else "Написать менеджеру",
                        button_url=reminder_url if event in {"reminder", "unpaid"} else "https://t.me/gramlymanager")
     if event == "reminder":
         return
-    manager = {"paid": "Клиент оплатил настройку привата. Свяжитесь с ним.",
-               "unpaid": "Клиент не оплатил продление привата.",
-               "canceled": "Клиент отменил продление привата.",
-               "resumed": "Клиент возобновил напоминания о продлении привата."}[event]
-    await queue_notice(session, owner_id=row.manager_owner_id, key=key+":manager", title="Приват · клиент", subject_owner_id=row.owner_id,
+    manager = {"paid": "Клиент оплатил Business+. Свяжитесь с ним и настройте приветственного бота и приветственную цепочку.",
+               "unpaid": "Клиент не оплатил продление Business+.",
+               "canceled": "Клиент отменил продление Business+.",
+               "resumed": "Клиент возобновил напоминания о продлении Business+."}[event]
+    await queue_notice(session, owner_id=row.manager_owner_id, key=key+":manager", title="Business+ · клиент", subject_owner_id=row.owner_id,
                        body=f"{manager}\n{name} · {contact}\nОплачено до {until} (Минск)."
                             + (f"\nОплата №{payment_id}: $15." if payment_id else ""),
                        button_text="Связаться с клиентом", button_url=f"tg://user?id={owner.telegram_id}")

@@ -239,6 +239,29 @@ def test_collector_sql_helpers_do_not_load_editor_dependencies() -> None:
     )
 
 
+def test_collector_sources_do_not_load_aiogram() -> None:
+    import subprocess
+    import sys
+
+    code = """
+import asyncio
+import sys
+from datetime import UTC, datetime
+from gramly_welcome import admin_dashboard_metrics, dashboard_collect
+from gramly_welcome.db import database_failure_category
+
+def no_database():
+    raise AssertionError("Database operations forbidden")
+
+sources = asyncio.run(dashboard_collect.collect_sources(no_database, datetime.now(UTC)))
+assert all(value is None for value in sources.values())
+assert database_failure_category(ValueError()) == "not_database_error"
+assert "aiogram" not in sys.modules
+"""
+    subprocess.run([sys.executable, "-c", code], env=os.environ.copy(),
+                   capture_output=True, check=True, timeout=10)
+
+
 @pytest.mark.asyncio
 async def test_failed_shared_source_preserves_last_good_blocks(monkeypatch: pytest.MonkeyPatch) -> None:
     from unittest.mock import AsyncMock, MagicMock

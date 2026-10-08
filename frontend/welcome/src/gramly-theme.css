@@ -1,0 +1,14 @@
+/* Shared Gramly palette; product surfaces define their semantic aliases. */
+:root {
+  --gramly-ink: #070908;
+  --gramly-surface: #111411;
+  --gramly-paper: #f0eee4;
+  --gramly-lime: #ddf45b;
+  --gramly-cyan: #55cfe8;
+  --gramly-radius-card: 20px;
+  --gramly-radius-control: 12px;
+  --gramly-motion: 200ms;
+}
+@media (prefers-reduced-motion: reduce) {
+  :root { --gramly-motion: 0ms; }
+}

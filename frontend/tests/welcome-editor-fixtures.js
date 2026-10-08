@@ -85,6 +85,7 @@ export async function ownerSetup(
     window.Telegram = {
       WebApp: {
         initData: "synthetic",
+        colorScheme: theme,
         ready() {},
         expand() {},
         enableClosingConfirmation() {},

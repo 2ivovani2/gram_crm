@@ -12,7 +12,8 @@ from aiogram.exceptions import (
     TelegramServerError,
     TelegramUnauthorizedError,
 )
-from sqlalchemy.exc import DBAPIError
+
+from .db import database_failure_category as database_failure_category
 
 CLIENT_FAILURES = {
     "invalid_bot_token", "bot_blocked_by_user", "join_request_window_expired", "join_request_already_processed",
@@ -55,21 +56,6 @@ def log_delivery_failure(*, operation_id: int, delivery_id: int, method: str, re
                                 else "other" for item in media or []}),
         "target_kind": target_kind if target_kind in {"private", "join_request"} else "unknown",
     }))
-
-
-def database_failure_category(exc: Exception) -> str:
-    """Classify driver SQLSTATE without logging SQL, parameters or provider text."""
-    if not isinstance(exc, DBAPIError):
-        return "not_database_error"
-    categories = {"57014": "query_cancelled", "55P03": "lock_unavailable", "40P01": "deadlock",
-                  "40001": "serialization_failure"}
-    for driver_error in (exc.orig, getattr(exc.orig, "__cause__", None)):
-        state = getattr(driver_error, "sqlstate", None) or getattr(driver_error, "pgcode", None)
-        if isinstance(state, str) and state in categories:
-            return categories[state]
-        if isinstance(state, str) and len(state) == 5 and state.startswith("08"):
-            return "connection_error"
-    return "other_database_error"
 
 
 def delivery_failure_scope(reason: str) -> str:

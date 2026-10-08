@@ -148,7 +148,12 @@ CACHES = {
     "default": {
         "BACKEND": "django.core.cache.backends.redis.RedisCache",
         "LOCATION": REDIS_URL,
-    }
+    },
+    "landing_prices": {
+        "BACKEND": "django.core.cache.backends.redis.RedisCache",
+        "LOCATION": REDIS_URL,
+        "OPTIONS": {"socket_connect_timeout": 0.3, "socket_timeout": 0.3},
+    },
 }
 
 # ── Celery ────────────────────────────────────────────────────────────────────
@@ -256,6 +261,7 @@ TELEGRAM_WEBHOOK_URL = env("TELEGRAM_WEBHOOK_URL", default="")
 
 # Public landing link only. Gramly Welcome is an independent FastAPI product;
 # Django does not receive its tokens, webhook secrets or runtime settings.
+GRAMLY_HELLO_PLANS_URL = env("GRAMLY_HELLO_PLANS_URL", default="https://hello.gramly.tech/api/v1/plans")
 GRAMLY_HELLO_BOT_USERNAME = env("GRAMLY_HELLO_BOT_USERNAME", default="")
 GRAMLY_VIEW_BOT_USERNAME = env("GRAMLY_VIEW_BOT_USERNAME", default="gramly_view_bot")
 

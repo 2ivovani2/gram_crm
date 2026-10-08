@@ -477,3 +477,94 @@ async def test_captcha_callback_denies_foreign_bot_without_render_or_commit(monk
         assert telegram.calls[0].show_alert and telegram.calls[0].text == "Нет доступа."
     finally:
         await client.session.close()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("price", ["419.00", "735.50"])
+async def test_subscription_menu_compact_buttons_keep_dynamic_prices_and_callbacks(
+    monkeypatch: pytest.MonkeyPatch, price: str,
+) -> None:
+    from decimal import Decimal
+
+    from sqlalchemy.ext.asyncio import AsyncSession
+
+    from gramly_welcome.billing_offers import business_quote
+    from gramly_welcome.models import Plan
+
+    database = AsyncMock(spec=AsyncSession)
+    database.__aenter__.return_value = database
+    plan = Plan(id=2, slug="business", price_rub=Decimal(price), price_xtr=190)
+    database.scalar.side_effect = [plan, None]
+    database.get.return_value = None
+    monkeypatch.setattr(owner_bot, "session_factory", lambda: database)
+    monkeypatch.setattr(owner_bot, "access_for_owner", AsyncMock(return_value=SimpleNamespace(
+        plan_slug="free", ends_at=None)))
+    monkeypatch.setattr(owner_bot, "feature_flag_enabled", AsyncMock(return_value=True))
+    monkeypatch.setattr(owner_bot, "private_manager", AsyncMock(return_value=7))
+    monkeypatch.setattr(owner_bot, "payment_method_ready", lambda *_: True)
+    render = AsyncMock()
+    monkeypatch.setattr(owner_bot, "answer_with_ui_fallback", render)
+    message = Message(message_id=1, date=datetime.now(UTC), chat=Chat(id=11, type="private"))
+    await owner_bot.subscription_menu(message, Owner(id=1, telegram_id=11, first_name="Owner"))
+    assert render.await_args is not None
+    text = render.await_args.args[1]
+    keyboard = render.await_args.kwargs["reply_markup"].inline_keyboard
+    assert len(text) < 320
+    assert "Business+ · $15 за 7 дней" in text and "приветственного бота и цепочки менеджером" in text
+    assert "30/90/180/360" not in text and "5/10/15" not in text and "реклама" not in text
+    for row, months in zip(keyboard[:4], (1, 3, 6, 12), strict=True):
+        assert len(row) == 2
+        assert row[0].callback_data == f"pay:stars:{months}"
+        assert row[1].callback_data == f"pay:crypto:{months}"
+        assert str(business_quote(plan, months)["xtr"]) in row[0].text
+        assert owner_bot._subscription_amount(business_quote(plan, months)["rub"]) in row[1].text
+        assert all(button.text.startswith(f"{months} мес. · ") and len(button.text) <= 22 for button in row)
+    assert keyboard[4][0].callback_data == "pay:private"
+    assert keyboard[4][0].text == "Business+ · $15 / нед."
+    database.commit.assert_not_awaited()
+
+
+@pytest.mark.parametrize("method,months,recurring", [
+    ("telegram_stars", 1, True), ("telegram_stars", 3, False),
+    ("crypto_pay", 1, True), ("crypto_pay", 12, False),
+])
+def test_checkout_copy_discloses_frozen_amount_discount_term_and_renewal(
+    method: str, months: int, recurring: bool,
+) -> None:
+    from decimal import Decimal
+
+    from gramly_welcome.billing_offers import BUSINESS_DISCOUNTS
+    from gramly_welcome.models import Payment
+
+    discount = BUSINESS_DISCOUNTS[months]
+    payment = Payment(offer="business", period_days=months * 30, original_amount=Decimal("321"),
+        amount_rub=Decimal("111"), purchase_snapshot={"amount": "4273.80", "fiat": "RUB",
+            "discount_percent": discount, "recurring": recurring})
+    text = owner_bot._checkout_offer_details(payment, method=method)
+    assert f"{months * 30} дней" in text
+    assert ("321 ⭐" if method == "telegram_stars" else "4273,8 ₽") in text
+    if discount:
+        assert f"Скидка {discount}% уже учтена" in text
+    if method == "telegram_stars" and recurring:
+        assert "Автопродление каждые 30 дней" in text
+        assert "Отключить" in text and "списке подписок Stars" in text
+    else:
+        assert "Разовая оплата, без автопродления" in text
+    if months > 1:
+        assert "Прежнее автопродление Stars отключим" in text
+    assert "уберём рекламу" not in text and "включим ротацию" not in text
+
+
+def test_private_checkout_copy_uses_invoice_snapshot_and_manual_renewal() -> None:
+    from decimal import Decimal
+
+    from gramly_welcome.models import Payment
+
+    payment = Payment(offer="private_weekly", period_days=7, amount_rub=Decimal("1440"),
+        purchase_snapshot={"amount": "15.00", "fiat": "USD"})
+    text = owner_bot._checkout_offer_details(payment, method="crypto_pay")
+    assert "Business+ · 7 дней" in text and "15 $" in text
+    assert "оплачивается вручную" in text and "отменить или возобновить" in text
+    assert "Все возможности Business" in text and "Менеджер настроит приветственного бота и приветственную цепочку" in text
+    assert "вам не нужно заниматься настройками" in text
+    assert "1440" not in text and "Скидка" not in text

@@ -3,19 +3,27 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
-    <meta name="theme-color" content="#090c0a" />
+    <meta name="theme-color" content="#070908" />
     <meta name="color-scheme" content="dark light" />
     <script>
       (() => {
-        let saved = "";
-        try { saved = localStorage.getItem("gramly-hello-theme") || ""; } catch { /* Dark fallback. */ }
-        const theme = saved === "light" ? "light" : "dark";
+        let theme = window.matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark";
+        try {
+          const parameters = new URLSearchParams(location.hash.slice(1));
+          const background = JSON.parse(parameters.get("tgWebAppThemeParams") || "{}").bg_color;
+          if (/^#[0-9a-f]{6}$/i.test(background || "")) {
+            const rgb = [1, 3, 5].map(index => parseInt(background.slice(index, index + 2), 16));
+            theme = rgb[0] * .299 + rgb[1] * .587 + rgb[2] * .114 > 128 ? "light" : "dark";
+          }
+        } catch { /* Telegram SDK supplies the theme once loaded. */ }
+        if (window.Telegram?.WebApp?.colorScheme) theme = window.Telegram.WebApp.colorScheme;
         document.documentElement.dataset.gramlyTheme = theme;
+        document.documentElement.dataset.theme = theme;
       })();
     </script>
     <style>
-      html,body{background:#090c0a;color:#f3f4ed}
-      html[data-gramly-theme="light"],html[data-gramly-theme="light"] body{background:#dcded5;color:#171b17}
+      html,body{background:#070908;color:#f3f4ed}
+      html[data-gramly-theme="light"],html[data-gramly-theme="light"] body{background:#f0eee4;color:#070908}
       .boot-fallback{min-height:100svh;box-sizing:border-box;display:grid;place-content:center;gap:16px;padding:28px;text-align:center;font:500 15px/1.5 system-ui,sans-serif}.boot-fallback b{font-size:26px}.boot-fallback a{color:#11140f;background:#ddf45b;padding:12px 18px;border-radius:12px;text-decoration:none;font-weight:750}
     </style>
     <title>GramlyHello</title>

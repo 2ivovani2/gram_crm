@@ -1,0 +1,120 @@
+/* Mini App owns these semantic aliases; desktop administration is unaffected. */
+.mini-app-body {
+  --app-bg: var(--gramly-ink);
+  --app-surface: var(--gramly-surface);
+  --app-surface-strong: #1a201a;
+  --app-elevated: #222a22;
+  --app-text: var(--gramly-paper);
+  --app-muted: #a1aaa0;
+  --app-link: var(--gramly-lime);
+  --app-button: var(--gramly-lime);
+  --app-button-text: var(--gramly-ink);
+  --app-separator: color-mix(in srgb, var(--app-text) 12%, transparent);
+  --g: var(--app-bg); --s: var(--app-surface); --u: var(--app-surface-strong);
+  --text: var(--app-text); --muted: var(--app-muted); --acid: var(--app-link);
+  --milk: var(--gramly-paper); --cyan: var(--gramly-cyan);
+  --canvas: 120 12% 3%; --surface: 120 8% 7%; --surface-muted: 120 8% 10%;
+  --surface-strong: 120 11% 15%; --line: 120 6% 22%;
+  --ink: 50 29% 92%; --ink-soft: 120 6% 77%; --ink-muted: 115 6% 65%;
+  --brand: 69 87% 66%; --brand-solid: 69 87% 66%; --on-brand: 120 12% 3%;
+  --brand-soft: 69 25% 15%; --accent: 190 77% 62%;
+  --ui-radius: var(--gramly-radius-control); --ui-radius-lg: var(--gramly-radius-card);
+  color-scheme: dark;
+  font-family:Onest,system-ui,sans-serif;
+}
+html[data-gramly-theme="light"] .mini-app-body {
+  --app-bg: var(--gramly-paper); --app-surface: #fffef9; --app-surface-strong: #e6e6dc;
+  --app-elevated: #dddfd4; --app-text: var(--gramly-ink); --app-muted: #60685f;
+  --app-link: #526408; --app-button: var(--gramly-lime); --app-button-text: var(--gramly-ink);
+  --canvas: 50 29% 92%; --surface: 50 100% 99%; --surface-muted: 60 13% 88%;
+  --surface-strong: 70 13% 85%; --line: 120 6% 77%;
+  --ink: 120 12% 3%; --ink-soft: 120 8% 27%; --ink-muted: 115 5% 39%;
+  --brand: 72 85% 21%; --brand-solid: 69 87% 66%; --on-brand: 120 12% 3%;
+  --brand-soft: 69 50% 86%; --success: 147 51% 28%; --danger: 5 76% 38%;
+  color-scheme: light;
+}
+.mini-app :is(h1,h2,h3,.topbar strong,.metric strong,.price strong) { font-family:Manrope,Onest,system-ui,sans-serif; }
+.mini-app-body::before, .mini-app-body::after { display: none; }
+.mini-app-body :is(.loading,.outside) { color:var(--app-text); background:var(--app-bg); }
+.mini-app-body .loading { gap:20px; }
+.mini-app-body .loader { border-color:var(--app-separator); border-top-color:var(--app-link); }
+.mini-app-body :focus-visible { outline:2px solid var(--app-link); outline-offset:3px; }
+.mini-app .topbar { background:var(--app-bg); backdrop-filter:none; -webkit-backdrop-filter:none; padding-inline:20px; gap:12px; }
+.mini-app .topbar strong { font-size:18px; letter-spacing:-.025em; }
+.mini-app .topbar-kicker { letter-spacing:.1em; color:var(--app-muted); }
+.mini-app .account-avatar { border:0; background:var(--app-surface-strong); color:var(--app-text); }
+.mini-app .status { border:0; background:var(--app-surface); color:var(--app-text); backdrop-filter:none; }
+.mini-app .content { padding:12px 16px 24px; gap:20px; }
+.mini-app .content>section { animation-duration:var(--gramly-motion); }
+.mini-app .wet-panel { background:var(--app-surface); border:0!important; box-shadow:none; backdrop-filter:none; -webkit-backdrop-filter:none; border-radius:var(--gramly-radius-card); }
+.mini-app .wet-panel::before { display:none; }
+.mini-app .hero-panel { padding:24px; gap:20px; }
+.mini-app .hero-panel h1 { font-size:clamp(29px,8vw,40px); line-height:1.12; letter-spacing:-.045em; }
+.mini-app .hero-panel p { font-size:14px; line-height:1.5; }
+.mini-app .eyebrow { font-family:Onest,system-ui,sans-serif; font-size:10px; letter-spacing:.08em; color:var(--app-muted); }
+.mini-app .button { min-height:48px; border-radius:var(--gramly-radius-control); box-shadow:none; background:var(--app-surface-strong); color:var(--app-text); border:0; align-items:center; white-space:normal; transition:background var(--gramly-motion),transform var(--gramly-motion); }
+.mini-app .button.acid { background:var(--app-button); color:var(--app-button-text); }
+.mini-app .button:active:not(:disabled) { transform:scale(.98); }
+.mini-app .quick-action { width:100%; }
+.mini-app .launch-checklist { grid-template-columns:repeat(4,minmax(0,1fr)); gap:4px; }
+.mini-app .launch-checklist span { padding:10px 4px; font-size:11px; text-align:center; border:0; border-top:3px solid var(--app-separator); border-radius:0; background:none; }
+.mini-app .launch-checklist span.done { border-color:var(--app-link); }
+.mini-app .launch-checklist span.done::before { content:none; }
+.mini-app .metrics { gap:0; border:0; grid-template-columns:repeat(2,minmax(0,1fr)); }
+.mini-app .metric { min-width:0; padding:18px 20px; min-height:110px; gap:10px; border-color:var(--app-separator); }
+.mini-app .metric strong { font-size:32px; line-height:1.1; letter-spacing:-.04em; font-variant-numeric:tabular-nums; overflow-wrap:anywhere; }
+.mini-app .metric span { font-size:12px; }
+.mini-app .section-head { margin:6px 0 18px; gap:12px; }
+.mini-app .section-head h2 { font-size:28px; line-height:1.15; letter-spacing:-.035em; }
+.mini-app .section-head select { min-height:44px; max-width:48%; border:0; }
+.mini-app :is(.bot-list,.flow-list,.audience-list,.broadcast-list) { gap:8px; }
+.mini-app :is(.bot-list article,.flow-list>button,.audience-list article,.broadcast-list article) { padding:18px; border-radius:var(--gramly-radius-card); min-width:0; }
+.mini-app :is(.bot-id,.bot-id>div,.flow-list>button>div) { min-width:0; }
+.mini-app :is(.bot-id strong,.flow-list strong,.audience-list strong) { overflow-wrap:anywhere; }
+.mini-app .avatar { color:var(--app-button-text); background:var(--app-button); border-radius:14px; }
+.mini-app .flow-list>button span { color:var(--app-muted); }
+.mini-app .flow-list>button>div:last-child { flex-wrap:wrap; justify-content:flex-end; }
+.mini-app .more-list { gap:0; background:var(--app-surface); border-radius:var(--gramly-radius-card); overflow:hidden; }
+.mini-app .more-list button, .mini-app .appearance-row { min-height:76px; padding:16px 20px; border-radius:0; background:var(--app-surface); border:0; }
+.mini-app .more-list button:not(:first-child), .mini-app .appearance-row { border-top:1px solid var(--app-separator)!important; }
+.mini-app .appearance-row span { display:grid; gap:4px; }
+.mini-app .appearance-row small { color:var(--app-muted); }
+.mini-app .support-panel h2 { font-size:22px; }
+.mini-app .note { color:var(--app-muted); font-size:14px; }
+.mini-app :is(.error,.ui-alert) { border:1px solid var(--app-separator); background:var(--app-surface); border-radius:var(--gramly-radius-control); color:var(--app-text); box-shadow:none; }
+.mini-app .error span { color:var(--app-text); }
+.mini-app .empty-state { min-height:180px; padding:24px; gap:16px; }
+.mini-app .empty-state h3 { font-size:22px; line-height:1.2; }
+.mini-app .empty-state .empty-icon { border:0; background:var(--app-surface-strong); color:var(--app-link); }
+.mini-app .empty-state>.button { width:100%; }
+.mini-app .subscription-periods { display:grid; grid-template-columns:repeat(4,minmax(0,1fr)); gap:6px; }
+.mini-app .subscription-periods .button { padding:10px 4px; font-size:12px; }
+.mini-app .subscription-periods .button[aria-pressed="true"] { background:var(--app-button); color:var(--app-button-text); }
+.mini-app .subscriptions-page .plan { padding:24px; background:var(--app-surface); border:0; border-radius:var(--gramly-radius-card); }
+.mini-app .subscriptions-page .plan h3 { font-size:24px; }
+.mini-app .price strong { font-size:34px; }
+.mini-app .payment-option { background:var(--app-surface-strong); color:var(--app-text); border:0; border-radius:var(--gramly-radius-control); }
+.mini-app .bottom-nav { background:var(--app-bg); backdrop-filter:none; -webkit-backdrop-filter:none; border-top:1px solid var(--app-separator); }
+.mini-app .bottom-nav button.active { color:var(--app-link); }
+.mini-app .bottom-nav button.active::before { display:none; }
+.mini-app .bottom-nav button.active .ui-icon { background:var(--app-surface-strong); border-radius:10px; width:40px; height:30px; padding:4px 9px; }
+.mini-app .bottom-nav button { gap:5px; }
+.mini-app .bottom-nav button span { font-size:10px; }
+.mini-app .modal { background:color-mix(in srgb,var(--app-bg) 85%,transparent); backdrop-filter:none; -webkit-backdrop-filter:none; }
+.mini-app .flow-workspace { border:0; border-radius:0; min-height:100dvh; padding-bottom:calc(24px + var(--tg-content-safe-area-inset-bottom,env(safe-area-inset-bottom))); }
+.mini-app .approval-sheet { border:0; border-radius:var(--gramly-radius-card); }
+.mini-app .audience-filters, .mini-app .broadcast-target { gap:14px; }
+@media(min-width:640px) {
+  .mini-app .content { padding:20px 24px 32px; }
+  .mini-app .hero-panel { grid-template-columns:1fr; }
+  .mini-app .metrics { grid-template-columns:repeat(4,minmax(0,1fr)); }
+  .mini-app .metric { border-bottom:0!important; }
+}
+@media(max-width:430px) {
+  .mini-app .hero-panel, .mini-app .subscriptions-page .plan { padding:20px; }
+  .mini-app .account { gap:6px; }
+  .mini-app .account-avatar { display:none!important; }
+  .mini-app .subscription-periods { grid-template-columns:repeat(2,minmax(0,1fr)); }
+  .mini-app .launch-checklist { grid-template-columns:repeat(2,minmax(0,1fr)); }
+}
+.mini-app .topbar .status:not(.ok) i { background:var(--app-muted); }

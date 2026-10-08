@@ -16,7 +16,7 @@ for(const width of [390,1440])test(`subscription periods, manual renewal, cancel
   return r.fulfill({json:body});
  });
  await page.goto(`${process.env.WELCOME_CATALOG_TEST_URL}/app.html?section=subscription`);
- await expect(page.getByRole("heading",{name:"Business + приват",exact:true})).toBeVisible();
+ await expect(page.getByRole("heading",{name:"Business+",exact:true})).toBeVisible();
  const long=page.getByRole("button",{name:"3 мес. · −5%"});await long.focus();await expect(long).toBeFocused();await page.keyboard.press("Enter");
  await expect(page.getByText("90 дней",{exact:true})).toBeVisible();await expect(page.getByText("Экономия 75.00 ₽")).toBeVisible();
  await page.getByRole("button",{name:/1425 ₽/}).click();expect(writes[0]).toEqual({months:3,offer:"business"});
@@ -35,7 +35,7 @@ for(const width of [390,1440])test(`private invoices retain data on error ${widt
   if(p.endsWith("/private-subscriptions/1"))return r.fulfill({json:{subscription:{},payments:[],notifications:[{id:1,status:"failed",recipient:"manager",created_at:"2026-10-08T00:00:00Z",attempts:12}]}});
   return r.fulfill({json:null});
  });
- await page.goto(`${process.env.WELCOME_CATALOG_TEST_URL}/admin.html`);await page.getByRole("button",{name:/Оплаты и инвойсы/}).click();await page.getByRole("button",{name:"Приват",exact:true}).click();
+ await page.goto(`${process.env.WELCOME_CATALOG_TEST_URL}/admin.html`);await page.getByRole("button",{name:/Оплаты и инвойсы/}).click();await page.getByRole("button",{name:"Business+",exact:true}).click();
  await expect(page.getByRole("button",{name:"Тестовый клиент"})).toBeVisible();await expect(page.locator(".admin-private-table")).toContainText("Ошибка");
  await page.getByRole("button",{name:"Тестовый клиент"}).click();await expect(page.getByText("Менеджер · Ошибка",{exact:false})).toBeVisible();
  fail=true;await page.locator(".admin-private").getByRole("button",{name:"Обновить",exact:true}).click();await expect(page.getByRole("alert")).toContainText("Ошибка чтения");await expect(page.getByRole("button",{name:"Тестовый клиент"})).toBeVisible();
