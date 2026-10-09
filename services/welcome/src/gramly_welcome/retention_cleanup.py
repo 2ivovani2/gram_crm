@@ -224,7 +224,7 @@ TERMINAL_REFERENCES = {
 async def prune_terminal(session: AsyncSession, category: str, now: datetime, *, limit: int = 1000) -> int:
     # Keep cumulative FK/scheduler-trigger work within the existing SQL budget.
     # This smaller unit mitigates timeouts; it does not diagnose their cause.
-    if category == "join_request":
+    if category in {"join_request", "channel_membership"}:
         limit = min(limit, 250)
     condition = TERMINAL_REFERENCES[category]
     # Preserve source/job disagreements; cleanup cannot decide uncertain work.
