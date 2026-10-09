@@ -882,6 +882,9 @@ async def test_contact_membership_fence_preserves_all_refs_registry_and_personal
 
     now = datetime.now(UTC)
     async with store() as session, session.begin():
+        await session.execute(text("""CREATE INDEX ix_contact_transient_retention ON contact(last_seen_at,id)
+          WHERE NOT bot_started AND personal_dialog_started_at IS NULL AND consent_status='none'
+          AND consented_at IS NULL AND unsubscribed_at IS NULL"""))
         await session.execute(text("UPDATE contact SET personal_dialog_started_at=:now WHERE id=2"), {"now": now})
         await session.execute(text("""INSERT INTO contact
           (id,bot_id,telegram_id,username,first_name,last_name,language_code,gender,delivery_status,
@@ -923,6 +926,9 @@ async def test_contact_membership_fence_preserves_all_refs_registry_and_personal
                        for node in _plan_nodes(plan["Plan"]))
             # All ten current FK tables remain guards; only membership gets the fence.
             assert str(native).count("OFFSET 0") == 1
+            assert "NOT contact.bot_started" in str(native)
+            assert any(node.get("Relation Name") == "contact" and node.get("Index Name") == "ix_contact_transient_retention"
+                       for node in _plan_nodes(plan["Plan"]))
             assert str(native).count("NOT (EXISTS") == 10
             await session.rollback()
     async with store() as session:

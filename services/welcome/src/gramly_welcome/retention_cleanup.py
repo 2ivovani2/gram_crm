@@ -181,7 +181,7 @@ async def prune_contacts(session: AsyncSession, now: datetime, key: str, *, limi
                 select(Contact, ManagedBot.telegram_id)
                 .join(ManagedBot, ManagedBot.id == Contact.bot_id)
                 .where(
-                    Contact.bot_started.is_(False),
+                    ~Contact.bot_started,
                     Contact.personal_dialog_started_at.is_(None),
                     Contact.consent_status == "none",
                     Contact.consented_at.is_(None),
@@ -189,7 +189,7 @@ async def prune_contacts(session: AsyncSession, now: datetime, key: str, *, limi
                     Contact.last_seen_at < now - timedelta(days=7),
                     *dependencies,
                 )
-                .order_by(Contact.id)
+                .order_by(Contact.last_seen_at, Contact.id)
                 # Referenced prefixes and heap visibility add variable probe work.
                 .limit(min(limit, 250))
                 .with_for_update(of=Contact, skip_locked=True)
