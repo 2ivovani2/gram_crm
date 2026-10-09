@@ -166,11 +166,11 @@ async def prune_contacts(session: AsyncSession, now: datetime, key: str, *, limi
     from .retention_stats import register_contacts
 
     # Keep any referenced contact, even a terminal reference; no child cascades.
-    # Fence only membership: a pulled-up anti-join under FOR UPDATE otherwise
-    # forces heap reads for the dominant membership probes instead of index-only.
+    # Fence large reference probes: pulling them under FOR UPDATE forces heap
+    # reads even though the existing contact-id indexes cover the checks.
     dependencies = [
         ~exists(select(1).where(column == Contact.id)
-                .offset(0 if table.name == "channel_membership" else None))
+                .offset(0 if table.name in {"channel_membership", "flow_delivery", "join_request", "departure_event"} else None))
         for table in Base.metadata.tables.values()
         for column in table.columns
         if any(foreign.target_fullname == "contact.id" for foreign in column.foreign_keys)

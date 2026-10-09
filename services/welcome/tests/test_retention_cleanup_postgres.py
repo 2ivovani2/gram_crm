@@ -903,7 +903,20 @@ async def test_contact_membership_fence_preserves_all_refs_registry_and_personal
         await session.execute(text("UPDATE contact SET personal_dialog_started_at=:now WHERE id=11"), {"now": now})
         await session.execute(text("UPDATE contact SET unsubscribed_at=:now,delivery_status='blocked' WHERE id=12"), {"now": now})
         await session.execute(text("UPDATE contact SET consent_status='active',consented_at=:now WHERE id=13"), {"now": now})
-        for table in ("contact", "channel_membership"):
+        await session.execute(text("""INSERT INTO flow_delivery
+          (id,bot_id,channel_id,contact_id,version_id,event_key,status,created_at,completed_at)
+          SELECT n,1,1,n,1,'protected-'||n,'completed',:old,:old
+          FROM generate_series(20,519)n"""), {"old": now-timedelta(days=9)})
+        await session.execute(text("""INSERT INTO join_request
+          (id,bot_id,channel_id,contact_id,telegram_update_id,status,
+           delay_snapshot_seconds,attempts,error,created_at,processed_at)
+          SELECT n,1,1,n,n,'approved',0,0,'',:old,:old
+          FROM generate_series(520,619)n"""), {"old": now-timedelta(days=9)})
+        await session.execute(text("""INSERT INTO departure_event
+          (id,bot_id,owner_id,channel_id,contact_id,telegram_update_id,reason,occurred_at)
+          SELECT n,1,1,1,n,n,'left',:old FROM generate_series(620,719)n"""),
+          {"old": now-timedelta(days=9)})
+        for table in ("contact", "channel_membership", "flow_delivery", "join_request", "departure_event"):
             await session.execute(text("ANALYZE " + table))
     async with store.kw["bind"].connect() as connection:
         await connection.execution_options(isolation_level="AUTOCOMMIT")
@@ -925,12 +938,15 @@ async def test_contact_membership_fence_preserves_all_refs_registry_and_personal
             assert await session.scalar(text("SELECT sum(registered) FROM contact_registry_counter")) == expected
             assert await session.scalar(text("SELECT count(*) FROM contact WHERE id BETWEEN 10 AND 13")) == 4
             assert await session.scalar(text("SELECT count(*) FROM channel_membership")) == 399000
+            assert await session.scalar(text("SELECT count(*) FROM contact WHERE id BETWEEN 20 AND 719")) == 700
+            for table, expected_refs in (("flow_delivery", 500), ("join_request", 100), ("departure_event", 100)):
+                assert await session.scalar(text("SELECT count(*) FROM " + table)) == expected_refs
             native = statements[-1].compile(dialect=store.kw["bind"].dialect, compile_kwargs={"literal_binds": True})
             plan = (await session.scalar(text("EXPLAIN (FORMAT JSON) " + str(native))))[0]
             assert any(node.get("Relation Name") == "channel_membership" and node["Node Type"] == "Index Only Scan"
                        for node in _plan_nodes(plan["Plan"]))
-            # All ten current FK tables remain guards; only membership gets the fence.
-            assert str(native).count("OFFSET 0") == 1
+            # All ten FK guards remain; four large tables get index-only fences.
+            assert str(native).count("OFFSET 0") == 4
             assert "NOT contact.bot_started" in str(native)
             assert any(node.get("Relation Name") == "contact" and node.get("Index Name") == "ix_contact_transient_retention"
                        for node in _plan_nodes(plan["Plan"]))
