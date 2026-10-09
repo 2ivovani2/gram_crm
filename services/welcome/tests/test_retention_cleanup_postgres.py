@@ -314,7 +314,7 @@ async def test_flow_batch_uses_weighted_1000_budget_and_rolls_back_all_counts(
 
     async def work() -> None:
         # Both trial and committed batches use the real scoped connect hook.
-        for requested, physical in ((1000, 500), (500, 500), (73, 72)):
+        for requested, physical in ((1000, 200), (500, 200), (73, 72)):
             async with asyncio.timeout(2.5), maintenance.sessions() as session, session.begin():
                 await session.execute(text("SET LOCAL statement_timeout='2s'"))
                 await session.execute(text("SET LOCAL lock_timeout='1s'"))
@@ -332,15 +332,15 @@ async def test_flow_batch_uses_weighted_1000_budget_and_rolls_back_all_counts(
             await session.execute(text("SET LOCAL statement_timeout='2s'"))
             await session.execute(text("SET LOCAL lock_timeout='1s'"))
             started = monotonic()
-            assert await archive_batch(session, "flows", now, limit=1000) == 500
+            assert await archive_batch(session, "flows", now, limit=1000) == 200
             timings.append(monotonic() - started)
         async with maintenance.sessions() as session:
-            assert await session.scalar(select(func.count()).select_from(FlowDelivery)) == 951
-            assert await session.scalar(select(func.count()).select_from(FlowReceipt)) == 250
-            assert await session.scalar(select(func.sum(DeliveryHistoryDaily.count))) == 250
+            assert await session.scalar(select(func.count()).select_from(FlowDelivery)) == 1101
+            assert await session.scalar(select(func.count()).select_from(FlowReceipt)) == 100
+            assert await session.scalar(select(func.sum(DeliveryHistoryDaily.count))) == 100
             assert await session.scalar(select(func.count()).select_from(JoinRequest)) == 1200
             assert await session.scalar(select(func.count()).select_from(JoinRequest)
-                                        .where(JoinRequest.welcome_delivery_id.is_(None))) == 250
+                                        .where(JoinRequest.welcome_delivery_id.is_(None))) == 100
             assert await session.get(FlowDelivery, 1201)  # Its live operation prevents pruning.
             assert await session.get(FlowDelivery, 1200) is None  # Oldest completion wins over id.
             assert await session.get(FlowDelivery, 250)
@@ -348,7 +348,7 @@ async def test_flow_batch_uses_weighted_1000_budget_and_rolls_back_all_counts(
 
     monkeypatch.setattr(maintenance, "maintain", work)
     await maintenance.bounded_run()
-    print({"synthetic_old_flows": 1200, "flow_deletes": 250, "child_pointer_updates": 250,
+    print({"synthetic_old_flows": 1200, "flow_deletes": 100, "child_pointer_updates": 100,
            "physical_budget": 1000, "batch_seconds": timings})
 
 
@@ -945,13 +945,25 @@ async def test_contact_membership_fence_preserves_all_refs_registry_and_personal
             plan = (await session.scalar(text("EXPLAIN (FORMAT JSON) " + str(native))))[0]
             assert any(node.get("Relation Name") == "channel_membership" and node["Node Type"] == "Index Only Scan"
                        for node in _plan_nodes(plan["Plan"]))
-            # All ten FK guards remain; four large tables get index-only fences.
-            assert str(native).count("OFFSET 0") == 4
+            # All ten FK guards stay in the materialized eligibility query.
+            assert "eligible_contacts AS MATERIALIZED" in str(native)
+            assert "OFFSET 0" not in str(native)
             assert "NOT contact.bot_started" in str(native)
             assert any(node.get("Relation Name") == "contact" and node.get("Index Name") == "ix_contact_transient_retention"
                        for node in _plan_nodes(plan["Plan"]))
             assert str(native).count("NOT (EXISTS") == 10
             await session.rollback()
+    # A busy bounded prefix may yield zero, but must never block or delete it.
+    async with store() as holder, holder.begin():
+        await holder.execute(select(Contact.id).where(Contact.id == 14).with_for_update())
+        async with asyncio.timeout(2.5), store() as session, session.begin():
+            await _retention_limits(session)
+            assert await prune_contacts(session, now, KEY, limit=1) == 0
+            assert await session.get(Contact, 14)
+            await session.rollback()
+    async with store() as session, session.begin():
+        assert await prune_contacts(session, now, KEY, limit=1) == 1
+        await session.rollback()
     async with store() as session:
         assert await session.scalar(text("SELECT count(*) FROM contact")) == 400002
         assert await session.scalar(text("SELECT count(*) FROM contact_registry")) == 0
@@ -982,3 +994,26 @@ async def test_terminal_jobs_prune_oldest_preserve_live_and_rollback(store: Any)
         assert await session.scalar(select(JobReceipt.source_id)) == 2
         assert await archive_batch(session, "jobs", now) == 3
         assert (await session.scalars(select(DeliveryJob.id).order_by(DeliveryJob.id))).all() == [5, 6]
+
+
+async def test_departure_batches_preserve_farewell_refs_future_rows_and_rollback(store: Any) -> None:
+    now = datetime.now(UTC)
+    old = now - timedelta(days=9)
+    async with store() as session, session.begin():
+        session.add(FlowDelivery(id=1, bot_id=1, channel_id=1, contact_id=1, version_id=1,
+                                 event_key="protected-farewell", status="completed", created_at=old))
+        await session.flush()
+        await session.execute(text("""INSERT INTO departure_event
+          (id,bot_id,owner_id,channel_id,contact_id,telegram_update_id,reason,occurred_at)
+          SELECT n,1,1,1,1,n,'left',:old FROM generate_series(1,1002)n"""), {"old": old})
+        await session.execute(text("UPDATE departure_event SET occurred_at=:now WHERE id=1001"), {"now": now})
+        await session.execute(text("UPDATE departure_event SET farewell_delivery_id=1 WHERE id=1002"))
+    for requested, expected in ((1000, 250), (500, 250), (73, 73)):
+        async with asyncio.timeout(2.5), store() as session, session.begin():
+            await _retention_limits(session)
+            assert await prune_terminal(session, "departure_event", now, limit=requested) == expected
+            assert await session.scalar(text("SELECT count(*) FROM departure_event WHERE id>=1001")) == 2
+            assert await session.scalar(text("SELECT count(*) FROM contact")) == 2
+            await session.rollback()
+    async with store() as session:
+        assert await session.scalar(text("SELECT count(*) FROM departure_event")) == 1002

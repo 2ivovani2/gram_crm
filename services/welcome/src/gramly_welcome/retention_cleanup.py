@@ -144,8 +144,10 @@ async def archive_batch(session: AsyncSession, category: str, now: datetime, *, 
     }[category]
     # Each operation can also clear one terminal ad pointer. Both count toward the cap.
     size = min(limit // 2, 500) if category == "operations" else limit
-    if category in {"inbox", "flows"}:
+    if category == "inbox":
         size = min(size, 250)
+    elif category == "flows":
+        size = min(size, 100)
     result = int(
         await session.scalar(
             text(statement),
@@ -165,33 +167,38 @@ async def prune_contacts(session: AsyncSession, now: datetime, key: str, *, limi
     from .models import Base, Contact, ManagedBot
     from .retention_stats import register_contacts
 
-    # Keep any referenced contact, even a terminal reference; no child cascades.
-    # Fence large reference probes: pulling them under FOR UPDATE forces heap
-    # reads even though the existing contact-id indexes cover the checks.
+    # Select eligibility before row locks so FK probes can remain index-only.
     dependencies = [
-        ~exists(select(1).where(column == Contact.id)
-                .offset(0 if table.name in {"channel_membership", "flow_delivery", "join_request", "departure_event"} else None))
+        ~exists(select(1).where(column == Contact.id))
         for table in Base.metadata.tables.values()
         for column in table.columns
         if any(foreign.target_fullname == "contact.id" for foreign in column.foreign_keys)
     ]
+    rights = (
+        ~Contact.bot_started,
+        Contact.personal_dialog_started_at.is_(None),
+        Contact.consent_status == "none",
+        Contact.consented_at.is_(None),
+        Contact.unsubscribed_at.is_(None),
+        Contact.last_seen_at < now - timedelta(days=7),
+    )
+    eligible = (
+        select(Contact.id)
+        .where(*rights, *dependencies)
+        .order_by(Contact.last_seen_at, Contact.id)
+        .limit(min(limit, 250))
+        .cte("eligible_contacts")
+        .prefix_with("MATERIALIZED")
+    )
     contacts = list(
         (
             await session.execute(
                 select(Contact, ManagedBot.telegram_id)
                 .join(ManagedBot, ManagedBot.id == Contact.bot_id)
-                .where(
-                    ~Contact.bot_started,
-                    Contact.personal_dialog_started_at.is_(None),
-                    Contact.consent_status == "none",
-                    Contact.consented_at.is_(None),
-                    Contact.unsubscribed_at.is_(None),
-                    Contact.last_seen_at < now - timedelta(days=7),
-                    *dependencies,
-                )
+                .join(eligible, eligible.c.id == Contact.id)
+                # Recheck mutable personal rights on the rows actually locked.
+                .where(*rights)
                 .order_by(Contact.last_seen_at, Contact.id)
-                # Referenced prefixes and heap visibility add variable probe work.
-                .limit(min(limit, 250))
                 .with_for_update(of=Contact, skip_locked=True)
             )
         ).all()
@@ -224,7 +231,7 @@ TERMINAL_REFERENCES = {
 async def prune_terminal(session: AsyncSession, category: str, now: datetime, *, limit: int = 1000) -> int:
     # Keep cumulative FK/scheduler-trigger work within the existing SQL budget.
     # This smaller unit mitigates timeouts; it does not diagnose their cause.
-    if category in {"join_request", "channel_membership"}:
+    if category in {"join_request", "channel_membership", "departure_event"}:
         limit = min(limit, 250)
     condition = TERMINAL_REFERENCES[category]
     # Preserve source/job disagreements; cleanup cannot decide uncertain work.

@@ -492,7 +492,7 @@ async def maintain() -> None:
                         continue
                 if category == "registry":
                     count = await backfill_contact_registry(
-                        session, settings.contact_registry_hmac_key, limit=1000
+                        session, settings.contact_registry_hmac_key, limit=250
                     )
                 elif category in ("operations", "flows", "jobs", "job_history", "inbox"):
                     count = await archive_batch(session, category, now)
