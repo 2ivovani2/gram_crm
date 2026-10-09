@@ -317,10 +317,17 @@ async def test_flow_batch_uses_weighted_1000_budget_and_rolls_back_all_counts(
         for requested, physical in ((1000, 200), (500, 200), (73, 72)):
             async with asyncio.timeout(2.5), maintenance.sessions() as session, session.begin():
                 await session.execute(text("SET LOCAL statement_timeout='2s'"))
+                await session.execute(text("SET LOCAL plan_cache_mode=force_generic_plan"))
                 await session.execute(text("SET LOCAL lock_timeout='1s'"))
                 started = monotonic()
                 assert await archive_batch(session, "flows", now, limit=requested) == physical
                 timings.append(monotonic() - started)
+                assert await session.scalar(text(
+                    "SELECT count(*) FROM pg_prepared_statements WHERE generic_plans>0 "
+                    "AND strpos(statement,'WITH candidates AS MATERIALIZED') BETWEEN 1 AND 3 "
+                    "AND statement LIKE '%DELETE FROM flow_delivery f USING bounded%' "
+                    "AND statement LIKE '%LIMIT " + str(min(requested, 100)) + " FOR UPDATE OF f SKIP LOCKED%'"
+                ))
                 await session.rollback()
         async with maintenance.sessions() as session:
             assert await session.scalar(select(func.count()).select_from(FlowDelivery)) == 1201

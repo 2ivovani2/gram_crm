@@ -4,7 +4,7 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta
 
-from sqlalchemy import delete, exists, select, text
+from sqlalchemy import Integer, bindparam, delete, exists, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 TERMINAL_FLOW = "('completed','partial','failed','cancelled','unreachable')"
@@ -148,9 +148,13 @@ async def archive_batch(session: AsyncSession, category: str, now: datetime, *, 
         size = min(size, 250)
     elif category == "flows":
         size = min(size, 100)
+    query = text(statement)
+    if category == "flows":
+        # Generic plans must see the small candidate cap instead of guessing 10% of all flows.
+        query = query.bindparams(bindparam("limit", type_=Integer, literal_execute=True))
     result = int(
         await session.scalar(
-            text(statement),
+            query,
             {
                 "limit": size,
                 "budget": limit,
