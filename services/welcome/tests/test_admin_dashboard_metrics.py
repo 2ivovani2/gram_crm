@@ -111,10 +111,13 @@ async def test_legacy_reuses_one_daily_scan_and_preserves_live_and_archived_metr
     now = datetime.now(UTC)
     boundary = period(7, now)
     statements: list[str] = []
+    audience_plan_settings: list[str] = []
 
     def record(_connection: object, _cursor: object, statement: str, *_args: object) -> None:
         if "FROM (SELECT DISTINCT delivery_operation.flow_delivery_id" in statement:
             statements.append(statement)
+        if statement == "SET LOCAL enable_nestloop=off":
+            audience_plan_settings.append(statement)
 
     try:
         async with engine.begin() as connection:
@@ -127,7 +130,14 @@ async def test_legacy_reuses_one_daily_scan_and_preserves_live_and_archived_metr
                 display_name="Isolated",token_ciphertext="isolated",webhook_secret="isolated",path_secret="isolated") for n in (1,2)])
             await session.flush()
             session.add_all([Channel(id=n,bot_id=n,telegram_id=-n,title="Isolated") for n in (1,2)])
-            session.add(Contact(id=1,bot_id=1,telegram_id=20,bot_started=True))
+            session.add_all([
+                Contact(id=1,bot_id=1,telegram_id=20,bot_started=True,
+                    personal_dialog_started_at=now,consent_status="active"),
+                Contact(id=2,bot_id=2,telegram_id=20,bot_started=True,
+                    personal_dialog_started_at=now,consent_status="active"),
+                Contact(id=3,bot_id=2,telegram_id=21,bot_started=True,
+                    personal_dialog_started_at=now,consent_status="blocked",delivery_status="dead"),
+            ])
             session.add_all([ContentFlow(id=1,bot_id=1,name="Welcome",kind="welcome"),
                 ContentFlow(id=2,bot_id=1,name="Farewell",kind="farewell"),
                 ContentFlow(id=3,bot_id=2,name="Archive only",kind="welcome")])
@@ -157,8 +167,17 @@ async def test_legacy_reuses_one_daily_scan_and_preserves_live_and_archived_metr
                 DeliveryHistoryDaily(bot_id=2,channel_id=2,version_id=3,day=(period(90,now)-timedelta(days=1)).date(),status="completed",kind="welcome",count=5,expired_window_count=0),
             ])
         event.listen(engine.sync_engine,"before_cursor_execute",record)
+        async with sessions() as session:
+            previous_nestloop = await session.scalar(text("SHOW enable_nestloop"))
         sources = await collect_sources(sessions, now)
         assert all(value is not None for value in sources.values())
+        assert len(audience_plan_settings) == 1
+        assert sources["audience"]["audience"] == {
+            "unique_people": 1, "bot_subscriptions": 2, "all_contacts": 3,
+        }
+        assert sources["audience"]["audience_owners"] == 2
+        async with sessions() as session:
+            assert await session.scalar(text("SHOW enable_nestloop")) == previous_nestloop
         assert len(statements) == 1  # One 90-day history read for the entire cycle.
         for days in (7,30,90):
             statements.clear()
