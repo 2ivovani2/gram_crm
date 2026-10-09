@@ -1,5 +1,4 @@
-# Reuse the removed Outline/Valkey/PostgreSQL requests for Hello/admin:
-# at two replicas each, +450m CPU and +1088Mi memory in total.
+# Memory requests include the observed API/events working sets.
 # API CPU requests stay unchanged to preserve the CPU HPA trigger.
 # View receives +100m CPU/+128Mi from the removed Netbird reserve.
 apiVersion: apps/v1
@@ -11,7 +10,7 @@ spec:
       containers:
         - name: api
           resources:
-            requests: {cpu: 100m, memory: 384Mi}
+            requests: {cpu: 100m, memory: 512Mi}
             limits: {cpu: "1", memory: 768Mi}
 ---
 apiVersion: apps/v1
@@ -25,6 +24,17 @@ spec:
           resources:
             requests: {cpu: 200m, memory: 384Mi}
             limits: {cpu: "1", memory: 1Gi}
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: gramly-welcome-worker-events, namespace: gramly-welcome}
+spec:
+  template:
+    spec:
+      containers:
+        - name: worker
+          resources:
+            requests: {cpu: 200m, memory: 384Mi}
 ---
 apiVersion: apps/v1
 kind: Deployment

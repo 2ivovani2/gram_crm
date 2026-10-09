@@ -16,6 +16,39 @@ labels:
 # the Welcome runtime or control path.
 patches:
   - path: hello-resource-reserve.yaml
+  # Spread latency workers across roles, not just copies of one Deployment.
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: gramly-welcome-worker-(owner|delivery|view)
+    patch: |-
+      - op: add
+        path: /spec/template/metadata/labels/gramly.tech~1latency-worker
+        value: "true"
+      - op: add
+        path: /spec/template/spec/affinity
+        value:
+          podAntiAffinity:
+            preferredDuringSchedulingIgnoredDuringExecution:
+              - weight: 100
+                podAffinityTerm:
+                  topologyKey: kubernetes.io/hostname
+                  namespaceSelector: {}
+                  labelSelector:
+                    matchLabels: {cnpg.io/instanceRole: primary}
+              - weight: 80
+                podAffinityTerm:
+                  topologyKey: kubernetes.io/hostname
+                  namespaces: [devtools]
+                  labelSelector:
+                    matchLabels: {app.kubernetes.io/name: forgejo-runner}
+              - weight: 40
+                podAffinityTerm:
+                  topologyKey: kubernetes.io/hostname
+                  namespaces: [gramly-welcome]
+                  labelSelector:
+                    matchLabels: {gramly.tech/latency-worker: "true"}
   - target:
       group: apps
       version: v1

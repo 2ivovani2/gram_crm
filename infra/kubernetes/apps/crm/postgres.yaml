@@ -50,7 +50,7 @@ spec:
     storageClass: vultr-block-storage-retain
     size: 20Gi
   resources:
-    requests: {cpu: 500m, memory: 256Mi}
+    requests: {cpu: 500m, memory: 768Mi}
     limits: {cpu: "2", memory: 1Gi}
   affinity:
     enablePodAntiAffinity: true
