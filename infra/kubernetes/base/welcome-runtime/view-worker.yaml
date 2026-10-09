@@ -5,6 +5,7 @@ spec:
   # One consumer preserves each person's update order across batches. Long
   # scans never consume Gramly Hello's event-worker capacity.
   replicas: 1
+  strategy: {type: Recreate}
   selector: {matchLabels: {app.kubernetes.io/name: gramly-welcome-worker-view}}
   template:
     metadata: {labels: {app.kubernetes.io/name: gramly-welcome-worker-view}}
