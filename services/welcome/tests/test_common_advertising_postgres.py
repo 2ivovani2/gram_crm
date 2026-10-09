@@ -21,6 +21,7 @@ from gramly_welcome.advertising import (
     record_ad_click,
     update_advertising_state,
 )
+from gramly_welcome.bot_transfer import transfer_bot
 from gramly_welcome.config import Settings
 from gramly_welcome.models import (
     AdCreative,
@@ -33,6 +34,7 @@ from gramly_welcome.models import (
     ContentStep,
     DeliveryOperation,
     FeatureFlag,
+    FlowChannelAssignment,
     FlowDelivery,
     GreetingDelivery,
     ManagedBot,
@@ -104,6 +106,68 @@ async def schedule(sessions: Any, key: str = "join-request:test", **kwargs: Any)
         assert delivery_id
         await session.commit()
         return delivery_id
+
+
+@pytest.mark.parametrize("kind,base_version", [("welcome", 1), ("farewell", 2)])
+async def test_latest_publication_wins_matching_assignments_after_transfer(
+    database: Any, kind: str, base_version: int,
+) -> None:
+    from gramly_welcome.content_service import publish_draft
+
+    now = datetime.now(UTC)
+    async with database() as session, session.begin():
+        session.add(Owner(id=2, telegram_id=2))
+        session.add(Channel(id=2, bot_id=1, telegram_id=-2, title="Other"))
+        session.add(ContentFlow(id=3, bot_id=1, name="Selected", kind=kind, assignment_mode="selected"))
+        await session.flush()
+        base = await session.get(ContentFlowVersion, base_version)
+        assert base
+        base.published_at = now - timedelta(days=2)
+        base.first_delay_seconds = 10
+        session.add(ContentFlowVersion(id=3, flow_id=3, version=1, status="published",
+            author_telegram_id=1, published_at=now-timedelta(days=1), first_delay_seconds=20))
+        session.add(FlowChannelAssignment(flow_id=3, channel_id=1))
+        await session.flush()
+        session.add(ContentStep(id=4, version_id=3, position=0, payload={"type":"text","text":"Specific"}))
+
+    async def selected(channel_id: int, key: str, *, temporary: bool = False) -> tuple[int, int]:
+        async with database() as session:
+            bot = await session.get(ManagedBot, 1)
+            assert bot
+            timeline = await flow_delivery.assigned_content_flow_timeline(
+                session, bot_id=1, channel_id=channel_id, kind=kind)
+            delivery_id = await flow_delivery.schedule_content_flow(session, bot=bot,
+                channel_id=channel_id, contact_id=1, event_key=key, kind=kind,
+                target_chat_id=20 if temporary else None,
+                target_expires_at=now+timedelta(minutes=5) if temporary else None)
+            delivery = await session.get(FlowDelivery, delivery_id)
+            assert delivery and timeline is not None
+            await session.commit()
+            return delivery.version_id, timeline
+
+    assert await selected(1, "join-request:before") == (3, 20)
+    async with database() as session:
+        await transfer_bot(session, bot_id=1, target_owner_id=2, admin_username="test", reason="Test")
+        session.add(ContentFlowVersion(id=4, flow_id=base_version, version=2, status="draft",
+            author_telegram_id=2, first_delay_seconds=30))
+        await session.flush()
+        session.add(ContentStep(id=5, version_id=4, position=0, payload={"type":"text","text":"Latest general"}))
+        await session.flush()
+        await publish_draft(session, 2, 4)
+    assert await selected(1, "join-request:general") == (4, 30)
+    assert await selected(1, "join-request:general-temporary", temporary=True) == (4, 30)
+    assert await selected(2, "join-request:other") == (4, 30)
+    async with database() as session:
+        assert await session.scalar(select(FlowDelivery.version_id).where(
+            FlowDelivery.event_key == "join-request:before")) == 3
+        session.add(ContentFlowVersion(id=5, flow_id=3, version=2, status="draft",
+            author_telegram_id=2, first_delay_seconds=40))
+        await session.flush()
+        session.add(ContentStep(id=6, version_id=5, position=0, payload={"type":"text","text":"Latest specific"}))
+        await session.flush()
+        await publish_draft(session, 2, 5)
+    assert await selected(1, "join-request:specific") == (5, 40)
+    assert await selected(2, "join-request:unassigned") == (4, 30)
 
 
 @pytest.mark.parametrize("media_count", [0, 3])

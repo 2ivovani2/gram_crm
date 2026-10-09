@@ -283,6 +283,7 @@ async def schedule_content_flow(
                 or_(ContentFlow.assignment_mode == "all", assignment_exists),
             )
             .order_by(
+                ContentFlowVersion.published_at.desc().nulls_last(),
                 (ContentFlow.assignment_mode == "selected").desc(),
                 ContentFlow.id,
             )
@@ -324,6 +325,7 @@ async def schedule_content_flow(
                 FlowDelivery.bot_id == bot.id,
                 FlowDelivery.channel_id == channel_id,
                 FlowDelivery.contact_id == contact_id,
+                FlowDelivery.version_id == version.id,
                 FlowDelivery.created_at >= datetime.now(UTC) - timedelta(minutes=5),
                 FlowDelivery.status != "cancelled",
                 ContentFlow.kind == kind,
@@ -452,7 +454,8 @@ async def assigned_content_flow_timeline(
             ContentFlowVersion.status == "published",
             or_(ContentFlow.assignment_mode == "all", assignment_exists),
         )
-        .order_by((ContentFlow.assignment_mode == "selected").desc(), ContentFlow.id)
+        .order_by(ContentFlowVersion.published_at.desc().nulls_last(),
+                  (ContentFlow.assignment_mode == "selected").desc(), ContentFlow.id)
         .limit(1)
     )
     if version is None:
