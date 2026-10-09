@@ -22,6 +22,7 @@ from gramly_welcome.models import (
     ContentFlow,
     ContentFlowVersion,
     ContentStep,
+    DeliveryJob,
     DeliveryOperation,
     DeliveryOperationHistoryDaily,
     FeatureFlag,
@@ -29,6 +30,7 @@ from gramly_welcome.models import (
     FlowReceipt,
     InboxEvent,
     InboxReceipt,
+    JobReceipt,
     JoinRequest,
     JoinRequestActivation,
     ManagedBot,
@@ -880,6 +882,9 @@ async def test_contact_membership_fence_preserves_all_refs_registry_and_personal
 
     now = datetime.now(UTC)
     async with store() as session, session.begin():
+        await session.execute(text("""CREATE INDEX ix_contact_transient_retention ON contact(last_seen_at,id)
+          WHERE NOT bot_started AND personal_dialog_started_at IS NULL AND consent_status='none'
+          AND consented_at IS NULL AND unsubscribed_at IS NULL"""))
         await session.execute(text("UPDATE contact SET personal_dialog_started_at=:now WHERE id=2"), {"now": now})
         await session.execute(text("""INSERT INTO contact
           (id,bot_id,telegram_id,username,first_name,last_name,language_code,gender,delivery_status,
@@ -921,9 +926,38 @@ async def test_contact_membership_fence_preserves_all_refs_registry_and_personal
                        for node in _plan_nodes(plan["Plan"]))
             # All ten current FK tables remain guards; only membership gets the fence.
             assert str(native).count("OFFSET 0") == 1
+            assert "NOT contact.bot_started" in str(native)
+            assert any(node.get("Relation Name") == "contact" and node.get("Index Name") == "ix_contact_transient_retention"
+                       for node in _plan_nodes(plan["Plan"]))
             assert str(native).count("NOT (EXISTS") == 10
             await session.rollback()
     async with store() as session:
         assert await session.scalar(text("SELECT count(*) FROM contact")) == 400002
         assert await session.scalar(text("SELECT count(*) FROM contact_registry")) == 0
         assert await session.scalar(text("SELECT count(*) FROM contact_registry_counter")) == 0
+
+
+async def test_terminal_jobs_prune_oldest_preserve_live_and_rollback(store: Any) -> None:
+    now = datetime.now(UTC)
+    old = now - timedelta(days=9)
+    async with store() as session, session.begin():
+        for identifier, status, updated in (
+            (1, "completed", old + timedelta(days=1)),
+            (2, "completed", old), (3, "failed", old), (4, "cancelled", old),
+            (5, "pending", old), (6, "completed", now),
+        ):
+            session.add(DeliveryJob(id=identifier, source_kind="greeting_delivery", source_id=identifier,
+                                    dedupe_key=f"job-{identifier}", status=status, lane="urgent",
+                                    due_at=old, next_attempt_at=old, updated_at=updated))
+    with pytest.raises(RuntimeError):
+        async with store() as session, session.begin():
+            assert await archive_batch(session, "jobs", now, limit=1) == 1
+            raise RuntimeError("rollback")
+    async with store() as session, session.begin():
+        assert await session.scalar(select(func.count()).select_from(DeliveryJob)) == 6
+        assert await session.scalar(select(func.count()).select_from(JobReceipt)) == 0
+        assert await archive_batch(session, "jobs", now, limit=1) == 1
+        assert await session.get(DeliveryJob, 2) is None
+        assert await session.scalar(select(JobReceipt.source_id)) == 2
+        assert await archive_batch(session, "jobs", now) == 3
+        assert (await session.scalars(select(DeliveryJob.id).order_by(DeliveryJob.id))).all() == [5, 6]

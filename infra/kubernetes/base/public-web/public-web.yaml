@@ -22,7 +22,7 @@ spec:
       containers:
         - name: web
           image: CRM_IMAGE_PLACEHOLDER
-          args: [uvicorn, config.asgi:application, --host, 0.0.0.0, --port, "8000", --workers, "2"]
+          args: [uvicorn, config.asgi:application, --host, 0.0.0.0, --port, "8000", --workers, "1"]
           envFrom: [{secretRef: {name: gramly-public-runtime}}]
           env:
             - {name: DJANGO_SETTINGS_MODULE, value: config.settings.prod}
