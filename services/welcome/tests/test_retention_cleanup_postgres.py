@@ -312,13 +312,14 @@ async def test_flow_batch_uses_weighted_1000_budget_and_rolls_back_all_counts(
 
     async def work() -> None:
         # Both trial and committed batches use the real scoped connect hook.
-        async with asyncio.timeout(2.5), maintenance.sessions() as session, session.begin():
-            await session.execute(text("SET LOCAL statement_timeout='2s'"))
-            await session.execute(text("SET LOCAL lock_timeout='1s'"))
-            started = monotonic()
-            assert await archive_batch(session, "flows", now, limit=1000) == 1000
-            timings.append(monotonic() - started)
-            await session.rollback()
+        for requested, physical in ((1000, 500), (500, 500), (73, 72)):
+            async with asyncio.timeout(2.5), maintenance.sessions() as session, session.begin():
+                await session.execute(text("SET LOCAL statement_timeout='2s'"))
+                await session.execute(text("SET LOCAL lock_timeout='1s'"))
+                started = monotonic()
+                assert await archive_batch(session, "flows", now, limit=requested) == physical
+                timings.append(monotonic() - started)
+                await session.rollback()
         async with maintenance.sessions() as session:
             assert await session.scalar(select(func.count()).select_from(FlowDelivery)) == 1201
             assert await session.scalar(select(func.count()).select_from(FlowReceipt)) == 0
@@ -329,21 +330,21 @@ async def test_flow_batch_uses_weighted_1000_budget_and_rolls_back_all_counts(
             await session.execute(text("SET LOCAL statement_timeout='2s'"))
             await session.execute(text("SET LOCAL lock_timeout='1s'"))
             started = monotonic()
-            assert await archive_batch(session, "flows", now, limit=1000) == 1000
+            assert await archive_batch(session, "flows", now, limit=1000) == 500
             timings.append(monotonic() - started)
         async with maintenance.sessions() as session:
-            assert await session.scalar(select(func.count()).select_from(FlowDelivery)) == 701
-            assert await session.scalar(select(func.count()).select_from(FlowReceipt)) == 500
-            assert await session.scalar(select(func.sum(DeliveryHistoryDaily.count))) == 500
+            assert await session.scalar(select(func.count()).select_from(FlowDelivery)) == 951
+            assert await session.scalar(select(func.count()).select_from(FlowReceipt)) == 250
+            assert await session.scalar(select(func.sum(DeliveryHistoryDaily.count))) == 250
             assert await session.scalar(select(func.count()).select_from(JoinRequest)) == 1200
             assert await session.scalar(select(func.count()).select_from(JoinRequest)
-                                        .where(JoinRequest.welcome_delivery_id.is_(None))) == 500
+                                        .where(JoinRequest.welcome_delivery_id.is_(None))) == 250
             assert await session.get(FlowDelivery, 1201)  # Its live operation prevents pruning.
             assert await session.get(DeliveryOperation, 1)
 
     monkeypatch.setattr(maintenance, "maintain", work)
     await maintenance.bounded_run()
-    print({"synthetic_old_flows": 1200, "flow_deletes": 500, "child_pointer_updates": 500,
+    print({"synthetic_old_flows": 1200, "flow_deletes": 250, "child_pointer_updates": 250,
            "physical_budget": 1000, "batch_seconds": timings})
 
 
