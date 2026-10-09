@@ -101,12 +101,18 @@ def completed_delivery_exists(model: type[FlowDelivery] | type[DeliveryHistoryDa
 
 
 def high_activity_owner_ids(as_of: datetime) -> Select[tuple[int]]:
+    published_welcome = exists(select(ContentFlow.id).join(
+        ContentFlowVersion, ContentFlowVersion.flow_id == ContentFlow.id,
+    ).where(
+        ContentFlow.bot_id == ManagedBot.id, ContentFlow.kind == "welcome",
+        ContentFlow.is_active.is_(True), ContentFlowVersion.status == "published",
+    ).correlate(ManagedBot))
     weekly_owner_contacts = (
         select(ManagedBot.owner_id.label("owner_id"), Contact.telegram_id.label("telegram_id"))
         .join(ManagedBot, ManagedBot.id == Contact.bot_id)
         .where(
-            *reachable_contacts(), Contact.personal_dialog_started_at >= as_of - timedelta(days=7),
-            Contact.personal_dialog_started_at < as_of,
+            ManagedBot.is_active.is_(True), published_welcome,
+            Contact.first_seen_at >= as_of - timedelta(days=7), Contact.first_seen_at < as_of,
         )
         .distinct()
         .subquery()
@@ -114,7 +120,7 @@ def high_activity_owner_ids(as_of: datetime) -> Select[tuple[int]]:
     return (
         select(weekly_owner_contacts.c.owner_id)
         .group_by(weekly_owner_contacts.c.owner_id)
-        .having(func.count() >= 100)
+        .having(func.count() > 100)
     )
 
 
