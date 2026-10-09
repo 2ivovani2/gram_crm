@@ -293,6 +293,8 @@ async def test_flow_batch_uses_weighted_1000_budget_and_rolls_back_all_counts(
             for n in range(1, 1202)
         ])
         await session.flush()
+        await session.execute(text("UPDATE flow_delivery SET completed_at=:older WHERE id=1200"),
+                              {"older": old - timedelta(days=1)})
         session.add_all([
             JoinRequest(id=n, bot_id=1, channel_id=1, contact_id=1, telegram_update_id=n,
                         welcome_delivery_id=n, status="approved", created_at=old, processed_at=old)
@@ -340,6 +342,8 @@ async def test_flow_batch_uses_weighted_1000_budget_and_rolls_back_all_counts(
             assert await session.scalar(select(func.count()).select_from(JoinRequest)
                                         .where(JoinRequest.welcome_delivery_id.is_(None))) == 250
             assert await session.get(FlowDelivery, 1201)  # Its live operation prevents pruning.
+            assert await session.get(FlowDelivery, 1200) is None  # Oldest completion wins over id.
+            assert await session.get(FlowDelivery, 250)
             assert await session.get(DeliveryOperation, 1)
 
     monkeypatch.setattr(maintenance, "maintain", work)

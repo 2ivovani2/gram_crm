@@ -54,7 +54,7 @@ WITH candidates AS MATERIALIZED (
  AND NOT EXISTS(SELECT 1 FROM ad_impression a WHERE a.flow_delivery_id=f.id AND a.status='scheduled')
  AND NOT EXISTS(SELECT 1 FROM join_request j WHERE j.welcome_delivery_id=f.id AND j.status IN ('pending','scheduled','processing','retry'))
  AND NOT EXISTS(SELECT 1 FROM join_request_activation a WHERE a.delivery_id=f.id AND a.status IN ('pending','processing','sent'))
- ORDER BY f.id LIMIT :limit FOR UPDATE OF f SKIP LOCKED
+ ORDER BY coalesce(f.completed_at,f.created_at),f.id LIMIT :limit FOR UPDATE OF f SKIP LOCKED
 ), weighted AS (
  SELECT c.id,1+(SELECT count(*) FROM ad_impression a WHERE a.flow_delivery_id=c.id)
  +(SELECT count(*) FROM join_request j WHERE j.welcome_delivery_id=c.id)
