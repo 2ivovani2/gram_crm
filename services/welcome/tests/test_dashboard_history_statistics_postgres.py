@@ -19,14 +19,14 @@ async def test_daily_statistics_preserve_counts_and_estimate_groups() -> None:
     path = Path(__file__).parents[1] / "alembic/versions/0056_dashboard_history_statistics.py"
     spec = importlib.util.spec_from_file_location("daily_statistics_migration", path)
     assert spec and spec.loader
-    migration = importlib.util.module_from_spec(spec)
+    migration: Any = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(migration)
     schema = "daily_statistics_" + uuid.uuid4().hex
     engine = create_async_engine(os.environ["WELCOME_TEST_DATABASE_URL"],
         connect_args={"server_settings": {"search_path": schema}})
 
     def apply(connection: Any, method: str) -> None:
-        setattr(migration, "op", Operations(MigrationContext.configure(connection)))
+        migration.op = Operations(MigrationContext.configure(connection))
         getattr(migration, method)()
 
     query = (
