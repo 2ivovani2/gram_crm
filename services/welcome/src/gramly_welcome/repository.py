@@ -6,7 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
-from sqlalchemy import Select, and_, func, or_, select, text, true, update
+from sqlalchemy import Select, and_, case, func, or_, select, text, true, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.engine import CursorResult
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -614,6 +614,18 @@ async def finish_join_request_terminal(
     return bool(cast(CursorResult[tuple[int]], result).rowcount)
 
 
+def actionable_delivery_operation(now: datetime) -> ColumnElement[bool]:
+    dependency = aliased(DeliveryOperation)
+    dependency_status = (select(dependency.status)
+        .where(dependency.id == DeliveryOperation.depends_on_operation_id)
+        .correlate(DeliveryOperation).limit(1).scalar_subquery())
+    return or_(
+        and_(DeliveryOperation.status.in_(("scheduled", "retry")), DeliveryOperation.due_at <= now,
+            or_(DeliveryOperation.depends_on_operation_id.is_(None), dependency_status == "sent")),
+        and_(DeliveryOperation.status == "processing", DeliveryOperation.lease_expires_at < now),
+    )
+
+
 async def queue_snapshot(session: AsyncSession, *, include_owner: bool = True) -> dict[str, tuple[int, int, float]]:
     now = datetime.now(UTC)
     pending_count, pending_oldest = (
@@ -654,8 +666,11 @@ async def queue_snapshot(session: AsyncSession, *, include_owner: bool = True) -
             func.count(JoinRequestActivation.id), func.min(JoinRequestActivation.due_at)
         ).where(JoinRequestActivation.status.in_(("pending", "processing"))),
         "content_operations": select(
-            func.count(), func.min(DeliveryOperation.due_at)
-        ).where(DeliveryOperation.status.in_(("scheduled", "retry", "processing"))),
+            func.count(), func.min(case(
+                (DeliveryOperation.status == "processing", DeliveryOperation.lease_expires_at),
+                else_=DeliveryOperation.due_at,
+            ))
+        ).where(actionable_delivery_operation(now)),
         "rotation": select(
             func.count(RotationRecommendation.id), func.min(RotationRecommendation.due_at)
         ).where(RotationRecommendation.status.in_(("scheduled", "retry", "processing"))),

@@ -20,7 +20,7 @@ from aiogram.exceptions import (
 )
 from prometheus_client import start_http_server
 from redis.asyncio import Redis
-from sqlalchemy import and_, func, or_, select, text, update
+from sqlalchemy import case, func, select, text, update
 
 from ..audience import (
     claim_client_messages,
@@ -88,6 +88,7 @@ from ..owner_bot import _one_button, interface_bot, interface_dispatcher
 from ..owner_repository import complete_album_notification, finalize_due_albums
 from ..rate_limit import RateLimitUnavailable, TelegramRateLimiter
 from ..repository import (
+    actionable_delivery_operation,
     claim_delivery_batch,
     claim_join_request_batch,
     defer_delivery,
@@ -138,21 +139,12 @@ async def refresh_delivery_metrics() -> None:
     now = datetime.now(UTC)
     async with asyncio.timeout(2.5), independent_session() as session, session.begin():
         await session.execute(text("SET LOCAL statement_timeout = '2s'"))
-        actionable = or_(
-            and_(
-                DeliveryOperation.status.in_(("scheduled", "retry")),
-                DeliveryOperation.due_at <= now,
-            ),
-            and_(
-                DeliveryOperation.status == "processing",
-                DeliveryOperation.lease_expires_at < now,
-            ),
-        )
         size, oldest = (
             await session.execute(
-                select(func.count(DeliveryOperation.id), func.min(DeliveryOperation.due_at)).where(
-                    actionable
-                )
+                select(func.count(DeliveryOperation.id), func.min(case(
+                    (DeliveryOperation.status == "processing", DeliveryOperation.lease_expires_at),
+                    else_=DeliveryOperation.due_at,
+                ))).where(actionable_delivery_operation(now))
             )
         ).one()
     QUEUE_DEPTH.labels("delivery_operation", "actionable").set(int(size or 0))
