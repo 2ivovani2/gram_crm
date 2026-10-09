@@ -240,34 +240,39 @@ async def publish(sessions: Any, redis: Any, key: str, data: dict[str, Any], now
 
 
 async def collect_prom(client: httpx.AsyncClient, product: str, hours: int, now: datetime) -> dict[str, Any]:
-    # One fixed query per window, <=200 points/metric, no browser-supplied PromQL.
-    query = " or ".join(
-        f'label_replace(({value}), "dashboard_metric", "{name}", "", "")'
-        for name, value in PROM[product].items()
-    )
-    async with asyncio.timeout(2.5):
-        response = await client.get(
-            PROMETHEUS + "/api/v1/query_range",
-            params={
-                "query": query,
-                "start": (now - timedelta(hours=hours)).timestamp(),
-                "end": now.timestamp(),
-                "step": 600 if hours <= 24 else 7200,
-                "timeout": "2s",
-            },
-        )
-        response.raise_for_status()
-        body = response.json()
-        if body.get("status") != "success":
-            raise RuntimeError("Prometheus query failed")
-        series: dict[str, Any] = {name: [] for name in PROM[product]}
-        for row in body["data"]["result"]:
-            name = row["metric"].get("dashboard_metric")
-            if name in series:
-                series[name] = [
-                    {"at": float(at), "value": float(value) if math.isfinite(float(value)) else None}
-                    for at, value in row["values"]
-                ]
+    # Seven-day combined queries exceed 2s; measure fixed metrics sequentially.
+    series: dict[str, Any] = {name: [] for name in PROM[product]}
+    for name, value in PROM[product].items():
+        query = f'label_replace(({value}), "dashboard_metric", "{name}", "", "")'
+        started = time.monotonic()
+        try:
+            async with asyncio.timeout(2.5):
+                response = await client.get(
+                    PROMETHEUS + "/api/v1/query_range",
+                    params={
+                        "query": query,
+                        "start": (now - timedelta(hours=hours)).timestamp(),
+                        "end": now.timestamp(),
+                        "step": 600 if hours <= 24 else 7200,
+                        "timeout": "2s",
+                    },
+                )
+                response.raise_for_status()
+                body = response.json()
+                if body.get("status") != "success":
+                    raise RuntimeError("Prometheus query failed")
+                for row in body["data"]["result"]:
+                    if row["metric"].get("dashboard_metric") == name:
+                        series[name] = [
+                            {"at": float(at), "value": float(value) if math.isfinite(float(value)) else None}
+                            for at, value in row["values"]
+                        ]
+        except Exception as exc:
+            logger.warning("Dashboard reliability phase=%s product=%s hours=%d class=%s duration_ms=%d",
+                           name, product, hours, type(exc).__name__, round((time.monotonic() - started) * 1000))
+            raise
+        logger.info("Dashboard reliability phase=%s product=%s hours=%d duration_ms=%d",
+                    name, product, hours, round((time.monotonic() - started) * 1000))
     return {"series": series, "range_hours": hours}
 
 
@@ -359,8 +364,7 @@ async def collect() -> None:
             for product in ("hello", "view"):
                 for label, hours in (("24h", 24), ("7d", 168)):
                     try:
-                        async with asyncio.timeout(2.5):
-                            data = await collect_prom(client, product, hours, now)
+                        data = await collect_prom(client, product, hours, now)
                         if product == "view":
                             async with asyncio.timeout(2.5), sessions() as session, session.begin():
                                 await session.execute(text("SET LOCAL statement_timeout='2s'"))

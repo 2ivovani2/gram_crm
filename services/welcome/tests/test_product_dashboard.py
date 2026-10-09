@@ -176,7 +176,7 @@ async def test_view_home_explains_admission_without_sending_telegram(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_prometheus_is_one_bounded_allowlisted_request_and_nan_is_missing() -> None:
+async def test_prometheus_measures_each_fixed_metric_and_nan_is_missing() -> None:
     import httpx
 
     from gramly_welcome import dashboard_collect
@@ -202,10 +202,36 @@ async def test_prometheus_is_one_bounded_allowlisted_request_and_nan_is_missing(
 
     async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as client:
         result = await dashboard_collect.collect_prom(client, "hello", 168, datetime.now(UTC))
-    assert len(calls) == 1
+    assert len(calls) == len(dashboard_collect.PROM["hello"])
+    assert [request.url.params["query"] for request in calls] == [
+        f'label_replace(({value}), "dashboard_metric", "{name}", "", "")'
+        for name, value in dashboard_collect.PROM["hello"].items()
+    ]
+    assert len({request.url.params["start"] for request in calls}) == 1
+    assert len({request.url.params["end"] for request in calls}) == 1
     assert result["series"]["owner_p95"][0]["value"] is None
     assert result["series"]["owner_p95"][1]["value"] == 1.5
     assert result["series"]["webhook_p99"] == []
+
+
+@pytest.mark.asyncio
+async def test_late_prometheus_failure_does_not_return_partial_snapshot() -> None:
+    import httpx
+
+    from gramly_welcome import dashboard_collect
+
+    calls = []
+
+    def response(request: httpx.Request) -> httpx.Response:
+        calls.append(request)
+        if len(calls) == 3:
+            raise httpx.ReadTimeout("fixture timeout", request=request)
+        return httpx.Response(200, json={"status": "success", "data": {"result": []}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as client:
+        with pytest.raises(httpx.ReadTimeout):
+            await dashboard_collect.collect_prom(client, "hello", 168, datetime.now(UTC))
+    assert len(calls) == 3
 
 
 @pytest.mark.asyncio
