@@ -186,7 +186,8 @@ async def prune_contacts(session: AsyncSession, now: datetime, key: str, *, limi
         select(Contact.id)
         .where(*rights, *dependencies)
         .order_by(Contact.last_seen_at, Contact.id)
-        .limit(min(limit, 250))
+        # Bound row-lock/heap work as well as index-only eligibility probes.
+        .limit(min(limit, 50))
         .cte("eligible_contacts")
         .prefix_with("MATERIALIZED")
     )

@@ -931,7 +931,7 @@ async def test_contact_membership_fence_preserves_all_refs_registry_and_personal
         return await execute(session, statement, *args, **kwargs)
 
     monkeypatch.setattr(AsyncSession, "execute", measured)
-    for requested, expected in ((1000, 250), (500, 250), (73, 73)):
+    for requested, expected in ((1000, 50), (500, 50), (73, 50), (13, 13)):
         async with asyncio.timeout(2.5), store() as session, session.begin():
             await _retention_limits(session)
             assert await prune_contacts(session, now, KEY, limit=requested) == expected
