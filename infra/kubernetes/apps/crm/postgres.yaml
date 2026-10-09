@@ -66,6 +66,7 @@ spec:
       shared_buffers: 256MB
       synchronous_commit: "on"
       log_min_duration_statement: "1000"
+      pg_stat_statements.track: top
   monitoring:
     enablePodMonitor: true
   plugins:
