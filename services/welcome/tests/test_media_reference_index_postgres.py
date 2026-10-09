@@ -211,12 +211,20 @@ async def test_old_left_membership_index_keeps_active_recent_and_protected_rows(
             ), {"cutoff": datetime.now(UTC) - timedelta(days=7)})
             assert "ix_channel_membership_left_retention" in str(plan)
             await connection.commit()
+        for requested, expected in ((1000, 250), (500, 250), (73, 73)):
+            async with asyncio.timeout(2.5), sessions() as session, session.begin():
+                await session.execute(text("SET LOCAL statement_timeout='2s'"))
+                await session.execute(text("SET LOCAL lock_timeout='1s'"))
+                assert await prune_terminal(session, "channel_membership", datetime.now(UTC), limit=requested) == expected
+                await session.rollback()
+            async with sessions() as session:
+                assert await session.scalar(text("SELECT count(*) FROM channel_membership")) == 500000
         started = monotonic()
-        async with asyncio.timeout(2.5), sessions() as session, session.begin():
-            await session.execute(text("SET LOCAL statement_timeout='2s'"))
-            await session.execute(text("SET LOCAL lock_timeout='1s'"))
-            count = await prune_terminal(session, "channel_membership", datetime.now(UTC), limit=1000)
-            assert count == 989
+        for expected in (250, 250, 250, 239, 0):
+            async with asyncio.timeout(2.5), sessions() as session, session.begin():
+                await session.execute(text("SET LOCAL statement_timeout='2s'"))
+                await session.execute(text("SET LOCAL lock_timeout='1s'"))
+                assert await prune_terminal(session, "channel_membership", datetime.now(UTC)) == expected
         delete_seconds = monotonic() - started
         async with sessions() as session:
             values = (await session.execute(text("""SELECT count(*) AS remaining,
