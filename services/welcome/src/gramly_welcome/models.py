@@ -1320,6 +1320,7 @@ class Channel(Base):
     __tablename__ = "channel"
     __table_args__ = (
         UniqueConstraint("bot_id", "telegram_id", name="uq_channel_bot_telegram"),
+        CheckConstraint("NOT is_active OR connection_enabled", name="ck_channel_explicit_connection"),
         CheckConstraint("approval_delay_seconds BETWEEN 0 AND 15552000", name="ck_channel_approval_delay"),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
@@ -1327,7 +1328,8 @@ class Channel(Base):
     telegram_id: Mapped[int] = mapped_column(BigInteger)
     title: Mapped[str] = mapped_column(String(255))
     username: Mapped[str] = mapped_column(String(64), default="")
-    is_active: Mapped[bool] = mapped_column(Boolean, default=True, index=True)
+    is_active: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false", index=True)
+    connection_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     can_invite_users: Mapped[bool] = mapped_column(Boolean, default=False)
     auto_approve: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     approval_delay_seconds: Mapped[int] = mapped_column(Integer, default=0, server_default="0")

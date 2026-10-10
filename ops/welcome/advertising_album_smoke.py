@@ -96,7 +96,7 @@ async def main():
             session.add(ManagedBot(id=1, public_id=uuid4(), owner_id=1, telegram_id=10, display_name='Synthetic',
                 token_ciphertext='synthetic', webhook_secret='synthetic', path_secret='synthetic'))
             await session.flush()
-            session.add_all([Channel(id=1,bot_id=1,telegram_id=-1,title='Synthetic'),
+            session.add_all([Channel(connection_enabled=True, is_active=True, id=1,bot_id=1,telegram_id=-1,title='Synthetic'),
                 Contact(id=1,bot_id=1,telegram_id=20,bot_started=True,personal_dialog_started_at=now),
                 ContentFlow(id=1,bot_id=1,name='Synthetic',kind='welcome')])
             await session.flush()

@@ -57,7 +57,7 @@ async def test_bot_template_copies_configuration_without_operational_data() -> N
         destination = _bot(owner.id, 2)
         session.add_all([source, destination])
         await session.flush()
-        channel = Channel(bot_id=source.id, telegram_id=-100_340_001, title="Source channel")
+        channel = Channel(connection_enabled=True, is_active=True, bot_id=source.id, telegram_id=-100_340_001, title="Source channel")
         flow = ContentFlow(
             bot_id=source.id,
             name="Основная цепочка",

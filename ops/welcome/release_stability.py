@@ -51,7 +51,7 @@ def main() -> None:
         stopped = backup.get("status", {}).get("stoppedAt", "")
         if (backup.get("spec", {}).get("cluster", {}).get("name") != "gramly-crm-postgres"
                 or backup.get("status", {}).get("phase") != "completed" or not stopped
-                or datetime.fromisoformat(stopped.replace("Z", "+00:00")) < datetime.now(UTC) - timedelta(hours=6)):
+                or datetime.fromisoformat(stopped) < datetime.now(UTC) - timedelta(hours=6)):
             raise SystemExit("Backup must be completed and less than six hours old")
     if args.phase == "migration":
         rendered = kubectl("kustomize", str(ROOT / f"infra/kubernetes/overlays/{args.environment}/welcome-migrations"))

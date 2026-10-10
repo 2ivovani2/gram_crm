@@ -68,7 +68,7 @@ async def test_concurrent_claim_completion_and_cancellation(
             session.add(ManagedBot(id=1, public_id=uuid.uuid4(), owner_id=1, telegram_id=1, display_name="Isolated",
                 token_ciphertext="isolated", path_secret="isolated", webhook_secret="isolated"))
             await session.flush()
-            session.add_all([Channel(id=1, bot_id=1, telegram_id=-1, title="Isolated"),
+            session.add_all([Channel(connection_enabled=True, is_active=True, id=1, bot_id=1, telegram_id=-1, title="Isolated"),
                 Contact(id=1, bot_id=1, telegram_id=2), ContentFlow(id=1, bot_id=1, name="Isolated", kind="welcome")])
             await session.flush()
             session.add(ContentFlowVersion(id=1, flow_id=1, version=1, status="published", author_telegram_id=1))

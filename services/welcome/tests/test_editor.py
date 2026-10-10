@@ -63,7 +63,7 @@ async def fixture() -> AsyncIterator[Any]:
             session.add(bot)
             await session.flush()
             flow = ContentFlow(bot_id=bot.id, kind="welcome", name="Test", assignment_mode="selected")
-            channel = Channel(bot_id=bot.id, telegram_id=-1234, title="Test channel", can_invite_users=True)
+            channel = Channel(connection_enabled=True, is_active=True, bot_id=bot.id, telegram_id=-1234, title="Test channel", can_invite_users=True)
             session.add_all([flow, channel])
             await session.flush()
             version = ContentFlowVersion(

@@ -224,27 +224,17 @@ async def _upsert_contact(
     return contact_id
 
 
-async def _upsert_channel(session: AsyncSession, bot_id: int, chat: dict[str, Any]) -> int:
-    statement = (
-        insert(Channel)
-        .values(
-            bot_id=bot_id,
-            telegram_id=int(chat["id"]),
-            title=str(chat.get("title") or chat["id"]),
-            username=str(chat.get("username") or ""),
-            is_active=True,
-        )
-        .on_conflict_do_update(
-            constraint="uq_channel_bot_telegram",
-            set_={
-                "title": str(chat.get("title") or chat["id"]),
-                "username": str(chat.get("username") or ""),
-                "is_active": True,
-            },
-        )
-        .returning(Channel.id)
-    )
-    return int(await session.scalar(statement))
+async def _upsert_channel(session: AsyncSession, bot_id: int, chat: dict[str, Any]) -> int | None:
+    # Membership notifications are metadata, never permission to connect a chat.
+    channel = await session.scalar(select(Channel).where(
+        Channel.bot_id == bot_id, Channel.telegram_id == int(chat["id"]),
+        Channel.connection_enabled.is_(True), Channel.is_active.is_(True),
+    ))
+    if channel is None:
+        return None
+    channel.title = str(chat.get("title") or chat["id"])
+    channel.username = str(chat.get("username") or "")
+    return channel.id
 
 
 async def _schedule_greeting(
@@ -280,8 +270,13 @@ async def _process_bot_membership(session: AsyncSession, bot: ManagedBot, event:
         return True
     if chat_type not in {"channel", "supergroup"} or "id" not in chat:
         return False
-    channel_id = await _upsert_channel(session, bot.id, chat)
-    active = status in {"administrator", "creator"}
+    channel = await session.scalar(select(Channel).where(
+        Channel.bot_id == bot.id, Channel.telegram_id == int(chat["id"]),
+    ).with_for_update())
+    if channel is None:
+        return True
+    channel_id = channel.id
+    active = channel.connection_enabled and status in {"administrator", "creator"}
     await session.execute(
         update(Channel)
         .where(Channel.id == channel_id)
@@ -512,8 +507,11 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
 
     join = payload.get("chat_join_request")
     if isinstance(join, dict) and isinstance(join.get("chat"), dict):
+        connected_id = await _upsert_channel(session, bot.id, join["chat"])
+        if connected_id is None:
+            return
+        channel_id = connected_id
         contact_id = await _upsert_contact(session, bot.id, user)
-        channel_id = await _upsert_channel(session, bot.id, join["chat"])
         now = datetime.now(UTC)
         message_window_expires_at, approval_deadline = message_window(
             join.get("date"),
@@ -639,8 +637,11 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
         old_status = str(old.get("status") or "")
         new_status = str(new.get("status") or "")
         active = {"member", "administrator", "creator", "restricted"}
+        connected_id = await _upsert_channel(session, bot.id, member["chat"])
+        if connected_id is None:
+            return
+        channel_id = connected_id
         contact_id = await _upsert_contact(session, bot.id, user)
-        channel_id = await _upsert_channel(session, bot.id, member["chat"])
         joined, left = await _membership_transition(
             session,
             channel_id=channel_id,

@@ -62,7 +62,7 @@ def main() -> None:
     stopped = backup.get("status", {}).get("stoppedAt", "")
     if (backup.get("spec", {}).get("cluster", {}).get("name") != "gramly-crm-postgres"
             or backup.get("status", {}).get("phase") != "completed" or not stopped
-            or datetime.fromisoformat(stopped.replace("Z", "+00:00")) < datetime.now(UTC) - timedelta(hours=6)):
+            or datetime.fromisoformat(stopped) < datetime.now(UTC) - timedelta(hours=6)):
         raise SystemExit("A completed backup of the Welcome CNPG cluster, less than six hours old, is required")
     workloads = ["gramly-welcome-api", *[f"gramly-welcome-worker-{kind}" for kind in
                                        ("events", "delivery", "billing", "notifications")]]

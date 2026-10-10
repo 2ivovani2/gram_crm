@@ -308,6 +308,9 @@ async def collect_sources(sessions: Any, now: datetime) -> dict[str, Any]:
                 await session.execute(text("SET TRANSACTION ISOLATION LEVEL REPEATABLE READ READ ONLY"))
                 await session.execute(text("SET LOCAL statement_timeout='2s'"))
                 await session.execute(text("SET LOCAL lock_timeout='1s'"))
+                if phase == "audience":
+                    # Sparse, correlated contact flags can make a repeated nested scan look cheap.
+                    await session.execute(text("SET LOCAL enable_nestloop=off"))
                 sources[phase] = await query(session)
         except Exception as exc:
             sources[phase] = None

@@ -52,7 +52,7 @@ async def store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[async_sessionm
             session.add(ManagedBot(id=1, owner_id=1, public_id=uuid.uuid4(), telegram_id=1,
                                    display_name="test", token_ciphertext="test", webhook_secret="test", path_secret="test"))
             await session.flush()
-            session.add(Channel(id=1, bot_id=1, telegram_id=1, title="test"))
+            session.add(Channel(connection_enabled=True, is_active=True, id=1, bot_id=1, telegram_id=1, title="test"))
             session.add(Contact(id=1, bot_id=1, telegram_id=1))
         yield sessions
     finally:
@@ -141,8 +141,21 @@ async def test_expired_delivery_leases_pause_view_but_active_leases_do_not(
 
 
 async def test_waiting_operation_dependency_is_not_hello_pressure(
-    store: async_sessionmaker[Any],
+    store: async_sessionmaker[Any], monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    from gramly_welcome.metrics import OLDEST_PENDING_AGE, QUEUE_DEPTH
+    from gramly_welcome.repository import queue_snapshot
+    from gramly_welcome.workers import delivery
+
+    async def metrics(expected: int) -> None:
+        async with store() as session:
+            count, _, age = (await queue_snapshot(session, include_owner=False))["content_operations"]
+        await delivery.refresh_delivery_metrics()
+        assert count == QUEUE_DEPTH.labels("delivery_operation", "actionable")._value.get() == expected
+        measured_age = OLDEST_PENDING_AGE.labels("delivery_operation")._value.get()
+        assert (age >= 10 and measured_age >= 10) if expected else age == measured_age == 0
+
+    monkeypatch.setattr(delivery, "independent_session", store)
     now = datetime.now(UTC)
     async with store() as session, session.begin():
         session.add(ContentFlow(id=1, bot_id=1, name="test", kind="welcome"))
@@ -159,19 +172,32 @@ async def test_waiting_operation_dependency_is_not_hello_pressure(
                                      operation_type="text", status="scheduled", due_at=now - timedelta(minutes=5),
                                      depends_on_operation_id=1, payload={"after_welcome_delay_seconds": 90}))
     assert not await hello_capacity.hello_is_delayed()
+    await metrics(0)
     async with store() as session, session.begin():
         await session.execute(update(DeliveryOperation).where(DeliveryOperation.id == 1).values(status="sent", sent_at=now))
         # The success handler sets the frozen advertising timer; a future timer is not backlog.
         await session.execute(update(DeliveryOperation).where(DeliveryOperation.id == 2).values(due_at=now + timedelta(seconds=90)))
     assert not await hello_capacity.hello_is_delayed()
+    await metrics(0)
     async with store() as session, session.begin():
         await session.execute(update(DeliveryOperation).where(DeliveryOperation.id == 2).values(due_at=now - timedelta(seconds=10)))
     assert await hello_capacity.hello_is_delayed()
+    await metrics(1)
     async with store() as session, session.begin():
         await session.execute(update(DeliveryOperation).where(DeliveryOperation.id == 1).values(status="failed"))
     assert not await hello_capacity.hello_is_delayed()
+    await metrics(0)
     async with store() as session, session.begin():
         await session.execute(update(DeliveryOperation).where(DeliveryOperation.id == 2).values(
             status="processing", lease_expires_at=now - timedelta(seconds=10)))
     # A genuinely expired worker lease remains pressure even with an unsent dependency.
     assert await hello_capacity.hello_is_delayed()
+    await metrics(1)
+    async with store() as session, session.begin():
+        await session.execute(update(DeliveryOperation).where(DeliveryOperation.id == 2).values(
+            lease_expires_at=now + timedelta(minutes=1)))
+    await metrics(0)
+    async with store() as session, session.begin():
+        await session.execute(update(DeliveryOperation).where(DeliveryOperation.id == 2).values(
+            status="retry", depends_on_operation_id=None, due_at=now - timedelta(seconds=10)))
+    await metrics(1)

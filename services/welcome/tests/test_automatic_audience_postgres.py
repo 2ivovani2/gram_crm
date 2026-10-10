@@ -58,7 +58,7 @@ async def audience_db() -> AsyncIterator[Fixture]:
                              webhook_secret="test", path_secret="test", is_active=True)
             s.add(bot)
             await s.flush()
-            channel = Channel(bot_id=bot.id, telegram_id=uid, title="Test", is_active=True)
+            channel = Channel(connection_enabled=True, bot_id=bot.id, telegram_id=uid, title="Test", is_active=True)
             s.add(channel)
             await s.commit()
             yield sessions, owner.id, bot.id, channel.id
@@ -89,7 +89,7 @@ async def test_bot_list_counts_do_not_multiply_channels_and_contacts(
         original.audience_captcha_enabled = True
         channel.is_active = False
         for index in range(3):
-            s.add(Channel(bot_id=bot_id, telegram_id=-(index + 1), title="Test", is_active=True,
+            s.add(Channel(connection_enabled=True, bot_id=bot_id, telegram_id=-(index + 1), title="Test", is_active=True,
                           auto_approve=index < 2))
         for index in range(7):
             s.add(Contact(bot_id=bot_id, telegram_id=index + 1, first_name="Test",

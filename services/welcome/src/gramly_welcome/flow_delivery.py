@@ -250,6 +250,11 @@ async def schedule_content_flow(
     target_expires_at: datetime | None = None,
     max_timeline_seconds: int | None = None,
 ) -> int | None:
+    if not await session.scalar(select(Channel.id).where(
+        Channel.id == channel_id, Channel.bot_id == bot.id,
+        Channel.is_active.is_(True), Channel.connection_enabled.is_(True),
+    )):
+        return None
     # Serialize replay with atomic receipt creation/raw-history removal.
     await session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),
                           {"key": "flow:" + str(bot.id) + ":" + event_key})

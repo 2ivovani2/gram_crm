@@ -198,7 +198,7 @@ async def test_scheduled_jobs_keep_ten_before_downgrade_and_restore_after_renewa
             )
             session.add_all([subscription, bot])
             await session.flush()
-            channel = Channel(bot_id=bot.id, telegram_id=-suffix - 2, title="Test channel")
+            channel = Channel(connection_enabled=True, is_active=True, bot_id=bot.id, telegram_id=-suffix - 2, title="Test channel")
             contact = Contact(bot_id=bot.id, telegram_id=suffix + 1, first_name="Test")
             flow = ContentFlow(bot_id=bot.id, name="Welcome", kind="welcome", assignment_mode="all")
             session.add_all([channel, contact, flow])

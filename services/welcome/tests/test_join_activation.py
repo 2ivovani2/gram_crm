@@ -81,7 +81,7 @@ async def test_activation_message_falls_back_when_web_app_button_is_rejected(
             username="customer_bot",
             token_ciphertext=keyring.encrypt("plain-token"),
         ),
-        channel=Channel(title="Тестовый канал"),
+        channel=Channel(connection_enabled=True, is_active=True, title="Тестовый канал"),
         contact=Contact(telegram_id=42),
     )
 

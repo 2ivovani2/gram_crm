@@ -176,7 +176,7 @@ async def test_hello_usage_live_archive_counts_stay_numeric_in_database_and_cach
             session.add(bot)
             await session.flush()
             bot_id = bot.id
-            channel = Channel(bot_id=bot.id, telegram_id=owner.telegram_id, title="Test")
+            channel = Channel(connection_enabled=True, is_active=True, bot_id=bot.id, telegram_id=owner.telegram_id, title="Test")
             contact = Contact(bot_id=bot.id, telegram_id=owner.telegram_id)
             flow = ContentFlow(bot_id=bot.id, name="Test", kind="welcome")
             session.add_all([channel, contact, flow])

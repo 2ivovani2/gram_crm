@@ -340,7 +340,7 @@ async def run(args: argparse.Namespace) -> None:
             session.add_all([ContentStep(version_id=version.id, position=j, payload={"type": "text", "text": f"Step {j}"})
                              for j in range(5)])
             for j in range(4):
-                channel = Channel(bot_id=bot.id, telegram_id=-100000-i*4-j, title="Isolated", can_invite_users=True,
+                channel = Channel(connection_enabled=True, is_active=True, bot_id=bot.id, telegram_id=-100000-i*4-j, title="Isolated", can_invite_users=True,
                                   auto_approve=True, approval_delay_seconds=30)
                 session.add(channel)
                 await session.flush()

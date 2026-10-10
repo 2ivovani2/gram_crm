@@ -43,7 +43,7 @@ async def test_broadcast_launch_is_idempotent_and_snapshots_only_reachable_conta
             )
             session.add(bot)
             await session.flush()
-            channel = Channel(bot_id=bot.id, telegram_id=owner.telegram_id, title="Source")
+            channel = Channel(connection_enabled=True, is_active=True, bot_id=bot.id, telegram_id=owner.telegram_id, title="Source")
             session.add(channel)
             await session.flush()
             session.add_all(

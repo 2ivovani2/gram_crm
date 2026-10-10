@@ -21,7 +21,7 @@ from typing import Any, cast
 from aiogram import BaseMiddleware, Bot
 from aiogram.dispatcher.event.bases import UNHANDLED
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message, TelegramObject
+from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message, ReplyKeyboardMarkup, TelegramObject
 
 from .bot_ui import (
     answer_with_ui_fallback,
@@ -345,6 +345,13 @@ async def track_preview(message_ids: tuple[int, ...]) -> None:
     current = _current.get()
     if current is not None:
         await current.track_preview(message_ids)
+
+
+async def answer_with_reply_keyboard(message: Message, text: str, markup: ReplyKeyboardMarkup) -> None:
+    # Telegram chat selection needs a new message; edits only support inline keyboards.
+    if not stage_screen({"notification": True, "chat_id": message.chat.id, "anchor": None,
+                         "text": text, "markup": markup.model_dump(mode="json", exclude_none=True)}):
+        await message.answer(text, reply_markup=markup)
 
 
 async def show_owner_ui_page(index: int) -> None:

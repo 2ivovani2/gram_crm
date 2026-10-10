@@ -83,7 +83,7 @@ async def test_delete_is_durable_bounded_and_cleans_media_after_db(
         session.add(bot)
         await session.flush()
         owner_id, bot_id = owner.id, bot.id
-        channel = Channel(bot_id=bot_id, telegram_id=-100123, title="Test")
+        channel = Channel(connection_enabled=True, is_active=True, bot_id=bot_id, telegram_id=-100123, title="Test")
         flow = ContentFlow(bot_id=bot_id, name="Test", kind="welcome")
         contacts = [Contact(bot_id=bot_id, telegram_id=i) for i in range(501)]
         session.add_all([channel, flow, *contacts])

@@ -79,7 +79,7 @@ async def main():
             await session.flush()
             session.add_all(
                 [
-                    Channel(id=1, bot_id=1, telegram_id=-1, title="Synthetic"),
+                    Channel(connection_enabled=True, is_active=True, id=1, bot_id=1, telegram_id=-1, title="Synthetic"),
                     ContentFlow(id=1, bot_id=1, name="Synthetic", kind="welcome"),
                     Contact(id=1, bot_id=1, telegram_id=20, bot_started=True),
                     Contact(id=2, bot_id=1, telegram_id=21, last_seen_at=old),
