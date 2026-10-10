@@ -44,7 +44,7 @@ async def main() -> None:
             s.add(ManagedBot(id=1, public_id=uuid.uuid4(), owner_id=1, telegram_id=1,
                 display_name="synthetic", token_ciphertext="synthetic", path_secret="synthetic", webhook_secret="synthetic"))
             await s.flush()
-            s.add_all([Channel(id=1, bot_id=1, telegram_id=-1, title="synthetic"),
+            s.add_all([Channel(connection_enabled=True, is_active=True, id=1, bot_id=1, telegram_id=-1, title="synthetic"),
                 Contact(id=1, bot_id=1, telegram_id=2),
                 ContentFlow(id=1, bot_id=1, name="welcome", kind="welcome"),
                 ContentFlow(id=2, bot_id=1, name="farewell", kind="farewell"),
