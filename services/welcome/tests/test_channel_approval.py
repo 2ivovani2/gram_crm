@@ -49,7 +49,7 @@ def test_delay_starts_at_telegram_request_time(delay: int) -> None:
 
 def test_flag_uses_legacy_policy_until_all_workers_are_upgraded() -> None:
     bot = ManagedBot(auto_approve=True, approval_delay_seconds=60)
-    channel = Channel(auto_approve=False, approval_delay_seconds=3600)
+    channel = Channel(connection_enabled=True, is_active=True, auto_approve=False, approval_delay_seconds=3600)
     assert approval_settings(bot, channel, enabled=False) == (True, 60)
     assert approval_settings(bot, channel, enabled=True) == (False, 3600)
 
@@ -85,7 +85,7 @@ async def test_independent_channels_backlog_snapshot_permission_and_worker(
         session.add(bot)
         await session.flush()
         channels = [
-            Channel(
+            Channel(connection_enabled=True, is_active=True,
                 bot_id=bot.id,
                 telegram_id=-10000000000 - unique - i,
                 title=f"Channel {i}",

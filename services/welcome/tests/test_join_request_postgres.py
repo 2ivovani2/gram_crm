@@ -49,7 +49,7 @@ async def test_partial_index_upsert_replay_and_concurrency() -> None:
         )
         session.add(bot)
         await session.flush()
-        channel = Channel(
+        channel = Channel(connection_enabled=True, is_active=True,
             bot_id=bot.id,
             telegram_id=-(10_000_000_000 + unique),
             title="Join test",

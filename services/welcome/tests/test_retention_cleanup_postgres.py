@@ -72,7 +72,7 @@ async def store() -> AsyncIterator[Any]:
             await session.flush()
             session.add_all(
                 [
-                    Channel(id=1, bot_id=1, telegram_id=-1, title="Isolated"),
+                    Channel(connection_enabled=True, is_active=True, id=1, bot_id=1, telegram_id=-1, title="Isolated"),
                     ContentFlow(id=1, bot_id=1, name="Welcome", kind="welcome"),
                     Contact(id=1, bot_id=1, telegram_id=20, bot_started=True),
                     Contact(

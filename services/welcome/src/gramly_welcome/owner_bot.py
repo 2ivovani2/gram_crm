@@ -26,8 +26,11 @@ from aiogram.types import (
     CallbackQuery,
     ChatMemberUpdated,
     InlineKeyboardMarkup,
+    KeyboardButton,
+    KeyboardButtonRequestChat,
     Message,
     PreCheckoutQuery,
+    ReplyKeyboardMarkup,
     TelegramObject,
     Update,
     WebAppInfo,
@@ -54,6 +57,7 @@ from .channel_approval import (
     owned_channel,
     set_channel_approval,
 )
+from .channel_connections import connect_channels, connection_rights, disconnect_channel
 from .commercial import (
     BotLimitError,
     access_for_owner,
@@ -128,7 +132,7 @@ from .owner_repository import (
     set_webhook_configured,
     update_delay,
 )
-from .owner_ui import OwnerUiMiddleware, show_owner_ui_page, track_preview
+from .owner_ui import OwnerUiMiddleware, answer_with_reply_keyboard, show_owner_ui_page, track_preview
 from .owner_ui import render_owner_ui as answer_with_ui_fallback
 from .owner_ui import render_owner_ui as edit_with_ui_fallback
 from .private_subscriptions import private_manager, private_payload, set_private_renewal
@@ -254,6 +258,10 @@ class ChainDelayState(StatesGroup):
     waiting_for_delay = State()
 
 
+class ChannelConnectionState(StatesGroup):
+    selecting = State()
+
+
 class ChannelApprovalDelayState(StatesGroup):
     waiting_for_delay = State()
 
@@ -272,6 +280,11 @@ class OwnerMiddleware(BaseMiddleware):
         user = getattr(event, "from_user", None)
         if user is None:
             return None
+        state = cast(FSMContext, data["state"])
+        if (isinstance(event, CallbackQuery) and
+                await state.get_state() == ChannelConnectionState.selecting.state and
+                not (event.data or "").startswith(("connect:", "connect-check:", "connect-more:", "connect-confirm:"))):
+            await state.clear()
         if data.get("owner_ui_leave_form"):
             state = cast(FSMContext, data["state"])
             staged = await state.get_data()
@@ -630,6 +643,11 @@ async def remove_customer_webhook(managed: ManagedBot, settings: Settings) -> No
 async def start(message: Message, owner: Owner, state: FSMContext) -> None:
     await state.clear()
     command = (message.text or "").split(maxsplit=1)
+    if len(command) == 2 and command[1].startswith("connect_"):
+        raw_id = command[1][8:]
+        if raw_id.isdigit():
+            await start_channel_selection(message, owner, state, int(raw_id))
+            return
     if len(command) == 2 and command[1] == "private":
         await send_crypto_checkout(message, owner, months=1, offer="private_weekly")
         return
@@ -1071,55 +1089,175 @@ async def _get_owned(owner: Owner, raw_id: str) -> ManagedBot | None:
         return await owned_bot(session, owner.id, bot_id)
 
 
-@router.callback_query(F.data.startswith("connect:"))
-async def connection_help(callback: CallbackQuery, owner: Owner) -> None:
-    message = _callback_message(callback)
-    bot = await _get_owned(owner, (callback.data or "").split(":")[1])
+async def start_channel_selection(message: Message, owner: Owner, state: FSMContext, bot_id: int,
+                                  *, keep_selection: bool = False) -> None:
+    bot = await _get_owned(owner, str(bot_id))
     if bot is None:
-        await callback.answer("Нет доступа.", show_alert=True)
+        await owner_answer(message, "Нет доступа к боту.")
         return
-    await owner_answer(
-        message,
-        f"🔗 <b>Подключение @{bot.username} к каналу</b>\n\n"
-        "Добавьте бота администратором и не отключайте право «Добавление подписчиков».",
-        reply_markup=_connection_keyboard(bot),
+    data = await state.get_data() if keep_selection else {}
+    nonce = str(data.get("connection_nonce") or uuid.uuid4().hex[:12])
+    request_id = uuid.uuid4().int % (2 ** 31)
+    await state.set_state(ChannelConnectionState.selecting)
+    await state.set_data({"connection_bot_id": bot.id, "connection_nonce": nonce,
+                          "connection_request_id": request_id,
+                          "connection_chats": data.get("connection_chats", []),
+                          "connection_expires_at": (datetime.now(UTC) + timedelta(minutes=15)).isoformat()})
+    await answer_with_reply_keyboard(message,
+        f"Выберите канал для @{html.escape(bot.username)}.\n"
+        "Бот должен быть администратором с правом добавления подписчиков. "
+        "После выбора покажем список для подтверждения.",
+        ReplyKeyboardMarkup(keyboard=[[KeyboardButton(
+            text="Выбрать канал", request_chat=KeyboardButtonRequestChat(
+                request_id=request_id, chat_is_channel=True, request_title=True, request_username=True,
+            ),
+        )]], resize_keyboard=True, one_time_keyboard=True),
     )
+
+
+@router.callback_query(F.data.startswith("connect:"))
+@router.callback_query(F.data.startswith("connect-check:"))
+async def connection_help(callback: CallbackQuery, owner: Owner, state: FSMContext) -> None:
+    await start_channel_selection(_callback_message(callback), owner, state,
+                                  int((callback.data or "").split(":")[1]))
     await callback.answer()
 
 
-@router.callback_query(F.data.startswith("connect-check:"))
-async def connection_check(callback: CallbackQuery, owner: Owner) -> None:
-    message = _callback_message(callback)
+@router.callback_query(F.data.startswith("connect-more:"))
+async def connection_more(callback: CallbackQuery, owner: Owner, state: FSMContext) -> None:
+    data = await state.get_data()
+    if (await state.get_state() != ChannelConnectionState.selecting.state or
+            (callback.data or "").split(":")[1] != data.get("connection_nonce")):
+        await callback.answer("Этот выбор уже закрыт.", show_alert=True)
+        return
+    await start_channel_selection(_callback_message(callback), owner, state,
+                                  int(data["connection_bot_id"]), keep_selection=True)
+    await callback.answer()
+
+
+@router.message(ChannelConnectionState.selecting, F.chat_shared)
+async def connection_selected(message: Message, owner: Owner, state: FSMContext) -> None:
+    data = await state.get_data()
+    shared = message.chat_shared
+    if shared is None or shared.request_id != data.get("connection_request_id"):
+        return
+    if datetime.fromisoformat(data["connection_expires_at"]) < datetime.now(UTC):
+        await state.clear()
+        await owner_answer(message, "Выбор истёк. Откройте «Подключить канал» заново.")
+        return
+    bot = await _get_owned(owner, str(data["connection_bot_id"]))
+    if bot is None:
+        await state.clear()
+        return
+    chats = list(data["connection_chats"])
+    if not any(chat["id"] == shared.chat_id for chat in chats):
+        if len(chats) >= 10:
+            await owner_answer(message, "За один раз можно подключить до 10 каналов.")
+            return
+        chats.append({"id": shared.chat_id, "title": shared.title or str(shared.chat_id),
+                      "username": shared.username or ""})
+    nonce = uuid.uuid4().hex[:12]
+    await state.update_data(connection_chats=chats, connection_nonce=nonce)
+    names = "\n".join(f"• {html.escape(chat['title'])} ({chat['id']})" for chat in chats)
+    await owner_answer(message, f"Добавить эти каналы к @{html.escape(bot.username)}?\n\n{names}",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [owner_button(text="Да, добавить", callback_data=f"connect-confirm:{nonce}")],
+            [owner_button(text="Выбрать ещё канал", callback_data=f"connect-more:{nonce}")],
+            [owner_button(text="Отмена", callback_data="cancel")],
+        ]))
+
+
+@router.callback_query(F.data.startswith("connect-confirm:"))
+async def connection_confirm(callback: CallbackQuery, owner: Owner, state: FSMContext) -> None:
+    data = await state.get_data()
+    if (await state.get_state() != ChannelConnectionState.selecting.state or
+            (callback.data or "").split(":")[1] != data.get("connection_nonce") or
+            not data.get("connection_chats") or
+            datetime.fromisoformat(data["connection_expires_at"]) < datetime.now(UTC)):
+        await callback.answer("Этот выбор уже закрыт. Выберите каналы заново.", show_alert=True)
+        return
+    bot = await _get_owned(owner, str(data["connection_bot_id"]))
+    if bot is None:
+        await callback.answer("Нет доступа.", show_alert=True)
+        return
+    verified = []
+    try:
+        token = TokenKeyring.parse(get_settings().token_encryption_keys).decrypt(bot.token_ciphertext)
+        async with asyncio.timeout(15), Bot(token=token, session=AiohttpSession(timeout=5)) as client:
+            for selected in data["connection_chats"]:
+                chat = await client.get_chat(selected["id"])
+                member = await client.get_chat_member(chat_id=chat.id, user_id=bot.telegram_id)
+                if not connection_rights(chat.model_dump(mode="json"), member.model_dump(mode="json")):
+                    await callback.answer("Добавьте бота администратором с правом добавления подписчиков.",
+                                          show_alert=True)
+                    return
+                verified.append(chat.model_dump(mode="json"))
+        async with session_factory() as session:
+            await connect_channels(session, owner_id=owner.id, bot_id=bot.id, chats=verified)
+            await session.commit()
+    except (TelegramAPIError, TokenDecryptionError, TimeoutError, LookupError):
+        await callback.answer("Не удалось проверить каналы. Ничего не подключено. Повторите позже.",
+                              show_alert=True)
+        return
+    await state.clear()
+    await send_bot_card(_callback_message(callback), bot)
+    await callback.answer("Каналы подключены")
+
+
+@router.callback_query(F.data.startswith("channels:"))
+async def connection_list(callback: CallbackQuery, owner: Owner, state: FSMContext) -> None:
+    await state.clear()
     bot = await _get_owned(owner, (callback.data or "").split(":")[1])
     if bot is None:
         await callback.answer("Нет доступа.", show_alert=True)
         return
     async with session_factory() as session:
         channels = await bot_channels(session, bot.id)
-    if not channels:
-        await callback.answer(
-            "Пока не вижу канал. Проверьте права бота и повторите через несколько секунд.",
-            show_alert=True,
-        )
+    rows = [[owner_button(text=f"Отключить: {channel.title[:40]}",
+                          callback_data=f"channel-remove:{channel.id}")] for channel in channels]
+    rows.append([owner_button(text="К боту", callback_data=f"bot:{bot.id}")])
+    await owner_answer(_callback_message(callback), "Проверьте подключённые каналы. Отключение сохраняет историю.",
+                       reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("channel-remove:"))
+async def connection_remove_prompt(callback: CallbackQuery, owner: Owner) -> None:
+    try:
+        async with session_factory() as session:
+            channel = await owned_channel(session, owner.id, int((callback.data or "").split(":")[1]))
+    except LookupError:
+        await callback.answer("Нет доступа.", show_alert=True)
         return
-    names = "\n".join(f"• {channel.title}" for channel in channels)
-    await owner_answer(
-        message,
-        f"🎉 <b>Подключение завершено · шаг 3 из 3</b>\n\n@{bot.username} обслуживает:\n{names}",
-        reply_markup=InlineKeyboardMarkup(
-            inline_keyboard=[
-                [owner_button(text="💬 Настроить приветствие", callback_data=f"msg:{bot.id}")],
-                [owner_button(text="⚙️ Открыть карточку", callback_data=f"bot:{bot.id}")],
-                [owner_button(text="⬅️ К списку ботов", callback_data="menu:bots")],
-                _home_row(),
-            ]
-        ),
-    )
-    await callback.answer("Канал подключён")
+    await owner_answer(_callback_message(callback), f"Отключить «{html.escape(channel.title)}»? История сохранится.",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [owner_button(text="Да, отключить", callback_data=f"channel-remove-confirm:{channel.id}")],
+            [owner_button(text="Отмена", callback_data=f"channels:{channel.bot_id}")],
+        ]))
+    await callback.answer()
+
+
+@router.callback_query(F.data.startswith("channel-remove-confirm:"))
+async def connection_remove_confirm(callback: CallbackQuery, owner: Owner, state: FSMContext) -> None:
+    try:
+        async with session_factory() as session:
+            channel_id = int((callback.data or "").split(":")[1])
+            channel = await owned_channel(session, owner.id, channel_id)
+            bot = await session.get(ManagedBot, channel.bot_id)
+            assert bot is not None
+            await disconnect_channel(session, owner_id=owner.id, channel_id=channel_id)
+            await session.commit()
+    except LookupError:
+        await callback.answer("Нет доступа.", show_alert=True)
+        return
+    await state.clear()
+    await send_bot_card(_callback_message(callback), bot)
+    await callback.answer("Канал отключён")
 
 
 @router.callback_query(F.data.startswith("bot:"))
-async def bot_card(callback: CallbackQuery, owner: Owner) -> None:
+async def bot_card(callback: CallbackQuery, owner: Owner, state: FSMContext) -> None:
+    await state.clear()
     message = _callback_message(callback)
     tail = (callback.data or "").split(":", 1)[1]
     if tail == "add":
@@ -1146,6 +1284,7 @@ async def send_bot_card(message: Message, bot: ManagedBot, *, check_note: str = 
             [owner_button(text="Открыть в Gramly", web_app=WebAppInfo(url=f"{get_settings().mini_app_url}?section=bots&bot={bot.id}"), style="primary", emoji_key="important")],
             [
                 owner_button(text="Подключить канал", callback_data=f"connect:{bot.id}", emoji_key="channel"),
+                owner_button(text="Проверить каналы", callback_data=f"channels:{bot.id}"),
                 owner_button(text="Приветствие", callback_data=f"msg:{bot.id}", emoji_key="message"),
             ],
             [

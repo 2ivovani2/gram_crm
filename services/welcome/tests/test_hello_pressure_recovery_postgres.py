@@ -52,7 +52,7 @@ async def store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[async_sessionm
             session.add(ManagedBot(id=1, owner_id=1, public_id=uuid.uuid4(), telegram_id=1,
                                    display_name="test", token_ciphertext="test", webhook_secret="test", path_secret="test"))
             await session.flush()
-            session.add(Channel(id=1, bot_id=1, telegram_id=1, title="test"))
+            session.add(Channel(connection_enabled=True, is_active=True, id=1, bot_id=1, telegram_id=1, title="test"))
             session.add(Contact(id=1, bot_id=1, telegram_id=1))
         yield sessions
     finally:

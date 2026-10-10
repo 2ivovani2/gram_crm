@@ -104,7 +104,7 @@ def test_operation_context_prefers_temporary_join_request_chat() -> None:
         operation=DeliveryOperation(),
         delivery=FlowDelivery(target_chat_id=987_654, target_expires_at=expires_at),
         bot=ManagedBot(),
-        channel=Channel(),
+        channel=Channel(connection_enabled=True, is_active=True, ),
         contact=Contact(telegram_id=123_456),
     )
 

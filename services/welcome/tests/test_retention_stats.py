@@ -168,7 +168,7 @@ async def test_archived_counts_minsk_boundaries_and_sent_links_survive(
     async with retention_db() as session, session.begin():
         bot = await make_bot(session)
         contact = Contact(bot_id=bot.id, telegram_id=123)
-        channel = Channel(bot_id=bot.id, telegram_id=-123, title="Test", is_active=True)
+        channel = Channel(connection_enabled=True, bot_id=bot.id, telegram_id=-123, title="Test", is_active=True)
         flow = ContentFlow(bot_id=bot.id, name="Welcome", kind="welcome", is_active=True)
         session.add_all([contact, channel, flow])
         await session.flush()

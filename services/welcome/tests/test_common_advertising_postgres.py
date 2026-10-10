@@ -79,7 +79,7 @@ async def database() -> AsyncIterator[async_sessionmaker[AsyncSession]]:
             session.add(ManagedBot(id=1, public_id=uuid.uuid4(), owner_id=1, telegram_id=10,
                 display_name="Isolated", token_ciphertext="not-a-live-token", path_secret="isolated", webhook_secret="isolated"))
             await session.flush()
-            session.add_all([Channel(id=1, bot_id=1, telegram_id=-1, title="Isolated"),
+            session.add_all([Channel(connection_enabled=True, is_active=True, id=1, bot_id=1, telegram_id=-1, title="Isolated"),
                 Contact(id=1, bot_id=1, telegram_id=20, bot_started=True, personal_dialog_started_at=now),
                 ContentFlow(id=1, bot_id=1, name="Welcome", kind="welcome"),
                 ContentFlow(id=2, bot_id=1, name="Farewell", kind="farewell")])
@@ -117,7 +117,7 @@ async def test_latest_publication_wins_matching_assignments_after_transfer(
     now = datetime.now(UTC)
     async with database() as session, session.begin():
         session.add(Owner(id=2, telegram_id=2))
-        session.add(Channel(id=2, bot_id=1, telegram_id=-2, title="Other"))
+        session.add(Channel(connection_enabled=True, is_active=True, id=2, bot_id=1, telegram_id=-2, title="Other"))
         session.add(ContentFlow(id=3, bot_id=1, name="Selected", kind=kind, assignment_mode="selected"))
         await session.flush()
         base = await session.get(ContentFlowVersion, base_version)

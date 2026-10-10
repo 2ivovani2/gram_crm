@@ -79,3 +79,10 @@
 - Admin and Mini App styles remain scoped. Loading, missing measurements, zero and stale data remain distinct; chart values are available by keyboard and in a table.
 - Mini App initial theme and live changes follow Telegram; editor and Telegram chrome use the same palette.
 - Owner subscription controls show a short term and server price. Detailed amount, discount and renewal terms are disclosed for the selected frozen purchase before payment.
+
+## Explicit channel connections
+
+- Connecting starts from a specific owned bot in owner bot or its Mini App card. Telegram's native channel picker returns exact IDs; multiple selections end with one confirmation of the exact list.
+- Channel membership events never grant connection permission. Disconnect preserves history and cannot be undone by participant updates.
+- Existing active connections are retained during migration; existing inactive connections stay disconnected. Customers can review and disconnect individual connections from the bot card.
+- Source: `channel_connections.py`, migration `0057_explicit_channels`, and `test_explicit_channel_connections.py`. Native Telegram selection uses the existing durable owner action/reply workflow; confirmation and cancellation keep current screen signing and actor isolation.

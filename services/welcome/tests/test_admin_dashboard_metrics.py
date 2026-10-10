@@ -129,7 +129,7 @@ async def test_legacy_reuses_one_daily_scan_and_preserves_live_and_archived_metr
             session.add_all([ManagedBot(id=n,owner_id=n,public_id=uuid.uuid4(),telegram_id=n+10,
                 display_name="Isolated",token_ciphertext="isolated",webhook_secret="isolated",path_secret="isolated") for n in (1,2)])
             await session.flush()
-            session.add_all([Channel(id=n,bot_id=n,telegram_id=-n,title="Isolated") for n in (1,2)])
+            session.add_all([Channel(connection_enabled=True, is_active=True, id=n,bot_id=n,telegram_id=-n,title="Isolated") for n in (1,2)])
             session.add_all([
                 Contact(id=1,bot_id=1,telegram_id=20,bot_started=True,
                     personal_dialog_started_at=now,consent_status="active"),

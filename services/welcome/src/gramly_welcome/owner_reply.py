@@ -15,7 +15,7 @@ from typing import Any
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
-from aiogram.types import InlineKeyboardMarkup
+from aiogram.types import InlineKeyboardMarkup, ReplyKeyboardMarkup
 from sqlalchemy import and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -91,12 +91,17 @@ async def deliver_next_reply(bot: Bot) -> bool:
                     reply.lease_expires_at = now + timedelta(seconds=90)
                 # No transaction across Telegram I/O. New actions for this actor
                 # wait/retry; other actors continue independently.
-                markup = InlineKeyboardMarkup.model_validate(payload["markup"])
+                raw_markup = payload["markup"]
+                markup: InlineKeyboardMarkup | ReplyKeyboardMarkup = (
+                    ReplyKeyboardMarkup.model_validate(raw_markup) if "keyboard" in raw_markup
+                    else InlineKeyboardMarkup.model_validate(raw_markup)
+                )
                 status, error = "delivered", ""
                 delivery_method = "edit"
                 available_at = now
                 try:
                     if anchor:
+                        assert isinstance(markup, InlineKeyboardMarkup)
                         try:
                             await bot.edit_message_text(
                                 payload["text"],
@@ -124,7 +129,7 @@ async def deliver_next_reply(bot: Bot) -> bool:
                                     plain_text(payload["text"]),
                                     chat_id=payload["chat_id"],
                                     message_id=anchor,
-                                    reply_markup=plain_markup(markup),
+                                    reply_markup=plain_markup(markup) if isinstance(markup, InlineKeyboardMarkup) else markup,
                                     request_timeout=15,
                                 )
                     if not anchor:
@@ -137,7 +142,7 @@ async def deliver_next_reply(bot: Bot) -> bool:
                             sent = await bot.send_message(
                                 payload["chat_id"],
                                 plain_text(payload["text"]),
-                                reply_markup=plain_markup(markup),
+                                reply_markup=plain_markup(markup) if isinstance(markup, InlineKeyboardMarkup) else markup,
                                 request_timeout=15,
                             )
                         anchor = sent.message_id
