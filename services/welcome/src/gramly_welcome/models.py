@@ -1402,6 +1402,15 @@ class WelcomeDraftMedia(Base):
 class Contact(Base):
     __tablename__ = "contact"
     __table_args__ = (
+        Index("ix_contact_weekly_dashboard", "first_seen_at", "bot_id", "telegram_id"),
+        Index(
+            "ix_contact_reachable_dashboard", "bot_id", "telegram_id",
+            postgresql_include=["id", "consent_status", "consented_at", "personal_dialog_started_at"],
+            postgresql_where=text("bot_started IS TRUE AND personal_dialog_started_at IS NOT NULL "
+                                  "AND delivery_status <> 'dead' "
+                                  "AND consent_status NOT IN ('unsubscribed','blocked') "
+                                  "AND unsubscribed_at IS NULL"),
+        ),
         Index(
             "ix_contact_active_consent_dashboard", "consented_at", "bot_id", "telegram_id",
             postgresql_where=text("consent_status = 'active' AND bot_started AND delivery_status <> 'dead'"),
