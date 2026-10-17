@@ -1051,4 +1051,5 @@ async def test_heavy_admission_reports_pressure_without_consuming_reservation(
         send.assert_not_awaited()
     else:
         reserve.assert_not_awaited()
+        assert send.await_args is not None
         assert "Анализ временно приостановлен" in send.await_args.args[1]

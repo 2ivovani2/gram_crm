@@ -170,6 +170,7 @@ async def test_view_pressure_rejects_analysis_without_consuming_admission(monkey
     monkeypatch.setattr(view_bot, "_send", send)
     assert not await view_bot._admit_analysis(11, 11)
     reserve.assert_not_awaited()
+    assert send.await_args is not None
     assert "приостановлен" in send.await_args.args[1]
 
 
