@@ -273,7 +273,7 @@ def test_collector_sources_do_not_load_aiogram() -> None:
 import asyncio
 import sys
 from datetime import UTC, datetime
-from gramly_welcome import admin_dashboard_metrics, dashboard_collect
+from gramly_welcome import admin_dashboard_metrics, dashboard_collect, public_stats
 from gramly_welcome.db import database_failure_category
 
 def no_database():

@@ -14,11 +14,11 @@ from .config import get_settings
 logger = logging.getLogger(__name__)
 
 
-async def _set_profile_photo(token: str) -> None:
+async def _set_profile_photo(token: str) -> bool:
     avatar = Path("/app/assets/gramlyhello-avatar.png")
     if not avatar.exists():
         logger.warning("GramlyHello profile avatar is missing: %s", avatar)
-        return
+        return False
     try:
         async with httpx.AsyncClient(timeout=30) as client:
             response = await client.post(
@@ -29,9 +29,11 @@ async def _set_profile_photo(token: str) -> None:
             payload = response.json()
     except (httpx.HTTPError, ValueError, OSError):
         logger.warning("Could not update GramlyHello profile avatar", exc_info=True)
-        return
+        return False
     if not response.is_success or not payload.get("ok"):
         logger.warning("Telegram rejected GramlyHello profile avatar: %s", payload.get("description"))
+        return False
+    return True
 
 
 async def reconcile() -> None:

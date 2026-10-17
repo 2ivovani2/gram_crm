@@ -21,7 +21,7 @@ from .audience import reachable_contacts
 from .config import get_settings
 from .dashboard_snapshots import snapshot_key
 from .db import build_engine, database_failure_category
-from .models import AdImpression, Contact, DashboardSnapshot, ManagedBot, WeeklyBusinessSnapshot
+from .models import AdImpression, Contact, DashboardSnapshot, FeatureFlag, ManagedBot, WeeklyBusinessSnapshot
 from .queue_metrics import diagnostic_redis
 
 logger = logging.getLogger(__name__)
@@ -320,6 +320,20 @@ async def collect_sources(sessions: Any, now: datetime) -> dict[str, Any]:
     return sources
 
 
+async def update_public_post(sessions: Any, inventory: dict[str, Any] | None, now: datetime) -> None:
+    try:
+        async with asyncio.timeout(2.5), sessions() as session, session.begin():
+            await session.execute(text("SET LOCAL statement_timeout='2s'"))
+            enabled = await session.scalar(select(FeatureFlag.enabled).where(
+                FeatureFlag.key == "public_live_statistics"))
+        if enabled is True:
+            from .public_stats import update_post
+
+            await update_post(sessions, inventory, now)
+    except Exception as exc:
+        logger.warning("Public statistics phase deferred class=%s", type(exc).__name__)
+
+
 async def collect() -> None:
     # Cold TLS setup in the 200m collector takes longer than the warm worker budget.
     redis: Any = diagnostic_redis(connect_timeout=1)
@@ -363,6 +377,7 @@ async def collect() -> None:
                             block,
                             type(exc).__name__,
                         )
+        await update_public_post(sessions, sources.get("inventory"), now)
         async with httpx.AsyncClient(timeout=2, limits=httpx.Limits(max_connections=1)) as client:
             for product in ("hello", "view"):
                 for label, hours in (("24h", 24), ("7d", 168)):
