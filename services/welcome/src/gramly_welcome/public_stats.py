@@ -160,13 +160,20 @@ class TelegramError(Exception):
 async def telegram(client: httpx.AsyncClient, method: str, payload: dict[str, Any],
                    media: bytes | None = None) -> dict[str, Any]:
     url = f"https://api.telegram.org/bot{get_settings().interface_bot_token}/{method}"
-    if media is None:
-        response = await client.post(url, json=payload)
-    else:
-        response = await client.post(url, data={
-            key: json.dumps(value) if isinstance(value, (dict, list, bool)) else str(value)
-            for key, value in payload.items()
-        }, files={"media": ("gramly-live.png", media, "image/png")})
+    request_logger = logging.getLogger("httpx")
+    previous_level = request_logger.level
+    # HTTPX logs the full URL at INFO, including the bot token.
+    request_logger.setLevel(max(previous_level, logging.WARNING))
+    try:
+        if media is None:
+            response = await client.post(url, json=payload)
+        else:
+            response = await client.post(url, data={
+                key: json.dumps(value) if isinstance(value, (dict, list, bool)) else str(value)
+                for key, value in payload.items()
+            }, files={"media": ("gramly-live.png", media, "image/png")})
+    finally:
+        request_logger.setLevel(previous_level)
     body = response.json()
     if not isinstance(body, dict):
         raise ValueError("Telegram response unavailable")

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import logging
 from datetime import UTC, datetime, timedelta
 from io import BytesIO
 from types import SimpleNamespace
@@ -196,6 +197,16 @@ async def test_http_transport_preserves_telegram_retry_after() -> None:
         with pytest.raises(public_stats.TelegramError) as caught:
             await public_stats.telegram(client, "sendPhoto", {})
     assert caught.value.code == 429 and caught.value.retry_after == 600
+
+
+async def test_http_info_logs_cannot_expose_bot_token(caplog: pytest.LogCaptureFixture) -> None:
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, json={"ok": True, "result": {"message_id": 901}})
+    with caplog.at_level(logging.INFO, logger="httpx"):
+        async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:
+            await public_stats.telegram(client, "sendPhoto", {})
+        assert logging.getLogger("httpx").level == logging.INFO
+    assert "123:test" not in caplog.text
 
 
 @pytest.mark.parametrize("module", [webhook_admin, view_reconcile])
