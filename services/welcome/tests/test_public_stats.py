@@ -65,6 +65,14 @@ def test_public_counts_are_global_and_completed_requests_not_targets() -> None:
     assert 'emoji-id="5429178965287782978"' in body  # CuteEmoji.
 
 
+def test_caption_without_channel_premium_capability_has_no_ordinary_emoji() -> None:
+    body = public_stats.caption(data(), premium=False)
+    assert body.startswith("<b>Gramly — live-статистика</b>")
+    assert "Пользователей Gramly" in body and "Данные на" in body
+    assert "<tg-emoji" not in body and not any(char in body for char in "🐊💚💬🔎📈📣✅")
+    assert "Минск" not in body and "Контакт —" not in body
+
+
 @pytest.mark.parametrize("failure", ["missing", "old", "future", "yesterday", "unknown", "negative"])
 def test_incomplete_or_stale_data_never_becomes_zero(failure: str) -> None:
     rows = sources()

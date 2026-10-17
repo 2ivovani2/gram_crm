@@ -90,11 +90,11 @@ async def snapshot(sessions: Any, inventory: dict[str, Any] | None, now: datetim
     return data
 
 
-def caption(data: dict[str, Any]) -> str:
+def caption(data: dict[str, Any], *, premium: bool = True) -> str:
     def number(key: str) -> str:
         return f"{count(data[key]):,}".replace(",", " ")
     at = datetime.fromisoformat(data["as_of"]).astimezone(MINSK)
-    return (
+    body = (
         '<tg-emoji emoji-id="5332587465788106352">🐊</tg-emoji> <b>Gramly — live-статистика</b>\n\n'
         f'<tg-emoji emoji-id="5429178965287782978">💚</tg-emoji> Пользователей Gramly: <b>{number("users")}</b>\n'
         f'<tg-emoji emoji-id="5443038326535759644">💬</tg-emoji> Контактов в ботах за всё время: <b>{number("contacts")}</b>\n\n'
@@ -104,6 +104,8 @@ def caption(data: dict[str, Any]) -> str:
         f'<tg-emoji emoji-id="5429501538806548545">✅</tg-emoji> Успешных анализов за 7 дней: <b>{number("view_analyses")}</b>\n\n'
         f"Данные на {at:%d.%m.%Y %H:%M}"
     )
+
+    return body if premium else re.sub(r'<tg-emoji emoji-id="[0-9]+">.*?</tg-emoji> ', "", body)
 
 
 def chart(data: dict[str, Any]) -> bytes:
@@ -202,7 +204,7 @@ async def deliver(sessions: Any, client: httpx.AsyncClient, config: dict[str, An
         return
     if config.get("as_of") and datetime.fromisoformat(config["as_of"]) > datetime.fromisoformat(data["as_of"]):
         return
-    markup, body, media = keyboard(), caption(data), chart(data)
+    markup, body, media = keyboard(), caption(data, premium=config.get("premium_emoji", True)), chart(data)
     digest = hashlib.sha256(media).hexdigest()
     content_hash = hashlib.sha256(json.dumps([body, digest, markup], sort_keys=True).encode()).hexdigest()
     if config.get("content_hash") == content_hash:
