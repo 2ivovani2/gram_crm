@@ -1,39 +1,17 @@
 from __future__ import annotations
 
 import asyncio
-import json
-import logging
 from pathlib import Path
 
-import httpx
 from aiogram import Bot
 from aiogram.types import BotCommand, MenuButtonWebApp, WebAppInfo
 
 from .config import get_settings
-
-logger = logging.getLogger(__name__)
+from .profile_photos import set_profile_photo
 
 
 async def _set_profile_photo(token: str) -> bool:
-    avatar = Path("/app/assets/gramlyhello-avatar.png")
-    if not avatar.exists():
-        logger.warning("GramlyHello profile avatar is missing: %s", avatar)
-        return False
-    try:
-        async with httpx.AsyncClient(timeout=30) as client:
-            response = await client.post(
-                f"https://api.telegram.org/bot{token}/setMyProfilePhoto",
-                data={"photo": json.dumps({"type": "static", "photo": "attach://avatar"})},
-                files={"avatar": (avatar.name, avatar.read_bytes(), "image/png")},
-            )
-            payload = response.json()
-    except (httpx.HTTPError, ValueError, OSError):
-        logger.warning("Could not update GramlyHello profile avatar", exc_info=True)
-        return False
-    if not response.is_success or not payload.get("ok"):
-        logger.warning("Telegram rejected GramlyHello profile avatar: %s", payload.get("description"))
-        return False
-    return True
+    return await set_profile_photo(token, Path("/app/assets/gramlyhello-avatar.png"))
 
 
 async def reconcile() -> None:

@@ -11,7 +11,7 @@ import httpx
 import pytest
 from PIL import Image
 
-from gramly_welcome import public_stats, view_reconcile, webhook_admin
+from gramly_welcome import profile_photos, public_stats, view_reconcile, webhook_admin
 from gramly_welcome.models import DashboardSnapshot
 
 NOW = datetime(2026, 10, 18, 12, tzinfo=UTC)
@@ -214,15 +214,34 @@ async def test_http_info_logs_cannot_expose_bot_token(caplog: pytest.LogCaptureF
 async def test_avatar_only_upload_returns_confirmed_result(module: Any, accepted: bool,
     monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
     avatar = tmp_path / "original.png"
-    avatar.write_bytes(b"original-image")
+    image = Image.new("RGB", (32, 32), "#11bb77")
+    image.putpixel((0, 0), (255, 0, 0))
+    image.save(avatar)
+    original = avatar.read_bytes()
     monkeypatch.setattr(module, "Path", lambda _path: avatar)
-    requests = []
-    def handler(request: httpx.Request) -> httpx.Response:
-        requests.append(request)
-        return httpx.Response(200, json={"ok": accepted})
-    client_type = httpx.AsyncClient
-    monkeypatch.setattr(module.httpx, "AsyncClient", lambda **kwargs: client_type(
-        **kwargs, transport=httpx.MockTransport(handler)))
+    bot = AsyncMock()
+    bot.__aenter__.return_value = bot
+    bot.set_my_profile_photo.return_value = accepted
+    monkeypatch.setattr(profile_photos, "Bot", lambda _token: bot)
     assert await module._set_profile_photo("123:test") is accepted
-    assert len(requests) == 1 and requests[0].url.path.endswith("/setMyProfilePhoto")
-    assert b"original-image" in requests[0].content
+    bot.set_my_profile_photo.assert_awaited_once()
+    assert bot.set_my_profile_photo.await_args is not None
+    photo = bot.set_my_profile_photo.await_args.args[0].photo
+    assert photo.filename.endswith(".jpg")
+    with Image.open(BytesIO(photo.data)) as uploaded:
+        assert uploaded.format == "JPEG" and uploaded.size == image.size
+        pixel = uploaded.convert("RGB").getpixel((0, 0))
+        assert isinstance(pixel, tuple) and pixel[0] > 200
+    assert avatar.read_bytes() == original
+    bot.set_webhook.assert_not_awaited()
+    bot.set_my_commands.assert_not_awaited()
+
+
+async def test_invalid_avatar_never_makes_a_telegram_request(monkeypatch: pytest.MonkeyPatch, tmp_path: Any) -> None:
+    avatar = tmp_path / "invalid.png"
+    avatar.write_bytes(b"not-an-image")
+    create_bot = AsyncMock()
+    monkeypatch.setattr(profile_photos, "Bot", create_bot)
+    assert not await profile_photos.set_profile_photo("123:test", avatar)
+    assert not await profile_photos.set_profile_photo("123:test", tmp_path / "missing.png")
+    create_bot.assert_not_called()
