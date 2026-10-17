@@ -201,10 +201,13 @@ async def deliver(sessions: Any, client: httpx.AsyncClient, config: dict[str, An
                   data: dict[str, Any], now: datetime) -> None:
     if config.get("retry_at") and datetime.fromisoformat(config["retry_at"]) > now:
         return
-    if config.get("as_of") and datetime.fromisoformat(config["as_of"]) >= datetime.fromisoformat(data["as_of"]):
+    if config.get("as_of") and datetime.fromisoformat(config["as_of"]) > datetime.fromisoformat(data["as_of"]):
         return
     markup, body, media = keyboard(), caption(data), chart(data)
     digest = hashlib.sha256(media).hexdigest()
+    content_hash = hashlib.sha256(json.dumps([body, digest, markup], sort_keys=True).encode()).hexdigest()
+    if config.get("content_hash") == content_hash:
+        return
     message_id = config.get("message_id")
     current = config
     if message_id is None:
@@ -246,7 +249,7 @@ async def deliver(sessions: Any, client: httpx.AsyncClient, config: dict[str, An
             logger.warning("Public statistics delivery deferred")
             return
     saved = await save_state(sessions, current, {**current, "status": "active", "message_id": message_id,
-        "as_of": data["as_of"], "chart_hash": digest, "retry_at": None})
+        "as_of": data["as_of"], "chart_hash": digest, "content_hash": content_hash, "retry_at": None})
     if not saved:
         logger.warning("Public statistics result requires reconciliation")
 

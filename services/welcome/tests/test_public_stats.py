@@ -124,6 +124,23 @@ async def test_first_send_records_marker_before_io_and_then_only_edits(monkeypat
     assert request.await_args.args[2]["message_id"] == 901
 
 
+async def test_new_counts_publish_even_when_oldest_source_time_is_unchanged(monkeypatch: pytest.MonkeyPatch) -> None:
+    writes = []
+    async def save(_sessions: Any, _old: Any, new: Any, **_kwargs: Any) -> bool:
+        writes.append(new)
+        return True
+    request = AsyncMock(return_value={"message_id": 901})
+    monkeypatch.setattr(public_stats, "save_state", save)
+    monkeypatch.setattr(public_stats, "telegram", request)
+    initial = data()
+    await public_stats.deliver(None, AsyncMock(), {"channel_id": -1001}, initial, NOW)
+    active = writes[-1]
+    await public_stats.deliver(None, AsyncMock(), active, {**initial, "contacts": initial["contacts"] + 1}, NOW)
+    assert request.await_args is not None
+    assert request.await_args.args[1] == "editMessageCaption"
+    assert writes[-1]["as_of"] == active["as_of"] and writes[-1]["content_hash"] != active["content_hash"]
+
+
 @pytest.mark.parametrize("initial", [True, False])
 @pytest.mark.parametrize("error", ["timeout", "forbidden", "bad_request", "rate_limit", "unchanged"])
 async def test_delivery_failures_preserve_single_message(monkeypatch: pytest.MonkeyPatch,
