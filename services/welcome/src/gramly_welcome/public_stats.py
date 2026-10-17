@@ -95,15 +95,14 @@ def caption(data: dict[str, Any]) -> str:
         return f"{count(data[key]):,}".replace(",", " ")
     at = datetime.fromisoformat(data["as_of"]).astimezone(MINSK)
     return (
-        "📊 <b>Gramly — live-статистика</b>\n\n"
-        f"👥 Пользователей Gramly: <b>{number('users')}</b>\n"
-        f"💬 Контактов в ботах за всё время: <b>{number('contacts')}</b>\n\n"
-        "🔎 <b>Gramly View</b>\n"
-        f"👤 Пользователей: <b>{number('view_users')}</b>\n"
-        f"📣 Каналов в базе аналитики: <b>{number('view_channels')}</b>\n"
-        f"✅ Успешных анализов за 7 дней: <b>{number('view_analyses')}</b>\n\n"
-        f"Данные на {at:%d.%m.%Y %H:%M} · Минск\n"
-        "Контакт — один пользователь в одном боте."
+        '<tg-emoji emoji-id="5332587465788106352">🐊</tg-emoji> <b>Gramly — live-статистика</b>\n\n'
+        f'<tg-emoji emoji-id="5429178965287782978">💚</tg-emoji> Пользователей Gramly: <b>{number("users")}</b>\n'
+        f'<tg-emoji emoji-id="5443038326535759644">💬</tg-emoji> Контактов в ботах за всё время: <b>{number("contacts")}</b>\n\n'
+        '<tg-emoji emoji-id="5429419796988970289">🔎</tg-emoji> <b>Gramly View</b>\n'
+        f'<tg-emoji emoji-id="5244837092042750681">📈</tg-emoji> Пользователей: <b>{number("view_users")}</b>\n'
+        f'<tg-emoji emoji-id="5424818078833715060">📣</tg-emoji> Каналов в базе аналитики: <b>{number("view_channels")}</b>\n'
+        f'<tg-emoji emoji-id="5429501538806548545">✅</tg-emoji> Успешных анализов за 7 дней: <b>{number("view_analyses")}</b>\n\n'
+        f"Данные на {at:%d.%m.%Y %H:%M}"
     )
 
 
