@@ -58,6 +58,19 @@ def test_public_counts_are_global_and_completed_requests_not_targets() -> None:
     body = public_stats.caption(result)
     assert "1 234 567" in body and "14:58" in body
     assert len(body) < 1024 and "₽" not in body
+    assert "Минск" not in body and "Контакт —" not in body
+    assert body.count("<tg-emoji ") == body.count("</tg-emoji>") == 7
+    assert 'emoji-id="5332587465788106352"' in body  # CubigatorEmoji from the news channel.
+    assert 'emoji-id="5443038326535759644"' in body  # NewsEmoji.
+    assert 'emoji-id="5429178965287782978"' in body  # CuteEmoji.
+
+
+def test_caption_without_channel_premium_capability_has_no_ordinary_emoji() -> None:
+    body = public_stats.caption(data(), premium=False)
+    assert body.startswith("<b>Gramly — live-статистика</b>")
+    assert "Пользователей Gramly" in body and "Данные на" in body
+    assert "<tg-emoji" not in body and not any(char in body for char in "🐊💚💬🔎📈📣✅")
+    assert "Минск" not in body and "Контакт —" not in body
 
 
 @pytest.mark.parametrize("failure", ["missing", "old", "future", "yesterday", "unknown", "negative"])
