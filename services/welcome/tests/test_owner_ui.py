@@ -409,3 +409,33 @@ async def test_unprocessed_or_nonprivate_input_is_not_deleted(outcome: str) -> N
 def test_channel_navigation_and_legacy_toggle_are_read_only(raw: str) -> None:
     assert _navigation(raw)
     assert _legacy_navigation(raw)
+
+
+@pytest.mark.asyncio
+async def test_durable_action_stages_screen_without_waiting_for_previous_cleanup() -> None:
+    from gramly_welcome.owner_actions import current_action
+    client, redis = bot(), MemoryRedis()
+    ui = OwnerUiSession(client, redis, 11, 11)
+    ui.data = {"message_id": 42, "preview_ids": [60], "retired_control_ids": [61], "input_ids": [62]}
+    await ui.save()
+    incoming = message().model_copy(update={
+        "message_id": 70, "text": "/start", "from_user": User(id=11, is_bot=False, first_name="Owner"),
+        "chat": Chat(id=11, type="private"),
+    })
+    context = SimpleNamespace(screen=None)
+
+    async def handler(event: Any, _data: Any) -> None:
+        client.delete_message.assert_not_awaited()
+        await render_owner_ui(event, "Ready", reply_markup=keyboard())
+    token = current_action.set(context)  # type: ignore[arg-type]
+    try:
+        await OwnerUiMiddleware()(handler, incoming, {
+            "bot": client, "state": SimpleNamespace(storage=SimpleNamespace(redis=redis)),
+        })
+    finally:
+        current_action.reset(token)
+    assert context.screen and context.screen["text"].endswith("Ready")
+    saved = json.loads(redis.values[ui.key])
+    assert saved["preview_ids"] == [60] and saved["retired_control_ids"] == [61]
+    assert saved["input_ids"] == [62, 70]
+    client.delete_message.assert_not_awaited()

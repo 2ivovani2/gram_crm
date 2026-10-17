@@ -14,7 +14,7 @@ from sqlalchemy.dialects import postgresql
 from gramly_welcome import hello_capacity, queue_metrics
 from gramly_welcome.bot_deletion import BATCH_SIZE, deletion_batches
 from gramly_welcome.metrics import QUEUE_DEPTH, QUEUE_METRICS_UPDATED
-from gramly_welcome.workers import events, view
+from gramly_welcome.workers import events
 
 
 class Redis:
@@ -161,17 +161,17 @@ async def test_view_pressure_check_is_cached_and_fails_closed(monkeypatch: pytes
 
 
 @pytest.mark.asyncio
-async def test_view_leaves_work_durable_when_hello_is_delayed(monkeypatch: pytest.MonkeyPatch) -> None:
-    stopping = asyncio.Event()
-    claim = AsyncMock()
-    monkeypatch.setattr(view, "claim_inbox_batch", claim)
-    monkeypatch.setattr(view, "view_capacity_available", AsyncMock(return_value=False))
-    health = SimpleNamespace(mark=lambda *_args, **_kwargs: None)
-    worker = asyncio.create_task(view.consume_view_queue("test", 3, stopping, 0.01, health))  # type: ignore[arg-type]
-    await asyncio.sleep(0.04)
-    stopping.set()
-    await worker
-    claim.assert_not_awaited()
+async def test_view_pressure_rejects_analysis_without_consuming_admission(monkeypatch: pytest.MonkeyPatch) -> None:
+    from gramly_welcome import view_bot
+    reserve = AsyncMock()
+    send = AsyncMock()
+    monkeypatch.setattr(view_bot, "view_capacity_available", AsyncMock(return_value=False))
+    monkeypatch.setattr(view_bot, "_reserve_analysis", reserve)
+    monkeypatch.setattr(view_bot, "_send", send)
+    assert not await view_bot._admit_analysis(11, 11)
+    reserve.assert_not_awaited()
+    assert send.await_args is not None
+    assert "приостановлен" in send.await_args.args[1]
 
 
 def test_every_cleanup_batch_is_bounded_and_operations_delete_leaves_first() -> None:

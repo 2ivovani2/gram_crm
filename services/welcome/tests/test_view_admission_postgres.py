@@ -26,6 +26,7 @@ async def store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[async_sessionm
     engine = create_async_engine(DATABASE_URL, connect_args={"server_settings": {"search_path": schema}})
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     monkeypatch.setattr(view_bot, "session_factory", sessions)
+    monkeypatch.setattr(view_bot, "view_capacity_available", AsyncMock(return_value=True))
     try:
         async with engine.begin() as conn:
             await conn.execute(text(f'CREATE SCHEMA "{schema}"'))

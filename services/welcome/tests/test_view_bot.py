@@ -76,6 +76,7 @@ async def test_batch_limit_reports_skipped_links_and_preserves_valid_results(mon
             return None
 
     monkeypatch.setattr(view_bot, "analytics_available", AsyncMock(return_value=True))
+    monkeypatch.setattr(view_bot, "view_capacity_available", AsyncMock(return_value=True))
     monkeypatch.setattr(view_bot, "_reserve_analysis", AsyncMock(return_value=True))
     monkeypatch.setattr(view_bot, "_public_channel_data", lookup)
     monkeypatch.setattr(view_bot, "_send", send)
@@ -103,6 +104,7 @@ async def test_single_analysis_returns_text_without_automatic_image(monkeypatch:
     detail = AsyncMock()
     send = AsyncMock()
     monkeypatch.setattr(view_bot, "analytics_available", AsyncMock(return_value=True))
+    monkeypatch.setattr(view_bot, "view_capacity_available", AsyncMock(return_value=True))
     monkeypatch.setattr(view_bot, "_reserve_analysis", AsyncMock(return_value=True))
     monkeypatch.setattr(view_bot, "_public_channel_data", AsyncMock(return_value=(
         -10042, "channel1", "Канал", 1000, datetime(2026, 9, 28, tzinfo=UTC),
@@ -270,6 +272,7 @@ async def test_private_image_request_reports_failure_unless_part_of_a_batch(
     send = AsyncMock()
     monkeypatch.setattr(view_bot, "session_factory", lambda: Session())
     monkeypatch.setattr(view_bot, "analytics_available", AsyncMock(return_value=available))
+    monkeypatch.setattr(view_bot, "view_capacity_available", AsyncMock(return_value=True))
     monkeypatch.setattr(view_bot, "_reserve_analysis", AsyncMock(return_value=True))
     monkeypatch.setattr(view_bot, "_send", send)
     assert not await view_bot._analyze_private(42, 7, -10099, send_card=False, send_errors=send_errors)
@@ -1029,3 +1032,24 @@ async def test_public_analysis_does_not_start_below_three_accounts(monkeypatch: 
     await view_bot._analyze(123, 42, "https://t.me/durov")
     assert "менее трёх" in send.call_args.args[1]
     reserve.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("available", [False, True])
+async def test_heavy_admission_reports_pressure_without_consuming_reservation(
+    monkeypatch: pytest.MonkeyPatch, available: bool,
+) -> None:
+    from gramly_welcome import view_bot
+    reserve = AsyncMock(return_value=True)
+    send = AsyncMock()
+    monkeypatch.setattr(view_bot, "view_capacity_available", AsyncMock(return_value=available))
+    monkeypatch.setattr(view_bot, "_reserve_analysis", reserve)
+    monkeypatch.setattr(view_bot, "_send", send)
+    assert await view_bot._admit_analysis(42, 7) is available
+    if available:
+        reserve.assert_awaited_once_with(7)
+        send.assert_not_awaited()
+    else:
+        reserve.assert_not_awaited()
+        assert send.await_args is not None
+        assert "Анализ временно приостановлен" in send.await_args.args[1]

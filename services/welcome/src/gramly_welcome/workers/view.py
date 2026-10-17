@@ -20,9 +20,9 @@ from sqlalchemy import func, select, text
 
 from ..config import get_settings
 from ..db import independent_session, session_factory
-from ..hello_capacity import view_capacity_available
 from ..metrics import (
     QUEUE_METRICS_UPDATED,
+    RESPONSE_STAGE_DURATION,
     VIEW_COLLECTION_FAILURES,
     VIEW_LAST_SUCCESS_AGE,
     VIEW_QUEUE_AGE,
@@ -91,6 +91,9 @@ async def process_view_batch(events: list[InboxEvent], worker_id: str, max_attem
     async def process_actor(actor_events: list[InboxEvent]) -> None:
         for event in sorted(actor_events, key=lambda item: item.update_id):
             try:
+                RESPONSE_STAGE_DURATION.labels("view", "queue").observe(
+                    max(0, (datetime.now(UTC) - event.received_at).total_seconds())
+                )
                 await run_leased(
                     process_claimed_event(event, worker_id, max_attempts),
                     InboxEvent,
@@ -115,7 +118,7 @@ async def consume_view_queue(
     try:
         while not stopping.is_set():
             try:
-                if len(active) < VIEW_CONCURRENCY and await view_capacity_available():
+                if len(active) < VIEW_CONCURRENCY:
                     async with session_factory() as session:
                         events = await claim_inbox_batch(
                             session, worker_id=worker_id, limit=VIEW_CONCURRENCY - len(active),
