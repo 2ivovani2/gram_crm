@@ -144,3 +144,9 @@ OWNER_RESPONSE_LATENCY = Histogram(
     "welcome_owner_response_latency_seconds", "Committed owner response delivery latency",
     buckets=(0.1, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300),
 )
+
+
+RESPONSE_STAGE_DURATION = Histogram(
+    "welcome_response_stage_duration_seconds", "Response stage duration without user identifiers",
+    ["product", "stage"], buckets=(0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 180, 900),
+)

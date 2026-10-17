@@ -416,14 +416,15 @@ class OwnerUiMiddleware(BaseMiddleware):
             }.get(command if command.startswith("/") else (event.text or ""), "input")
             session.navigate(route)
             data["owner_ui_leave_form"] = route != "input"
-        await session.cleanup_preview()
-        pending_inputs = [
-            item for item in session.data.get("input_ids", [])
-            if isinstance(item, int) and item != session.data.get("message_id")
-        ]
-        if pending_inputs:
-            session.data["input_ids"] = await cleanup_owner_inputs(session.bot, message.chat.id, pending_inputs)
-            await session.save()
+        if current_action.get() is None:
+            await session.cleanup_preview()
+            pending_inputs = [
+                item for item in session.data.get("input_ids", [])
+                if isinstance(item, int) and item != session.data.get("message_id")
+            ]
+            if pending_inputs:
+                session.data["input_ids"] = await cleanup_owner_inputs(session.bot, message.chat.id, pending_inputs)
+                await session.save()
         token = _current.set(session)
         try:
             result = await handler(event, data)

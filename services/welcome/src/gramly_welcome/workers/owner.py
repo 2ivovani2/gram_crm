@@ -17,7 +17,14 @@ from sqlalchemy.orm import aliased
 from ..config import get_settings
 from ..db import owner_engine
 from ..db import owner_session as independent_session
-from ..metrics import OLDEST_PENDING_AGE, OWNER_ACTION_DURATION, OWNER_ACTIONS, OWNER_HEARTBEAT, QUEUE_DEPTH
+from ..metrics import (
+    OLDEST_PENDING_AGE,
+    OWNER_ACTION_DURATION,
+    OWNER_ACTIONS,
+    OWNER_HEARTBEAT,
+    QUEUE_DEPTH,
+    RESPONSE_STAGE_DURATION,
+)
 from ..models import InboxEvent, InboxSource, OwnerReply
 from ..owner_actions import run_owner_action
 from ..owner_bot import interface_bot
@@ -150,6 +157,9 @@ async def renew_lease(event_id: int, worker_id: str) -> None:
 
 async def process(event: InboxEvent, worker_id: str) -> None:
     started = monotonic()
+    RESPONSE_STAGE_DURATION.labels("hello", "queue").observe(
+        max(0, (datetime.now(UTC) - event.received_at).total_seconds())
+    )
     renewal = asyncio.create_task(renew_lease(event.id, worker_id))
     action = asyncio.create_task(run_owner_action(event.payload))
     try:

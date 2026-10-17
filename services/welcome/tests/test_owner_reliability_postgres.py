@@ -248,7 +248,7 @@ async def test_start_replacement_is_durable_before_cleanup_and_never_resends(
             assert reply.payload["delivered_message_id"] == 99
             assert screen_state["message_id"] == 99
             assert screen_state["retired_control_ids"] == ([44] if failure == "delete_timeout" else [])
-            bot.delete_message.assert_awaited_once_with(333, 44, request_timeout=3)
+            bot.delete_message.assert_awaited_once_with(333, 44, request_timeout=1)
 
 
 @pytest.mark.asyncio
@@ -418,3 +418,35 @@ async def test_cleanup_intent_commits_with_fsm_and_never_deletes_on_rollback(
         assert await session.get(OwnerControlState, 444) is None
         assert await session.get(OwnerReply, 71) is None
     client.delete_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_preview_cleanup_releases_actor_lock_and_preserves_new_navigation(
+    store: async_sessionmaker[db.ApplicationSession],
+) -> None:
+    await seed(store)
+    async with store() as session, session.begin():
+        state = await session.get(OwnerControlState, 333)
+        assert state
+        state.storage = {"ui": json.dumps({"message_id": 44, "preview_ids": [70, 44]})}
+    bot = AsyncMock()
+
+    async def newer_screen(*args: Any, **kwargs: Any) -> None:
+        # Deletion is after the response commit and outside the actor lock.
+        async with store() as session, session.begin():
+            assert await session.scalar(text(f"SELECT pg_try_advisory_xact_lock({owner_actions.ACTOR_LOCK})"),
+                                        {"actor": 333})
+            reply = await session.get(OwnerReply, 333)
+            state = await session.get(OwnerControlState, 333, with_for_update=True)
+            assert reply and reply.status == "delivered" and state
+            state.revision += 1
+            state.storage = {"ui": json.dumps({"message_id": 99, "input_ids": [88]})}
+    bot.delete_message.side_effect = newer_screen
+    assert await owner_reply.deliver_next_reply(bot)
+    bot.delete_message.assert_awaited_once_with(333, 70, request_timeout=1)
+    async with store() as session:
+        state = await session.get(OwnerControlState, 333)
+        assert state and state.revision == 2
+        assert json.loads(state.storage["ui"]) == {"message_id": 99, "input_ids": [88]}
+    assert not await owner_reply.deliver_next_reply(bot)
+    bot.edit_message_text.assert_awaited_once()

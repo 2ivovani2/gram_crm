@@ -38,9 +38,9 @@ async def test_view_batch_orders_each_person_without_blocking_others(
     monkeypatch.setattr(view, "process_claimed_event", process)
     monkeypatch.setattr(view, "run_leased", leased)
     events = [
-        cast(InboxEvent, SimpleNamespace(id=1, actor_id=1, update_id=20)),
-        cast(InboxEvent, SimpleNamespace(id=2, actor_id=2, update_id=30)),
-        cast(InboxEvent, SimpleNamespace(id=3, actor_id=1, update_id=10)),
+        cast(InboxEvent, SimpleNamespace(id=1, actor_id=1, update_id=20, received_at=datetime.now(UTC))),
+        cast(InboxEvent, SimpleNamespace(id=2, actor_id=2, update_id=30, received_at=datetime.now(UTC))),
+        cast(InboxEvent, SimpleNamespace(id=3, actor_id=1, update_id=10, received_at=datetime.now(UTC))),
     ]
 
     await view.process_view_batch(events, "view:test", 3)
@@ -92,7 +92,9 @@ async def test_view_metrics_separate_pending_work_from_collection_failures(
 
 @pytest.mark.asyncio
 async def test_view_refills_slots_while_slow_analysis_is_running(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(view, "view_capacity_available", AsyncMock(return_value=True))
+    from gramly_welcome import hello_capacity
+    pressure = AsyncMock(return_value=False)
+    monkeypatch.setattr(hello_capacity, "view_capacity_available", pressure)
     slow = asyncio.Event()
     fifth = asyncio.Event()
     stopping = asyncio.Event()
@@ -129,6 +131,7 @@ async def test_view_refills_slots_while_slow_analysis_is_running(monkeypatch: py
     try:
         await asyncio.wait_for(fifth.wait(), timeout=1)
         assert not slow.is_set() and peak <= view.VIEW_CONCURRENCY
+        pressure.assert_not_awaited()
         stopping.set()
         await asyncio.sleep(0.02)
         assert not worker.done(), "Shutdown must drain the running analysis"
@@ -141,7 +144,7 @@ async def test_view_refills_slots_while_slow_analysis_is_running(monkeypatch: py
 @pytest.mark.asyncio
 async def test_view_timeout_requeues_without_waiting_for_lease_expiry(monkeypatch: pytest.MonkeyPatch) -> None:
     retries: list[str] = []
-    event = cast(InboxEvent, SimpleNamespace(id=1, actor_id=1, update_id=1))
+    event = cast(InboxEvent, SimpleNamespace(id=1, actor_id=1, update_id=1, received_at=datetime.now(UTC)))
 
     class Session:
         async def __aenter__(self) -> Session:

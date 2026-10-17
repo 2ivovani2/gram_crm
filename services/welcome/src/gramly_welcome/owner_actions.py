@@ -10,6 +10,7 @@ from __future__ import annotations
 import copy
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from time import monotonic
 from typing import Any
 
 from sqlalchemy import select, text
@@ -17,6 +18,7 @@ from sqlalchemy.dialects.postgresql import insert
 
 from .db import owner_session as independent_session
 from .db import owner_transaction
+from .metrics import RESPONSE_STAGE_DURATION
 from .models import OwnerAction, OwnerControlState, OwnerReply
 
 
@@ -98,7 +100,11 @@ async def run_owner_action(payload: dict[str, Any]) -> str:
             transaction_token = owner_transaction.set(session)
             action_token = current_action.set(context)
             try:
-                result = await interface_dispatcher().feed_update(interface_bot(), update)
+                started = monotonic()
+                try:
+                    result = await interface_dispatcher().feed_update(interface_bot(), update)
+                finally:
+                    RESPONSE_STAGE_DURATION.labels("hello", "handler").observe(monotonic() - started)
                 outcome = "ignored" if result is UNHANDLED else "applied"
                 state.storage = context.values
                 session.add(OwnerAction(update_id=update.update_id, actor_id=actor_id, outcome=outcome))

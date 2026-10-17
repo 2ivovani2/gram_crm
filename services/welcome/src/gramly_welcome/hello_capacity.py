@@ -3,11 +3,12 @@ from __future__ import annotations
 
 import asyncio
 import json
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import and_, case, func, or_, select, text
+from sqlalchemy import and_, or_, select, text
 from sqlalchemy.orm import aliased
+from sqlalchemy.sql import Select
 
 from .db import independent_session
 from .metrics import VIEW_HELLO_PAUSED
@@ -40,31 +41,30 @@ return 1
 
 
 async def hello_is_delayed() -> bool:
-    now = datetime.now(UTC)
+    cutoff = datetime.now(UTC) - timedelta(seconds=5)
     async with asyncio.timeout(2.5), independent_session() as session, session.begin():
         await session.execute(text("SET LOCAL statement_timeout = '2s'"))
-        # Interface source hints are not refreshed by ordered owner claims.
-        # Measure actual owner events separately; stale hints must not pause View.
-        oldest = await session.scalar(select(func.min(InboxSource.next_available_at)).where(
-            InboxSource.source_key.not_in(("view", "interface")), InboxSource.pending_count > 0,
-            InboxSource.next_available_at <= now,
-        ))
-        owner = await session.scalar(select(func.min(InboxEvent.received_at)).where(
-            InboxEvent.bot_id.is_(None), InboxEvent.source_key == "interface",
-            InboxEvent.status.in_(("pending", "retry", "processing")),
-        ))
-        replies = await session.scalar(select(func.min(case(
-            (OwnerReply.status == "sending", OwnerReply.lease_expires_at),
-            else_=OwnerReply.available_at,
-        ))).where(or_(
-            and_(OwnerReply.status.in_(("pending", "retry")), OwnerReply.available_at <= now),
-            and_(OwnerReply.status == "sending", OwnerReply.lease_expires_at < now),
-        )))
-        expired_clients = await session.scalar(select(func.min(InboxEvent.lease_expires_at)).where(
-            InboxEvent.bot_id.is_not(None), InboxEvent.source_key != "view",
-            InboxEvent.status == "processing", InboxEvent.lease_expires_at < now,
-        ))
-        dates = [oldest, owner, replies, expired_clients]
+        await session.execute(text("SET LOCAL lock_timeout = '1s'"))
+        # EXISTS stops at the first overdue row; completed history is irrelevant.
+        queries: list[Select[Any]] = [
+            select(InboxSource.source_key).where(
+                InboxSource.source_key.not_in(("view", "interface")),
+                InboxSource.pending_count > 0, InboxSource.next_available_at < cutoff,
+            ),
+            select(InboxEvent.id).where(
+                InboxEvent.bot_id.is_(None), InboxEvent.source_key == "interface",
+                InboxEvent.status.in_(("pending", "retry", "processing")),
+                InboxEvent.received_at < cutoff,
+            ),
+            select(OwnerReply.update_id).where(or_(
+                and_(OwnerReply.status.in_(("pending", "retry")), OwnerReply.available_at < cutoff),
+                and_(OwnerReply.status == "sending", OwnerReply.lease_expires_at < cutoff),
+            )),
+            select(InboxEvent.id).where(
+                InboxEvent.bot_id.is_not(None), InboxEvent.source_key != "view",
+                InboxEvent.status == "processing", InboxEvent.lease_expires_at < cutoff,
+            ),
+        ]
         for model, statuses in (
             (ClientMessage, ("scheduled", "retry")),
             (DeliveryOperation, ("scheduled", "retry")),
@@ -72,24 +72,21 @@ async def hello_is_delayed() -> bool:
             (JoinRequest, ("scheduled",)),
             (JoinRequestActivation, ("pending",)),
         ):
-            due = and_(model.status.in_(statuses), model.due_at <= now)
+            due = and_(model.status.in_(statuses), model.due_at < cutoff)
             if model is DeliveryOperation:
                 dependency = aliased(DeliveryOperation)
-                dependency_status = (select(dependency.status)
-                    .where(dependency.id == DeliveryOperation.depends_on_operation_id)
-                    .correlate(DeliveryOperation).limit(1).scalar_subquery())
-                due = and_(due, or_(
-                    DeliveryOperation.depends_on_operation_id.is_(None), dependency_status == "sent",
-                ))
-            dates.append(await session.scalar(select(func.min(case(
-                (model.status == "processing", model.lease_expires_at), else_=model.due_at,
-            ))).where(
-                or_(
-                    due,
-                    and_(model.status == "processing", model.lease_expires_at < now),
-                ),
+                dependency_sent = (select(dependency.id).where(
+                    dependency.id == DeliveryOperation.depends_on_operation_id,
+                    dependency.status == "sent",
+                ).correlate(DeliveryOperation).exists())
+                due = and_(due, or_(DeliveryOperation.depends_on_operation_id.is_(None), dependency_sent))
+            queries.append(select(model.id).where(or_(
+                due, and_(model.status == "processing", model.lease_expires_at < cutoff),
             )))
-    return any((now - date).total_seconds() > 5 for date in dates if date is not None)
+        for query in queries:
+            if await session.scalar(select(query.exists())):
+                return True
+    return False
 
 
 async def view_capacity_available(redis: Any = None) -> bool:

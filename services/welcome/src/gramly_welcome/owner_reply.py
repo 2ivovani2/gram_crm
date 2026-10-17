@@ -7,10 +7,11 @@ blindly repeated. A connection-scoped actor lock spans those short transactions.
 
 from __future__ import annotations
 
-import asyncio
 import json
+import logging
 import secrets
 from datetime import UTC, datetime, timedelta
+from time import monotonic
 from typing import Any
 
 from aiogram import Bot
@@ -21,10 +22,12 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from .bot_ui import plain_markup, plain_text
 from .db import owner_engine
-from .metrics import OWNER_REPLIES, OWNER_RESPONSE_LATENCY
+from .metrics import OWNER_REPLIES, OWNER_RESPONSE_LATENCY, RESPONSE_STAGE_DURATION
 from .models import InboxEvent, OwnerControlState, OwnerReply
 from .owner_actions import ACTOR_LOCK
 from .owner_ui import cleanup_owner_inputs
+
+logger = logging.getLogger(__name__)
 
 
 async def _persist(session: AsyncSession, reply: OwnerReply, **values: Any) -> None:
@@ -34,6 +37,49 @@ async def _persist(session: AsyncSession, reply: OwnerReply, **values: Any) -> N
 
 
 async def deliver_next_reply(bot: Bot) -> bool:
+    cleanup: list[tuple[int, str, int, int]] = []
+    worked = await _deliver_next_reply(bot, cleanup)
+    # The response and sending marker are committed; no actor lock or connection
+    # remains held during best-effort deletion of superseded messages.
+    for actor, key, anchor, chat_id in cleanup:
+        started = monotonic()
+        try:
+            await cleanup_delivered_screen(bot, actor, key, anchor, chat_id)
+        except Exception:
+            logger.warning("Owner screen cleanup deferred")
+        finally:
+            RESPONSE_STAGE_DURATION.labels("hello", "cleanup").observe(monotonic() - started)
+    return worked
+
+
+async def cleanup_delivered_screen(bot: Bot, actor: int, key: str, anchor: int, chat_id: int) -> None:
+    async with AsyncSession(owner_engine(), expire_on_commit=False) as session, session.begin():
+        await session.execute(text("SET LOCAL statement_timeout = '2s'"))
+        state = await session.get(OwnerControlState, actor)
+        if state is None:
+            return
+        revision = state.revision
+        raw = state.storage.get(key)
+        screen = json.loads(raw or "{}")
+        if screen.get("message_id") != anchor:
+            return
+        fields = ("input_ids", "preview_ids", "retired_control_ids")
+        ids = list(dict.fromkeys(item for field in fields for item in screen.get(field, [])
+                                 if isinstance(item, int) and item != anchor))
+    remaining = set(await cleanup_owner_inputs(bot, chat_id, ids))
+    removed = set(ids) - remaining
+    async with AsyncSession(owner_engine(), expire_on_commit=False) as session, session.begin():
+        await session.execute(text("SET LOCAL statement_timeout = '2s'"))
+        await session.execute(text("SET LOCAL lock_timeout = '1s'"))
+        state = await session.get(OwnerControlState, actor, with_for_update=True)
+        if state is None or state.revision != revision or state.storage.get(key) != raw:
+            return  # New navigation owns its state; retained intent is harmless.
+        for field in fields:
+            screen[field] = [item for item in screen.get(field, []) if item not in removed and item != anchor]
+        state.storage = {**state.storage, key: json.dumps(screen)}
+
+
+async def _deliver_next_reply(bot: Bot, cleanup: list[tuple[int, str, int, int]]) -> bool:
     now = datetime.now(UTC)
     # Hold the connection explicitly: pool check-in must not leak a session
     # advisory lock to an unrelated request between the two commits.
@@ -190,38 +236,14 @@ async def deliver_next_reply(bot: Bot) -> bool:
                     reply.lease_expires_at = None
                 if response_latency is not None:
                     OWNER_RESPONSE_LATENCY.observe(response_latency)
-                # The new anchor is durable before deleting the old control.
-                # Cleanup failure never retries sendMessage or loses the menu.
-                old_anchor = payload.get("replace_anchor")
-                if status == "delivered" and isinstance(old_anchor, int) and old_anchor != anchor:
-                    try:
-                        async with asyncio.timeout(3):
-                            await bot.delete_message(payload["chat_id"], old_anchor, request_timeout=3)
-                    except Exception:
-                        pass  # Persisted retired ID is retried on the next UI interaction.
-                    else:
-                        async with session.begin():
-                            values = dict(state.storage)
-                            key = payload["storage_key"]
-                            screen = json.loads(values.get(key) or "{}")
-                            screen["retired_control_ids"] = [
-                                item for item in screen.get("retired_control_ids", []) if item != old_anchor
-                            ]
-                            values[key] = json.dumps(screen)
-                            state.storage = values
                 OWNER_REPLIES.labels(status).inc()
-                if status == "delivered" and not payload.get("notification"):
-                    key = payload["storage_key"]
-                    screen = json.loads(state.storage.get(key) or "{}")
-                    pending_inputs = [
-                        item for item in screen.get("input_ids", [])
-                        if isinstance(item, int) and item != anchor
-                    ]
-                    if pending_inputs:
-                        remaining = await cleanup_owner_inputs(bot, payload["chat_id"], pending_inputs)
-                        async with session.begin():
-                            screen["input_ids"] = remaining
-                            state.storage = {**state.storage, key: json.dumps(screen)}
+                if status == "delivered":
+                    assert reply.delivered_at is not None
+                    RESPONSE_STAGE_DURATION.labels("hello", "prepared_to_telegram").observe(
+                        max(0, (reply.delivered_at - reply.created_at).total_seconds())
+                    )
+                    if not payload.get("notification") and isinstance(anchor, int):
+                        cleanup.append((actor, payload["storage_key"], anchor, payload["chat_id"]))
                 return True
         finally:
             if actor is not None:

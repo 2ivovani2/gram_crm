@@ -17,6 +17,7 @@ from collections.abc import Sequence
 from contextvars import ContextVar
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal, InvalidOperation
+from time import monotonic
 from typing import Any, cast
 
 from aiogram import Bot
@@ -39,6 +40,8 @@ from .bot_ui import plain_markup, plain_text
 from .config import get_settings
 from .crypto import TokenKeyring
 from .db import session_factory
+from .hello_capacity import view_capacity_available
+from .metrics import RESPONSE_STAGE_DURATION
 from .models import (
     ViewChannelSnapshot,
     ViewCollection,
@@ -1038,8 +1041,7 @@ async def _analyze_impl(chat_id: int, owner_id: int, query: str) -> list[int]:
         await _send(chat_id, "<b>Анализ временно приостановлен</b>\nДоступно менее трёх рабочих аккаунтов сбора. "
                     "Сохранённые отчёты остаются доступны. Попробуйте позже.", icon="warning")
         return []
-    if not await _reserve_analysis(owner_id):
-        await _send(chat_id, "<b>Слишком частые запросы</b>\nПовторите анализ через 10 секунд.", icon="timer")
+    if not await _admit_analysis(chat_id, owner_id):
         return []
     overflow = max(0, len(targets) - MAX_CHANNELS)
     targets = targets[:MAX_CHANNELS]
@@ -1222,9 +1224,7 @@ async def _analyze_private_impl(chat_id: int, owner_id: int, channel_id: int, *,
             await _send(chat_id, "<b>Анализ временно приостановлен</b>\nРабочих аккаунтов меньше трёх.",
                         icon="warning")
         return False
-    if not await _reserve_analysis(owner_id):
-        if send_errors:
-            await _send(chat_id, "Слишком частые запросы. Повторите анализ через 10 секунд.")
+    if not await _admit_analysis(chat_id, owner_id, send_errors=send_errors):
         return False
     async with session_factory() as session:
         linked = await session.scalar(select(ViewPrivateChannel).where(
@@ -1259,6 +1259,21 @@ async def _analyze_private_impl(chat_id: int, owner_id: int, channel_id: int, *,
 
 
 _analysis_reservations: ContextVar[set[int] | None] = ContextVar("view_analysis_reservations", default=None)
+
+
+async def _admit_analysis(chat_id: int, owner_id: int, *, send_errors: bool = True) -> bool:
+    view_analysis.prepare(1)
+    if not await view_capacity_available():
+        if send_errors:
+            await _send(chat_id, "<b>Анализ временно приостановлен</b>\n"
+                        "Сейчас обрабатываем приветствия. Меню и сохранённые отчёты доступны. "
+                        "Повторите запрос позже.", icon="timer")
+        return False
+    if not await _reserve_analysis(owner_id):
+        if send_errors:
+            await _send(chat_id, "Слишком частые запросы. Повторите анализ через 10 секунд.")
+        return False
+    return True
 
 
 async def _reserve_analysis(owner_id: int) -> bool:
@@ -1482,8 +1497,7 @@ async def _handle_collection_text(chat_id: int, owner_id: int, text: str) -> boo
         if len(names) + len(invites) != 1:
             await _send(chat_id, "Отправьте одну публичную ссылку, @username или приглашение закрытого канала.")
             return True
-        if not await _reserve_analysis(owner_id):
-            await _send(chat_id, "Слишком частые запросы. Повторите анализ через 10 секунд.")
+        if not await _admit_analysis(chat_id, owner_id):
             return True
         if invites:
             if not await analytics_available():
@@ -1586,10 +1600,12 @@ async def process_view_update(payload: dict[str, Any], *, attempt_number: int = 
     current = view_analysis.start(int(payload.get("update_id") or 0), attempt_number)
     analytics_token = view_analysis.observation.set(current)
     interrupted = True
+    started = monotonic()
     try:
         await _process_view_update(payload)
         interrupted = False
     finally:
+        RESPONSE_STAGE_DURATION.labels("view", "analysis" if current.targets else "command").observe(monotonic() - started)
         try:
             await view_analysis.finish(current, interrupted)
         finally:
@@ -1836,11 +1852,9 @@ async def _process_view_update(payload: dict[str, Any]) -> None:
             ).order_by(ViewChannelSnapshot.observed_at.desc()).limit(1))
         if latest is not None and latest.username:
             await _analyze(chat_id, owner_id, f"@{latest.username}")
-        elif await _reserve_analysis(owner_id):
+        elif await _admit_analysis(chat_id, owner_id):
             if await _analyze_private(chat_id, owner_id, channel_id, send_card=False):
                 await _send_channel_detail(chat_id, owner_id, channel_id)
-        else:
-            await _send(chat_id, "Слишком частые запросы. Повторите анализ через 10 секунд.")
     elif data.startswith("view:image:"):
         try:
             await _send_report_image(chat_id, owner_id, int(data.rsplit(":", 1)[1]))
