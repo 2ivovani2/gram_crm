@@ -104,7 +104,9 @@ async def claim_owner_event(worker_id: str) -> InboxEvent | None:
                     and_(InboxEvent.status == "processing", InboxEvent.lease_expires_at < now),
                 ),
                 ~exists(
+                    # Match the open-owner index instead of scanning completed history.
                     select(earlier.id).where(
+                        earlier.bot_id.is_(None),
                         earlier.source_key == InboxEvent.source_key,
                         earlier_actor == actor,
                         earlier.update_id < InboxEvent.update_id,

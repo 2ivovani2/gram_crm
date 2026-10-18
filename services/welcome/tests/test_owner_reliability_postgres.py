@@ -8,12 +8,13 @@ from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 from aiogram.exceptions import TelegramForbiddenError, TelegramRetryAfter
 from aiogram.methods import EditMessageText
 from sqlalchemy import delete, func, select, text
+from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from gramly_welcome import db, owner_actions, owner_bot, owner_reply
@@ -450,3 +451,59 @@ async def test_preview_cleanup_releases_actor_lock_and_preserves_new_navigation(
         assert json.loads(state.storage["ui"]) == {"message_id": 99, "input_ids": [88]}
     assert not await owner_reply.deliver_next_reply(bot)
     bot.edit_message_text.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_claim_uses_open_index_with_history_and_preserves_legacy_order(
+    store: async_sessionmaker[db.ApplicationSession], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    key = f"owner-history-{uuid.uuid4().hex}"
+    async with store() as session, session.begin():
+        session.add(InboxSource(source_key=key, pending_count=3))
+        await session.flush()
+        await session.execute(text("""
+            INSERT INTO inbox_event
+                (source_key,update_id,actor_id,payload,status,attempts,last_error,processed_at)
+            SELECT :key,n,123,'{}'::jsonb,'completed',1,'',now()
+            FROM generate_series(1,20000) n
+        """), {"key": key})
+        for update_id, actor in [(20001, None), (20002, 123), (20003, 456)]:
+            session.add(InboxEvent(source_key=key, update_id=update_id, actor_id=actor,
+                                   payload=payload(update_id, 123 if actor is None else actor)))
+    try:
+        capture = AsyncMock()
+        capture.__aenter__.return_value = capture
+        capture.begin = MagicMock(return_value=capture)
+        capture.scalar.return_value = None
+        with monkeypatch.context() as patch:
+            patch.setattr(worker, "independent_session", lambda: capture)
+            assert await worker.claim_owner_event("plan") is None
+        query = capture.scalar.await_args.args[0]
+        sql = str(query.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))  # type: ignore[no-untyped-call]
+        async with store() as session, session.begin():
+            await session.execute(text("ANALYZE inbox_event"))
+            await session.execute(text("SET LOCAL statement_timeout='2s'"))
+            plan = (await session.execute(text("EXPLAIN (FORMAT JSON) " + sql))).scalar_one()
+
+        def nodes(node: dict[str, Any]) -> list[dict[str, Any]]:
+            return [node, *(item for child in node.get("Plans", []) for item in nodes(child))]
+
+        inner = next(node for node in nodes(plan[0]["Plan"]) if node.get("Alias") == "inbox_event_1")
+        assert {node["Index Name"] for node in nodes(inner) if "Index Name" in node} == {
+            "ix_inbox_owner_actor_open",
+        }
+        first = await worker.claim_owner_event("legacy")
+        second = await worker.claim_owner_event("other-actor")
+        assert first and first.update_id == 20001
+        assert second and second.update_id == 20003
+        assert await worker.claim_owner_event("blocked") is None
+        async with store() as session, session.begin():
+            row = await session.get(InboxEvent, first.id)
+            assert row
+            row.status = "completed"
+        third = await worker.claim_owner_event("next")
+        assert third and third.update_id == 20002 and third.attempts == 1
+    finally:
+        async with store() as session, session.begin():
+            await session.execute(delete(InboxEvent).where(InboxEvent.source_key == key))
+            await session.execute(delete(InboxSource).where(InboxSource.source_key == key))
