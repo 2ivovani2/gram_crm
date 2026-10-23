@@ -26,6 +26,7 @@ WITH scanned AS MATERIALIZED (
  SELECT o.id FROM scanned s JOIN flow_delivery f ON f.id=s.id
  JOIN delivery_operation o ON o.flow_delivery_id=f.id
  WHERE pg_try_advisory_xact_lock(hashtextextended('flow:'||f.bot_id::text||':'||f.event_key,0))
+ AND f.completed_at IS NOT NULL
  AND o.status IN {TERMINAL_OP}
  AND NOT EXISTS(SELECT 1 FROM delivery_operation live WHERE live.flow_delivery_id=f.id
                 AND live.status NOT IN {TERMINAL_OP})
@@ -63,6 +64,7 @@ SELECT (SELECT count(*) FROM removed) AS removed,
 FLOWS = f"""
 WITH candidates AS MATERIALIZED (
  SELECT f.id FROM flow_delivery f WHERE f.status IN {TERMINAL_FLOW}
+ AND f.completed_at IS NOT NULL
  AND coalesce(f.completed_at,f.created_at)<:cutoff
  AND NOT EXISTS(SELECT 1 FROM delivery_operation o WHERE o.flow_delivery_id=f.id OFFSET 0)
  AND NOT EXISTS(SELECT 1 FROM ad_impression a WHERE a.flow_delivery_id=f.id AND a.status='scheduled')
@@ -100,7 +102,8 @@ SELECT coalesce(sum(cost),0) FROM weighted WHERE id IN (SELECT id FROM removed)
 
 INBOX = """
 WITH candidates AS MATERIALIZED (
- SELECT id FROM inbox_event WHERE status='completed' AND coalesce(processed_at,received_at)<:cutoff
+ SELECT id FROM inbox_event WHERE status='completed' AND processed_at IS NOT NULL
+ AND coalesce(processed_at,received_at)<:cutoff
  ORDER BY coalesce(processed_at,received_at),id LIMIT :limit FOR UPDATE SKIP LOCKED
 ), removed AS (
  DELETE FROM inbox_event e USING candidates c WHERE e.id=c.id
@@ -113,19 +116,25 @@ WITH candidates AS MATERIALIZED (
 SELECT count(*) FROM removed
 """
 
-# Keep source/job disagreements and unknown source kinds for investigation.
-JOB_SOURCE_ABSENT = "CASE source_kind " + " ".join(
-    f"WHEN '{table}' THEN NOT EXISTS(SELECT 1 FROM {table} source WHERE source.id=delivery_job.source_id)"
-    for table in (
-        "delivery_operation", "greeting_delivery", "join_request_activation", "client_message",
-        "broadcast_recipient", "rotation_recommendation",
+# Keep active, uncertain and future source work, including status disagreements.
+JOB_SOURCE_SAFE = "CASE source_kind " + " ".join(
+    f"WHEN '{table}' THEN NOT EXISTS(SELECT 1 FROM {table} source WHERE source.id=delivery_job.source_id "
+    f"AND (source.status NOT IN {terminal} OR source.due_at>:now "
+    "OR source.error IN ('telegram_temporary_error','internal_error','uncertain','sending_uncertain')))"
+    for table, terminal in (
+        ("delivery_operation", TERMINAL_OP),
+        ("greeting_delivery", TERMINAL_OP),
+        ("join_request_activation", "('granted','expired','failed','approved_without_activation')"),
+        ("client_message", TERMINAL_OP),
+        ("broadcast_recipient", TERMINAL_OP),
+        ("rotation_recommendation", "('sent','failed','unreachable','ineligible')"),
     )
 ) + " ELSE false END"
 
 JOBS = f"""
 WITH candidates AS MATERIALIZED (
  SELECT id FROM delivery_job WHERE status IN ('completed','failed','cancelled') AND updated_at<:cutoff
- AND ({JOB_SOURCE_ABSENT})
+ AND ({JOB_SOURCE_SAFE})
  ORDER BY updated_at,id LIMIT :limit FOR UPDATE SKIP LOCKED
 ), removed AS (
  DELETE FROM delivery_job j USING candidates c WHERE j.id=c.id
@@ -183,6 +192,7 @@ async def archive_batch(session: AsyncSession, category: str, now: datetime, *, 
     parameters: dict[str, Any] = {
         "limit": size,
         "budget": limit,
+        "now": now,
         "cutoff": now - timedelta(days=HISTORY_DAYS),
         "expires": max(now, datetime.now(UTC)) + timedelta(days=180),
     }

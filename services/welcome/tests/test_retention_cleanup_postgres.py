@@ -198,6 +198,7 @@ async def test_archive_skips_busy_identity_and_receipt_replay(store: Any) -> Non
                 payload={"private": True},
                 status="completed",
                 received_at=now - timedelta(days=9),
+                processed_at=now - timedelta(days=9),
             )
         )
     async with store() as blocker, blocker.begin():
@@ -1209,3 +1210,43 @@ async def test_frozen_backlog_cutoff_does_not_shorten_receipt_retention(store: A
         assert await archive_batch(session, "inbox", frozen) == 1
         receipt = await session.get(InboxReceipt, ("bot:1", 999))
         assert receipt and receipt.expires_at >= current + timedelta(days=180)
+
+
+async def test_missing_completion_time_cannot_expire_from_creation_time(store: Any) -> None:
+    now = datetime.now(UTC)
+    old = now - timedelta(days=30)
+    async with store() as session, session.begin():
+        session.add(FlowDelivery(id=1, bot_id=1, channel_id=1, contact_id=1, version_id=1,
+                                 event_key="unknown-completion", status="completed", created_at=old))
+        session.add(InboxEvent(source_key="bot:1", update_id=1000, payload={}, status="completed",
+                               received_at=old))
+        await session.flush()
+        session.add(DeliveryOperation(id=1, flow_delivery_id=1, step_id=1, position=0,
+                                      operation_type="text", status="sent", due_at=old))
+    async with store() as session, session.begin():
+        for category in ("operations", "flows", "inbox"):
+            assert await archive_batch(session, category, now) == 0
+        assert await session.get(DeliveryOperation, 1)
+        assert await session.get(FlowDelivery, 1)
+        assert await session.scalar(select(func.count()).select_from(InboxEvent)) == 1
+
+
+async def test_terminal_source_job_compacts_but_future_or_uncertain_source_stays(store: Any) -> None:
+    now = datetime.now(UTC)
+    old = now - timedelta(days=9)
+    async with store() as session, session.begin():
+        session.add(FlowDelivery(id=1, bot_id=1, channel_id=1, contact_id=1, version_id=1,
+                                 event_key="job-source", status="completed", completed_at=old, created_at=old))
+        await session.flush()
+        for n, due, error in ((1, old, ""), (2, now+timedelta(days=1), ""), (3, old, "uncertain")):
+            session.add(DeliveryOperation(id=n, flow_delivery_id=1, step_id=1, position=n,
+                                          operation_type="text", status="sent", due_at=due, error=error))
+            session.add(DeliveryJob(id=n, lane="urgent", source_kind="delivery_operation", source_id=n,
+                                   dedupe_key=f"delivery_operation:{n}", status="completed", due_at=old,
+                                   next_attempt_at=old, updated_at=old))
+    async with store() as session, session.begin():
+        assert await archive_batch(session, "jobs", now) == 1
+        assert await session.get(DeliveryOperation, 1)
+        assert await session.get(JobReceipt, "delivery_operation:1")
+        assert await session.get(DeliveryJob, 2)
+        assert await session.get(DeliveryJob, 3)

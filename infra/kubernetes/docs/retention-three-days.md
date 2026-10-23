@@ -11,7 +11,8 @@ Terminal chains, terminal jobs, completed inbox events, ordinary diagnostics and
 Owner response bodies retain 72 hours. Compact receipts and technical audit keep
 the existing 180-day retention. View retains its existing 7/14/30/90-day windows.
 Uncertain sends, active dependencies, future timers, active jobs and source/job
-disagreements remain protected. Account, payment, subscription and consent data
+disagreements remain protected. Missing chain/inbox completion timestamps stay
+protected rather than expiring from creation time. Account, payment, subscription and consent data
 are outside this cleanup.
 
 Contacts need 72 hours without activity, no bot start, personal dialog, consent,
