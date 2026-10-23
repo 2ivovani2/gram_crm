@@ -210,7 +210,7 @@ async def test_owner_payload_and_receipt_retention_preserves_recovery_states(
         (2, "blocked", 8),
         (3, "failed", 8),
         (4, "superseded", 8),
-        (5, "delivered", 6),
+        (5, "delivered", 2),
         (6, "delivered", 181),
         (7, "pending", 181),
         (8, "retry", 181),

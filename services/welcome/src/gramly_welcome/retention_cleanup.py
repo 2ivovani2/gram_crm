@@ -2,19 +2,30 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from sqlalchemy import Integer, bindparam, delete, exists, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+
+HISTORY_DAYS = 3
+FLOW_SCAN_LIMIT = 500
 
 TERMINAL_FLOW = "('completed','partial','failed','cancelled','unreachable')"
 TERMINAL_OP = "('sent','failed','cancelled')"
 
 # Leaves are removed first: a dependency's RESTRICT FK never cascades over work.
 OPERATIONS = f"""
-WITH candidates AS MATERIALIZED (
- SELECT o.id FROM delivery_operation o JOIN flow_delivery f ON f.id=o.flow_delivery_id
- WHERE f.status IN {TERMINAL_FLOW} AND coalesce(f.completed_at,f.created_at)<:cutoff
+WITH scanned AS MATERIALIZED (
+ SELECT f.id,coalesce(f.completed_at,f.created_at) AS finished_at
+ FROM flow_delivery f WHERE f.status IN {TERMINAL_FLOW}
+ AND coalesce(f.completed_at,f.created_at)<:cutoff
+ AND (coalesce(f.completed_at,f.created_at),f.id)>(:after_at,:after_id)
+ ORDER BY coalesce(f.completed_at,f.created_at),f.id LIMIT :scan_limit
+), candidates AS MATERIALIZED (
+ SELECT o.id FROM scanned s JOIN flow_delivery f ON f.id=s.id
+ JOIN delivery_operation o ON o.flow_delivery_id=f.id
+ WHERE pg_try_advisory_xact_lock(hashtextextended('flow:'||f.bot_id::text||':'||f.event_key,0))
  AND o.status IN {TERMINAL_OP}
  AND NOT EXISTS(SELECT 1 FROM delivery_operation live WHERE live.flow_delivery_id=f.id
                 AND live.status NOT IN {TERMINAL_OP})
@@ -42,7 +53,10 @@ WITH candidates AS MATERIALIZED (
  ON CONFLICT(bot_id,channel_id,version_id,day,status) DO UPDATE
  SET count=delivery_operation_history_daily.count+excluded.count RETURNING 1
 )
-SELECT count(*) FROM removed
+SELECT (SELECT count(*) FROM removed) AS removed,
+ (SELECT count(*) FROM scanned) AS scanned,
+ (SELECT finished_at FROM scanned ORDER BY finished_at DESC,id DESC LIMIT 1) AS last_at,
+ (SELECT id FROM scanned ORDER BY finished_at DESC,id DESC LIMIT 1) AS last_id
 """
 
 # OFFSET 0 keeps child probes index-only while FOR UPDATE locks the parent flows.
@@ -99,9 +113,19 @@ WITH candidates AS MATERIALIZED (
 SELECT count(*) FROM removed
 """
 
-JOBS = """
+# Keep source/job disagreements and unknown source kinds for investigation.
+JOB_SOURCE_ABSENT = "CASE source_kind " + " ".join(
+    f"WHEN '{table}' THEN NOT EXISTS(SELECT 1 FROM {table} source WHERE source.id=delivery_job.source_id)"
+    for table in (
+        "delivery_operation", "greeting_delivery", "join_request_activation", "client_message",
+        "broadcast_recipient", "rotation_recommendation",
+    )
+) + " ELSE false END"
+
+JOBS = f"""
 WITH candidates AS MATERIALIZED (
  SELECT id FROM delivery_job WHERE status IN ('completed','failed','cancelled') AND updated_at<:cutoff
+ AND ({JOB_SOURCE_ABSENT})
  ORDER BY updated_at,id LIMIT :limit FOR UPDATE SKIP LOCKED
 ), removed AS (
  DELETE FROM delivery_job j USING candidates c WHERE j.id=c.id
@@ -134,7 +158,9 @@ SELECT count(*) FROM removed
 """
 
 
-async def archive_batch(session: AsyncSession, category: str, now: datetime, *, limit: int = 1000) -> int:
+async def archive_batch(session: AsyncSession, category: str, now: datetime, *, limit: int = 1000,
+    progress: dict[str, Any] | None = None,
+) -> int:
     statement = {
         "operations": OPERATIONS,
         "flows": FLOWS,
@@ -149,22 +175,37 @@ async def archive_batch(session: AsyncSession, category: str, now: datetime, *, 
     elif category == "flows":
         size = min(size, 100)
     query = text(statement)
+    if category == "operations":
+        query = query.bindparams(bindparam("scan_limit", type_=Integer, literal_execute=True))
     if category == "flows":
         # Generic plans must see the small candidate cap instead of guessing 10% of all flows.
         query = query.bindparams(bindparam("limit", type_=Integer, literal_execute=True))
-    result = int(
-        await session.scalar(
-            query,
-            {
-                "limit": size,
-                "budget": limit,
-                "cutoff": now - timedelta(days=7),
-                "expires": now + timedelta(days=180),
-            },
-        )
-        or 0
-    )
-    return result * 2 if category == "operations" else result
+    parameters: dict[str, Any] = {
+        "limit": size,
+        "budget": limit,
+        "cutoff": now - timedelta(days=HISTORY_DAYS),
+        "expires": now + timedelta(days=180),
+    }
+    if category == "operations":
+        cursor = progress or {}
+        parameters.update({
+            "scan_limit": FLOW_SCAN_LIMIT,
+            "after_at": datetime.fromisoformat(cursor["after_at"]) if cursor.get("after_at")
+            else datetime(1970, 1, 1, tzinfo=UTC),
+            "after_id": int(cursor.get("after_id", 0)),
+        })
+        row = (await session.execute(query, parameters)).mappings().one()
+        if progress is not None:
+            # Advancing past protected chains cannot strand them: the next sweep revisits them.
+            progress.update({
+                "after_at": row["last_at"].isoformat() if row["last_at"] else None,
+                "after_id": row["last_id"] or 0,
+                "passes": int(cursor.get("passes", 0)) + int(row["scanned"] == 0),
+                "last_scanned": row["scanned"],
+            })
+        return int(row["removed"]) * 2
+    return int(await session.scalar(query, parameters) or 0)
+
 
 
 async def prune_contacts(session: AsyncSession, now: datetime, key: str, *, limit: int = 1000) -> int:
@@ -184,7 +225,9 @@ async def prune_contacts(session: AsyncSession, now: datetime, key: str, *, limi
         Contact.consent_status == "none",
         Contact.consented_at.is_(None),
         Contact.unsubscribed_at.is_(None),
-        Contact.last_seen_at < now - timedelta(days=7),
+        Contact.last_seen_at < now - timedelta(days=HISTORY_DAYS),
+        # Weekly owner activity still deduplicates these contacts across bots.
+        Contact.first_seen_at < now - timedelta(days=7),
     )
     eligible = (
         select(Contact.id)
@@ -214,7 +257,9 @@ async def prune_contacts(session: AsyncSession, now: datetime, key: str, *, limi
         session, [(bot_id, contact.telegram_id, contact.first_seen_at) for contact, bot_id in contacts], key
     )
     result = await session.execute(
-        delete(Contact).where(Contact.id.in_([contact.id for contact, _ in contacts]))
+        delete(Contact).where(
+            Contact.id.in_([contact.id for contact, _ in contacts]), *rights, *dependencies
+        )
     )
     return int(getattr(result, "rowcount", 0) or 0)
 
@@ -271,7 +316,7 @@ async def prune_terminal(session: AsyncSession, category: str, now: datetime, *,
             text(sql),
             {
                 "category": category,
-                "cutoff": now - timedelta(days=7),
+                "cutoff": now - timedelta(days=HISTORY_DAYS),
                 "expires": now + timedelta(days=180),
                 "limit": limit,
             },
@@ -288,10 +333,11 @@ async def detach_contact_ads(session: AsyncSession, now: datetime, *, limit: int
       WHERE a.status IN ('sent','failed','cancelled') AND a.selected_at<:cutoff
       AND NOT c.bot_started AND c.personal_dialog_started_at IS NULL AND c.consent_status='none'
       AND c.consented_at IS NULL AND c.unsubscribed_at IS NULL AND c.last_seen_at<:cutoff
+      AND c.first_seen_at<:weekly_cutoff
       ORDER BY a.id LIMIT :limit FOR UPDATE OF a SKIP LOCKED
     ), cleared AS (UPDATE ad_impression a SET contact_id=NULL FROM candidates c WHERE a.id=c.id RETURNING a.id)
     SELECT count(*) FROM cleared"""),
-            {"cutoff": now - timedelta(days=7), "limit": limit},
+            {"cutoff": now - timedelta(days=HISTORY_DAYS), "weekly_cutoff": now - timedelta(days=7), "limit": limit},
         )
         or 0
     )

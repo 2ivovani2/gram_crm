@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import argparse
 import asyncio
 import logging
 import math
@@ -15,7 +16,6 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 from .business_metrics import ensure_weekly_snapshot
 from .config import get_settings
 from .db import build_engine, independent_session
-from .media_cleanup import cleanup_media
 from .models import (
     EventLog,
     FeatureFlag,
@@ -36,7 +36,7 @@ from .models import (
     ViewPostObservation,
     WebSession,
 )
-from .storage import ObjectStorage
+from .retention_cleanup import HISTORY_DAYS
 
 logger = logging.getLogger(__name__)
 RETENTION_BATCH_SIZE = 1000
@@ -120,7 +120,7 @@ async def retain_owner_history(now: datetime) -> None:
                     OwnerReply.update_id,
                     terminal,
                     OwnerReply.payload != {},
-                    func.coalesce(OwnerReply.delivered_at, OwnerReply.created_at) < now - timedelta(days=7),
+                    func.coalesce(OwnerReply.delivered_at, OwnerReply.created_at) < now - timedelta(days=HISTORY_DAYS),
                 )
             ),
         )
@@ -296,25 +296,11 @@ def daily_statements(now: datetime) -> dict[str, Any]:
             _ids(
                 EventLog.id,
                 ~audit,
-                EventLog.created_at < now - timedelta(days=7),
+                EventLog.created_at < now - timedelta(days=HISTORY_DAYS),
             )
         )
     )
     terminal = OwnerReply.status.in_(OWNER_TERMINAL_STATUSES)
-    statements["owner_payload_legacy"] = (
-        update(OwnerReply)
-        .where(
-            OwnerReply.update_id.in_(
-                _ids(
-                    OwnerReply.update_id,
-                    terminal,
-                    OwnerReply.payload != {},
-                    func.coalesce(OwnerReply.delivered_at, OwnerReply.created_at) < now - timedelta(days=30),
-                )
-            )
-        )
-        .values(payload={})
-    )
     statements["owner_payload"] = (
         update(OwnerReply)
         .where(
@@ -323,7 +309,7 @@ def daily_statements(now: datetime) -> dict[str, Any]:
                     OwnerReply.update_id,
                     terminal,
                     OwnerReply.payload != {},
-                    func.coalesce(OwnerReply.delivered_at, OwnerReply.created_at) < now - timedelta(days=7),
+                    func.coalesce(OwnerReply.delivered_at, OwnerReply.created_at) < now - timedelta(days=HISTORY_DAYS),
                 )
             )
         )
@@ -363,7 +349,7 @@ def daily_statements(now: datetime) -> dict[str, Any]:
     for table in (FlowReceipt, InboxReceipt, JobReceipt):
         name = table.__tablename__
         statements[name] = text(
-            f"DELETE FROM {name} WHERE ctid IN (SELECT ctid FROM {name} WHERE expires_at<now() ORDER BY expires_at LIMIT 1000 FOR UPDATE SKIP LOCKED)"
+            f"DELETE FROM {name} WHERE ctid IN (SELECT ctid FROM {name} WHERE expires_at<now() ORDER BY expires_at LIMIT {RETENTION_BATCH_SIZE} FOR UPDATE SKIP LOCKED)"
         )
     statements["partitions"] = text(PARTITION_MAINTENANCE_SQL)
     return statements
@@ -382,8 +368,8 @@ async def maintain() -> None:
     now = datetime.now(UTC)
     started = monotonic()
     settings = get_settings()
-    # Persist the fair cursor and rare-work date in the existing flag. Its row is
-    # held only while recording checkpoint, never during SQL or object I/O.
+    # Persist the fair cursor and checkpoints in the existing flag; locks last
+    # only one bounded database batch.
     try:
         await reconcile_inbox_sources()
     except Exception as exc:
@@ -397,6 +383,8 @@ async def maintain() -> None:
         )
         if enabled:
             enabled = await registry_ready(session, settings.contact_registry_hmac_key)
+    # Freeze the initial backlog boundary; regular cycles use a moving boundary afterwards.
+    cleanup_now = datetime.fromisoformat(config["sweep_at"]) if config.get("sweep_at") else now
     safe = False
 
     async def guard() -> bool:
@@ -410,8 +398,10 @@ async def maintain() -> None:
 
     if enabled:
         safe = await guard()
+    if enabled and not safe:
+        logger.info("History maintenance paused reason=unhealthy_or_missing_guard")
     guard_checked_at = monotonic()
-    statements = daily_statements(now)
+    statements = daily_statements(cleanup_now)
     categories = [
         "registry",
         "operations",
@@ -424,7 +414,6 @@ async def maintain() -> None:
         "contacts",
         *statements,
         "weekly",
-        "media",
     ]
     cursor = int(config.get("cursor", 0)) % len(categories)
     original_cursor = cursor
@@ -439,21 +428,7 @@ async def maintain() -> None:
         cursor = (cursor + 1) % len(categories)
         if attempts[category] >= RETENTION_BATCHES or category in blocked:
             continue
-        cleanup = category in (
-            "operations",
-            "flows",
-            "jobs",
-            "job_history",
-            "inbox",
-            "contacts",
-            "contact_ads",
-            "diagnostic_log",
-            "owner_payload",
-            "flow_receipt",
-            "inbox_receipt",
-            "job_receipt",
-            *TERMINAL_REFERENCES,
-        )
+        cleanup = category not in ("registry", "weekly")
         if cleanup and not safe:
             continue
         if cleanup and monotonic() - guard_checked_at >= 5:
@@ -463,16 +438,7 @@ async def maintain() -> None:
                 continue
         if category == "registry" and not settings.contact_registry_hmac_key:
             continue
-        rare = category not in (
-            "registry",
-            "operations",
-            "flows",
-            "jobs",
-            "job_history",
-            "contacts",
-            "contact_ads",
-            *TERMINAL_REFERENCES,
-        ) and not (category == "inbox" and safe)
+        rare = category in ("partitions", "weekly")
         if rare and daily.get(category) == day:
             continue
         attempts[category] += 1
@@ -480,8 +446,9 @@ async def maintain() -> None:
             async with asyncio.timeout(2.5), sessions() as session, session.begin():
                 await session.execute(text("SET LOCAL lock_timeout = '1s'"))
                 await session.execute(text("SET LOCAL statement_timeout = '2s'"))
+                current = None
                 if cleanup:
-                    current = await session.get(FeatureFlag, "history_cleanup")
+                    current = await session.get(FeatureFlag, "history_cleanup", with_for_update=True)
                     if (
                         not current
                         or not current.enabled
@@ -492,42 +459,38 @@ async def maintain() -> None:
                         continue
                 if category == "registry":
                     count = await backfill_contact_registry(
-                        session, settings.contact_registry_hmac_key, limit=250
+                        session, settings.contact_registry_hmac_key, limit=min(250, RETENTION_BATCH_SIZE)
                     )
                 elif category in ("operations", "flows", "jobs", "job_history", "inbox"):
-                    count = await archive_batch(session, category, now)
+                    progress = dict(current.config.get("operations_progress", {})) if current else {}
+                    count = await archive_batch(
+                        session, category, cleanup_now, limit=RETENTION_BATCH_SIZE, progress=progress
+                    )
+                    if category == "operations" and current:
+                        current.config = {**current.config, "operations_progress": progress}
                 elif category in TERMINAL_REFERENCES:
-                    count = await prune_terminal(session, category, now)
+                    count = await prune_terminal(session, category, cleanup_now, limit=RETENTION_BATCH_SIZE)
                 elif category == "contact_ads":
-                    count = await detach_contact_ads(session, now)
+                    count = await detach_contact_ads(session, cleanup_now, limit=RETENTION_BATCH_SIZE)
                 elif category == "contacts":
-                    count = await prune_contacts(session, now, settings.contact_registry_hmac_key)
+                    count = await prune_contacts(
+                        session, cleanup_now, settings.contact_registry_hmac_key, limit=RETENTION_BATCH_SIZE
+                    )
                 elif category == "weekly":
                     await ensure_weekly_snapshot(session, now=now)
-                    count = 0
-                elif category == "media":
-                    # Object-store I/O holds no transaction. It has its own
-                    # reference checks and is run below with the same pool.
                     count = 0
                 else:
                     result = await session.execute(statements[category])
                     count = int(getattr(result, "rowcount", 0) or 0)
-            if category == "media":
-                remaining = RUN_SECONDS - 3 - (monotonic() - started)
-                if remaining <= 0:
-                    break
-                # The batch uses remaining run time; each DB/storage phase
-                # retains its own 2.5-second cap.
-                async with asyncio.timeout(remaining):
-                    await cleanup_media(
-                        ObjectStorage(settings), session_maker=_sessions.get() or independent_session
-                    )
+            logger.info("History maintenance batch category=%s affected=%s", category, count)
             if count <= 0:
                 blocked.add(category)
                 if rare:
                     daily[category] = day
         except Exception as exc:
             blocked.add(category)
+            if cleanup:
+                safe = False
             logger.warning("Maintenance unit failed name=%s class=%s", category, type(exc).__name__)
     async with asyncio.timeout(2.5), sessions() as session, session.begin():
         await session.execute(text("SET LOCAL lock_timeout='1s'"))
@@ -607,6 +570,11 @@ END $$
 
 
 def run() -> None:
+    global RETENTION_BATCH_SIZE, RETENTION_BATCHES
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--canary", action="store_true", help="One small database batch per category")
+    if parser.parse_args().canary:
+        RETENTION_BATCH_SIZE, RETENTION_BATCHES = 10, 1
     logging.basicConfig(level=logging.INFO)
     asyncio.run(bounded_run())
 
