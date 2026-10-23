@@ -184,7 +184,7 @@ async def archive_batch(session: AsyncSession, category: str, now: datetime, *, 
         "limit": size,
         "budget": limit,
         "cutoff": now - timedelta(days=HISTORY_DAYS),
-        "expires": now + timedelta(days=180),
+        "expires": max(now, datetime.now(UTC)) + timedelta(days=180),
     }
     if category == "operations":
         cursor = progress or {}
@@ -317,7 +317,7 @@ async def prune_terminal(session: AsyncSession, category: str, now: datetime, *,
             {
                 "category": category,
                 "cutoff": now - timedelta(days=HISTORY_DAYS),
-                "expires": now + timedelta(days=180),
+                "expires": max(now, datetime.now(UTC)) + timedelta(days=180),
                 "limit": limit,
             },
         )

@@ -1197,3 +1197,15 @@ async def test_readonly_registry_verification_rejects_missing_entries_and_counte
         await session.execute(text("DELETE FROM contact_registry"))
     with pytest.raises(ValueError, match="contact registry mismatch"):
         await verifier.check(store, KEY, {})
+
+
+async def test_frozen_backlog_cutoff_does_not_shorten_receipt_retention(store: Any) -> None:
+    current = datetime.now(UTC)
+    frozen = current - timedelta(days=10)
+    async with store() as session, session.begin():
+        session.add(InboxEvent(source_key="bot:1", update_id=999, payload={}, status="completed",
+                               processed_at=frozen - timedelta(days=4)))
+        await session.flush()
+        assert await archive_batch(session, "inbox", frozen) == 1
+        receipt = await session.get(InboxReceipt, ("bot:1", 999))
+        assert receipt and receipt.expires_at >= current + timedelta(days=180)
