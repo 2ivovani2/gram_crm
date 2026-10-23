@@ -60,6 +60,12 @@ waits for that calculation's window even when last activity is older than 72 hou
    `operations_progress` and `flows_progress` advance independently through the terminal-flow retention index in
    bounded windows and commits with each delete. Protected windows cannot stop
    later chains; later full passes revisit remaining leaves and protected rows.
+   `membership_progress` similarly bounds old membership dependency probes to
+   500 rows before filtering and locking. It commits with deletion, advances
+   through protected windows and wraps for another pass; a zero batch is not
+   category exhaustion. A concurrent `(contact_id, channel_id)` departure-event
+   index alone did not resolve the production timeout, so it is not accepted
+   as proof of remediation.
 
 ## Evidence and completion
 

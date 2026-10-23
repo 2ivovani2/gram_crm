@@ -1300,3 +1300,44 @@ async def test_flow_cursor_passes_parents_with_remaining_operations(store: Any) 
         assert await session.get(FlowDelivery, 1)
         assert await archive_batch(session, "flows", now, progress=progress) == 0
         assert progress["passes"] == 1
+
+
+async def test_membership_cursor_passes_protected_prefix_and_revisits_it(
+    store: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gramly_welcome import retention_cleanup
+
+    monkeypatch.setattr(retention_cleanup, "FLOW_SCAN_LIMIT", 1)
+    now = datetime.now(UTC)
+    old = now - timedelta(days=4)
+    async with store() as session, session.begin():
+        await session.execute(text("""INSERT INTO channel_membership
+          (id,channel_id,contact_id,status,last_update_id,left_at)
+          VALUES (1,1,1,'left',1,:old),(2,1,2,'left',2,:old)"""), {"old": old})
+        await session.execute(text("""INSERT INTO departure_event
+          (id,bot_id,owner_id,channel_id,contact_id,telegram_update_id,reason,occurred_at)
+          VALUES (1,1,1,1,1,1,'left',:old)"""), {"old": old})
+        session.add(FeatureFlag(key="history_cleanup", enabled=True, config={}))
+    async with store() as session, session.begin():
+        flag = await session.get(FeatureFlag, "history_cleanup", with_for_update=True)
+        assert flag
+        progress: dict[str, Any] = {}
+        assert await prune_terminal(session, "channel_membership", now, progress=progress) == 0
+        flag.config = {"membership_progress": progress}
+        assert progress["after_id"] == 1
+    async with store() as session, session.begin():
+        flag = await session.get(FeatureFlag, "history_cleanup", with_for_update=True)
+        assert flag
+        progress = dict(flag.config["membership_progress"])
+        assert await prune_terminal(session, "channel_membership", now, progress=progress) == 1
+        flag.config = {"membership_progress": progress}
+        await session.rollback()
+    async with store() as session, session.begin():
+        flag = await session.get(FeatureFlag, "history_cleanup", with_for_update=True)
+        assert flag and flag.config["membership_progress"]["after_id"] == 1
+        progress = dict(flag.config["membership_progress"])
+        assert await prune_terminal(session, "channel_membership", now, progress=progress) == 1
+        assert await prune_terminal(session, "channel_membership", now, progress=progress) == 0
+        assert progress["passes"] == 1 and progress["after_id"] == 0
+        await session.execute(text("DELETE FROM departure_event WHERE id=1"))
+        assert await prune_terminal(session, "channel_membership", now, progress=progress) == 1
