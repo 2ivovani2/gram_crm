@@ -297,7 +297,7 @@ TERMINAL_REFERENCES = {
     "subscriber_challenge": "status IN ('pending','expired','failed') AND expires_at<:cutoff",
     "rotation_recommendation": "status IN ('sent','failed','unreachable','ineligible') AND coalesce(sent_at,created_at)<:cutoff AND error NOT IN ('telegram_temporary_error','internal_error','uncertain','sending_uncertain') AND NOT EXISTS(SELECT 1 FROM rotation_impression i WHERE i.recommendation_id=r.id)",
     "departure_event": "occurred_at<:cutoff AND farewell_delivery_id IS NULL AND NOT EXISTS(SELECT 1 FROM rotation_recommendation q WHERE q.departure_id=r.id)",
-    "channel_membership": "status='left' AND left_at<:cutoff AND NOT EXISTS(SELECT 1 FROM departure_event d WHERE d.contact_id=r.contact_id AND d.channel_id=r.channel_id)",
+    "channel_membership": "status='left' AND left_at<:cutoff AND NOT EXISTS(SELECT 1 FROM departure_event d WHERE d.contact_id=r.contact_id AND d.channel_id=r.channel_id OFFSET 0)",
 }
 
 
@@ -310,7 +310,7 @@ async def prune_terminal(session: AsyncSession, category: str, now: datetime, *,
     if category in {"join_request_activation", "join_request", "client_message", "greeting_delivery", "rotation_recommendation"}:
         condition += " AND (r.due_at IS NULL OR r.due_at<=:now)"
     # Preserve source/job disagreements; cleanup cannot decide uncertain work.
-    job = " AND NOT EXISTS(SELECT 1 FROM delivery_job j WHERE j.source_kind=:category AND j.source_id=r.id AND j.status NOT IN ('completed','failed','cancelled'))"
+    job = " AND NOT EXISTS(SELECT 1 FROM delivery_job j WHERE j.source_kind=:category AND j.source_id=r.id AND j.status NOT IN ('completed','failed','cancelled') OFFSET 0)"
     returning = "r.id"
     archival = ""
     lock = ""
