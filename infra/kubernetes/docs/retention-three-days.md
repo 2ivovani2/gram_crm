@@ -12,7 +12,9 @@ Owner response bodies retain 72 hours. Compact receipts and technical audit keep
 the existing 180-day retention. View retains its existing 7/14/30/90-day windows.
 Uncertain sends, active dependencies, future timers, active jobs and source/job
 disagreements remain protected. Missing chain/inbox completion timestamps stay
-protected rather than expiring from creation time. Account, payment, subscription and consent data
+protected rather than expiring from creation time. Owner reply terminal transitions
+are timestamped by a database trigger, including writes from the running old workers;
+unknown historical completion stays protected. Account, payment, subscription and consent data
 are outside this cleanup.
 
 Contacts need 72 hours without activity, no bot start, personal dialog, consent,
@@ -40,6 +42,9 @@ waits for that calculation's window even when last activity is older than 72 hou
    using the maintenance planner settings and time limits. Verify atomic
    aggregates/receipts, rollback, retry and concurrent processing. Create an
    additional concurrent index only if these measurements establish its need.
+   The production expired-job lease probe timed out at two seconds while using the
+   broad status index; validate the small processing-lease index on the restored
+   copy before applying it concurrently. Do not raise the guard timeout.
 4. Pass all required CI checks and publish the exact checked revision as an
    immutable image. Change only the maintenance workload image for this release.
    Keep the existing CronJob suspended until the canary passes.

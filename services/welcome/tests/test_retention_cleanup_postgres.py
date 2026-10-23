@@ -1250,3 +1250,19 @@ async def test_terminal_source_job_compacts_but_future_or_uncertain_source_stays
         assert await session.get(JobReceipt, "delivery_operation:1")
         assert await session.get(DeliveryJob, 2)
         assert await session.get(DeliveryJob, 3)
+
+
+async def test_old_terminal_chain_with_future_operation_remains_protected(store: Any) -> None:
+    now = datetime.now(UTC)
+    old = now - timedelta(days=4)
+    async with store() as session, session.begin():
+        session.add(FlowDelivery(id=7100, bot_id=1, channel_id=1, contact_id=1, version_id=1,
+                                 event_key="future-terminal", status="completed", created_at=old, completed_at=old))
+        await session.flush()
+        session.add(DeliveryOperation(id=7100, flow_delivery_id=7100, step_id=1, position=0,
+                                     operation_type="text", payload={}, media=[], status="sent",
+                                     due_at=now+timedelta(days=1), error=""))
+    async with store() as session, session.begin():
+        assert await archive_batch(session, "operations", now) == 0
+        assert await archive_batch(session, "flows", now) == 0
+        assert await session.get(DeliveryOperation, 7100)

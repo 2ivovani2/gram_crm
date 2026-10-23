@@ -29,13 +29,14 @@ WITH scanned AS MATERIALIZED (
  AND f.completed_at IS NOT NULL
  AND o.status IN {TERMINAL_OP}
  AND NOT EXISTS(SELECT 1 FROM delivery_operation live WHERE live.flow_delivery_id=f.id
-                AND live.status NOT IN {TERMINAL_OP})
+                AND (live.status NOT IN {TERMINAL_OP} OR live.due_at>:now))
  AND NOT EXISTS(SELECT 1 FROM delivery_operation uncertain WHERE uncertain.flow_delivery_id=f.id
                 AND uncertain.error IN ('telegram_temporary_error','internal_error','uncertain','sending_uncertain'))
  AND NOT EXISTS(SELECT 1 FROM ad_impression a WHERE a.flow_delivery_id=f.id AND a.status='scheduled')
  AND NOT EXISTS(SELECT 1 FROM delivery_operation child WHERE child.depends_on_operation_id=o.id)
  AND NOT EXISTS(SELECT 1 FROM delivery_job j WHERE j.source_kind='delivery_operation' AND j.source_id=o.id
-                AND j.status NOT IN ('completed','failed','cancelled'))
+                AND (j.status NOT IN ('completed','failed','cancelled') OR j.due_at>:now
+                     OR j.error_code IN ('telegram_temporary_error','internal_error','uncertain','sending_uncertain')))
  ORDER BY o.id LIMIT :limit FOR UPDATE OF o SKIP LOCKED
 ), marked AS (
  UPDATE flow_delivery SET retention_expired_window=true WHERE id IN (
@@ -134,6 +135,8 @@ JOB_SOURCE_SAFE = "CASE source_kind " + " ".join(
 JOBS = f"""
 WITH candidates AS MATERIALIZED (
  SELECT id FROM delivery_job WHERE status IN ('completed','failed','cancelled') AND updated_at<:cutoff
+ AND due_at<=:now AND next_attempt_at<=:now
+ AND error_code NOT IN ('telegram_temporary_error','internal_error','uncertain','sending_uncertain')
  AND ({JOB_SOURCE_SAFE})
  ORDER BY updated_at,id LIMIT :limit FOR UPDATE SKIP LOCKED
 ), removed AS (
@@ -282,7 +285,7 @@ TERMINAL_REFERENCES = {
     "client_message": "status IN ('sent','failed','cancelled') AND coalesce(sent_at,due_at)<:cutoff AND error NOT IN ('telegram_temporary_error','internal_error','uncertain','sending_uncertain')",
     "greeting_delivery": "status IN ('sent','failed','cancelled') AND coalesce(sent_at,created_at)<:cutoff AND error NOT IN ('telegram_temporary_error','internal_error','uncertain','sending_uncertain')",
     "subscriber_challenge": "status IN ('pending','expired','failed') AND expires_at<:cutoff",
-    "rotation_recommendation": "status IN ('sent','failed','unreachable','ineligible') AND coalesce(sent_at,created_at)<:cutoff AND error NOT IN ('telegram_temporary_error','internal_error','uncertain') AND NOT EXISTS(SELECT 1 FROM rotation_impression i WHERE i.recommendation_id=r.id)",
+    "rotation_recommendation": "status IN ('sent','failed','unreachable','ineligible') AND coalesce(sent_at,created_at)<:cutoff AND error NOT IN ('telegram_temporary_error','internal_error','uncertain','sending_uncertain') AND NOT EXISTS(SELECT 1 FROM rotation_impression i WHERE i.recommendation_id=r.id)",
     "departure_event": "occurred_at<:cutoff AND farewell_delivery_id IS NULL AND NOT EXISTS(SELECT 1 FROM rotation_recommendation q WHERE q.departure_id=r.id)",
     "channel_membership": "status='left' AND left_at<:cutoff AND NOT EXISTS(SELECT 1 FROM departure_event d WHERE d.contact_id=r.contact_id AND d.channel_id=r.channel_id)",
 }
@@ -294,6 +297,8 @@ async def prune_terminal(session: AsyncSession, category: str, now: datetime, *,
     if category in {"join_request", "channel_membership", "departure_event"}:
         limit = min(limit, 250)
     condition = TERMINAL_REFERENCES[category]
+    if category in {"join_request_activation", "join_request", "client_message", "greeting_delivery", "rotation_recommendation"}:
+        condition += " AND (r.due_at IS NULL OR r.due_at<=:now)"
     # Preserve source/job disagreements; cleanup cannot decide uncertain work.
     job = " AND NOT EXISTS(SELECT 1 FROM delivery_job j WHERE j.source_kind=:category AND j.source_id=r.id AND j.status NOT IN ('completed','failed','cancelled'))"
     returning = "r.id"
@@ -326,6 +331,7 @@ async def prune_terminal(session: AsyncSession, category: str, now: datetime, *,
             text(sql),
             {
                 "category": category,
+                "now": now,
                 "cutoff": now - timedelta(days=HISTORY_DAYS),
                 "expires": max(now, datetime.now(UTC)) + timedelta(days=180),
                 "limit": limit,

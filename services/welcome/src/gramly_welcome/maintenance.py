@@ -120,7 +120,7 @@ async def retain_owner_history(now: datetime) -> None:
                     OwnerReply.update_id,
                     terminal,
                     OwnerReply.payload != {},
-                    func.coalesce(OwnerReply.delivered_at, OwnerReply.created_at) < now - timedelta(days=HISTORY_DAYS),
+                    func.coalesce(OwnerReply.completed_at, OwnerReply.delivered_at) < now - timedelta(days=HISTORY_DAYS),
                 )
             ),
         )
@@ -133,7 +133,7 @@ async def retain_owner_history(now: datetime) -> None:
                 _ids(
                     OwnerReply.update_id,
                     terminal,
-                    func.coalesce(OwnerReply.delivered_at, OwnerReply.created_at) < now - timedelta(days=180),
+                    func.coalesce(OwnerReply.completed_at, OwnerReply.delivered_at) < now - timedelta(days=180),
                 )
             ),
         ),
@@ -159,7 +159,7 @@ SELECT
  EXISTS(SELECT 1 FROM inbox_event WHERE status='processing' AND lease_expires_at<now())
  OR EXISTS(SELECT 1 FROM delivery_operation WHERE status='processing' AND lease_expires_at<now())
  OR EXISTS(SELECT 1 FROM owner_reply WHERE status='sending' AND lease_expires_at<now())
- OR EXISTS(SELECT 1 FROM delivery_job WHERE status='processing' AND lease_expires_at<now())
+ OR coalesce((SELECT min(lease_expires_at)<now() FROM delivery_job WHERE status='processing'),false)
  OR EXISTS(SELECT 1 FROM greeting_delivery WHERE status='processing' AND lease_expires_at<now())
  OR EXISTS(SELECT 1 FROM join_request WHERE status='processing' AND lease_expires_at<now())
  OR EXISTS(SELECT 1 FROM join_request_activation WHERE status='processing' AND lease_expires_at<now())
@@ -309,7 +309,7 @@ def daily_statements(now: datetime) -> dict[str, Any]:
                     OwnerReply.update_id,
                     terminal,
                     OwnerReply.payload != {},
-                    func.coalesce(OwnerReply.delivered_at, OwnerReply.created_at) < now - timedelta(days=HISTORY_DAYS),
+                    func.coalesce(OwnerReply.completed_at, OwnerReply.delivered_at) < now - timedelta(days=HISTORY_DAYS),
                 )
             )
         )
@@ -320,7 +320,7 @@ def daily_statements(now: datetime) -> dict[str, Any]:
             _ids(
                 OwnerReply.update_id,
                 terminal,
-                func.coalesce(OwnerReply.delivered_at, OwnerReply.created_at) < technical,
+                func.coalesce(OwnerReply.completed_at, OwnerReply.delivered_at) < technical,
             )
         )
     )
