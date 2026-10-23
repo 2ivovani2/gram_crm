@@ -469,7 +469,7 @@ async def maintain() -> None:
                     count = await archive_batch(
                         session, category, cleanup_now, limit=RETENTION_BATCH_SIZE, progress=progress
                     )
-                    if category in {"operations", "flows"} and current:
+                    if category in {"operations", "flows", "jobs"} and current:
                         current.config = {**current.config, progress_key: progress}
                 elif category in TERMINAL_REFERENCES:
                     progress = dict(current.config.get("membership_progress", {})) if current else {}
@@ -481,9 +481,13 @@ async def maintain() -> None:
                 elif category == "contact_ads":
                     count = await detach_contact_ads(session, cleanup_now, limit=RETENTION_BATCH_SIZE)
                 elif category == "contacts":
+                    progress = dict(current.config.get("contacts_progress", {})) if current else {}
                     count = await prune_contacts(
-                        session, cleanup_now, settings.contact_registry_hmac_key, limit=RETENTION_BATCH_SIZE
+                        session, cleanup_now, settings.contact_registry_hmac_key,
+                        limit=RETENTION_BATCH_SIZE, progress=progress,
                     )
+                    if current:
+                        current.config = {**current.config, "contacts_progress": progress}
                 elif category == "weekly":
                     await ensure_weekly_snapshot(session, now=now)
                     count = 0

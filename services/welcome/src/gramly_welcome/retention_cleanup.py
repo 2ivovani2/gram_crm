@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-from sqlalchemy import Integer, bindparam, delete, exists, select, text
+from sqlalchemy import Integer, bindparam, delete, exists, select, text, tuple_
 from sqlalchemy.ext.asyncio import AsyncSession
 
 HISTORY_DAYS = 3
@@ -143,12 +143,18 @@ JOB_SOURCE_SAFE = "CASE source_kind " + " ".join(
 ) + " ELSE false END"
 
 JOBS = f"""
-WITH candidates AS MATERIALIZED (
- SELECT id FROM delivery_job WHERE status IN ('completed','failed','cancelled') AND updated_at<:cutoff
+WITH scanned AS MATERIALIZED (
+ SELECT id,updated_at FROM delivery_job
+ WHERE status IN ('completed','failed','cancelled') AND updated_at<:cutoff
+ AND (updated_at,id)>(:after_at,:after_id)
+ ORDER BY updated_at,id LIMIT :scan_limit
+), candidates AS MATERIALIZED (
+ SELECT delivery_job.id FROM delivery_job JOIN scanned s ON s.id=delivery_job.id
+ WHERE status IN ('completed','failed','cancelled') AND delivery_job.updated_at<:cutoff
  AND due_at<=:now AND next_attempt_at<=:now
  AND error_code NOT IN ('telegram_temporary_error','internal_error','uncertain','sending_uncertain')
  AND ({JOB_SOURCE_SAFE})
- ORDER BY updated_at,id LIMIT :limit FOR UPDATE SKIP LOCKED
+ ORDER BY delivery_job.updated_at,delivery_job.id LIMIT :limit FOR UPDATE OF delivery_job SKIP LOCKED
 ), removed AS (
  DELETE FROM delivery_job j USING candidates c WHERE j.id=c.id
  AND pg_try_advisory_xact_lock(hashtextextended('job:'||j.source_kind||':'||j.source_id::text,0))
@@ -157,7 +163,10 @@ WITH candidates AS MATERIALIZED (
  INSERT INTO job_receipt(dedupe_key,source_kind,source_id,expires_at) SELECT dedupe_key,source_kind,source_id,:expires FROM removed
  ON CONFLICT(dedupe_key) DO UPDATE SET expires_at=greatest(job_receipt.expires_at,excluded.expires_at) RETURNING 1
 )
-SELECT count(*) FROM removed
+SELECT (SELECT count(*) FROM removed) AS removed,
+ (SELECT count(*) FROM scanned) AS scanned,
+ (SELECT updated_at FROM scanned ORDER BY updated_at DESC,id DESC LIMIT 1) AS last_at,
+ (SELECT id FROM scanned ORDER BY updated_at DESC,id DESC LIMIT 1) AS last_id
 """
 
 JOB_HISTORY = """
@@ -191,13 +200,13 @@ async def archive_batch(session: AsyncSession, category: str, now: datetime, *, 
         "job_history": JOB_HISTORY,
     }[category]
     # Each operation can also clear one terminal ad pointer. Both count toward the cap.
-    size = min(limit // 2, 500) if category == "operations" else limit
+    size = min(limit // 2, 250) if category == "operations" else limit
     if category == "inbox":
         size = min(size, 250)
     elif category == "flows":
         size = min(size, 100)
     query = text(statement)
-    if category in {"operations", "flows"}:
+    if category in {"operations", "flows", "jobs"}:
         query = query.bindparams(bindparam("scan_limit", type_=Integer, literal_execute=True))
     if category == "flows":
         # Generic plans must see the small candidate cap instead of guessing 10% of all flows.
@@ -209,7 +218,7 @@ async def archive_batch(session: AsyncSession, category: str, now: datetime, *, 
         "cutoff": now - timedelta(days=HISTORY_DAYS),
         "expires": max(now, datetime.now(UTC)) + timedelta(days=180),
     }
-    if category in {"operations", "flows"}:
+    if category in {"operations", "flows", "jobs"}:
         cursor = progress or {}
         parameters.update({
             "scan_limit": FLOW_SCAN_LIMIT,
@@ -231,7 +240,10 @@ async def archive_batch(session: AsyncSession, category: str, now: datetime, *, 
 
 
 
-async def prune_contacts(session: AsyncSession, now: datetime, key: str, *, limit: int = 1000) -> int:
+async def prune_contacts(
+    session: AsyncSession, now: datetime, key: str, *, limit: int = 1000,
+    progress: dict[str, Any] | None = None,
+) -> int:
     from .models import Base, Contact, ManagedBot
     from .retention_stats import register_contacts
 
@@ -252,9 +264,23 @@ async def prune_contacts(session: AsyncSession, now: datetime, key: str, *, limi
         # Weekly owner activity still deduplicates these contacts across bots.
         Contact.first_seen_at < now - timedelta(days=7),
     )
+    cursor = progress or {}
+    after_at = datetime.fromisoformat(cursor["after_at"]) if cursor.get("after_at") else datetime(1970, 1, 1, tzinfo=UTC)
+    # Bound the index walk before weekly/FK eligibility probes, including protected prefixes.
+    scanned = (await session.execute(
+        select(Contact.id, Contact.last_seen_at)
+        .where(*rights[:-1], tuple_(Contact.last_seen_at, Contact.id) > (after_at, int(cursor.get("after_id", 0))))
+        .order_by(Contact.last_seen_at, Contact.id).limit(FLOW_SCAN_LIMIT)
+    )).all()
+    if progress is not None:
+        progress.update(after_at=scanned[-1].last_seen_at.isoformat() if scanned else None,
+                        after_id=scanned[-1].id if scanned else 0,
+                        last_scanned=len(scanned), passes=int(cursor.get("passes", 0)) + int(not scanned))
+    if not scanned:
+        return 0
     eligible = (
         select(Contact.id)
-        .where(*rights, *dependencies)
+        .where(Contact.id.in_([row.id for row in scanned]), *rights, *dependencies)
         .order_by(Contact.last_seen_at, Contact.id)
         # Bound row-lock/heap work as well as index-only eligibility probes.
         .limit(min(limit, 50))
