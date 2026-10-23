@@ -28,7 +28,8 @@ if [[ "${1:-}" == "cleanup" ]]; then
     [[ -n "${volume}" ]] && restore_pvs+=("${volume}")
   done < <(kubectl get pv -o json | jq -r --arg namespace "${namespace}" \
     '.items[] | select(.spec.claimRef.namespace == $namespace) | .metadata.name')
-  for volume in "${restore_pvs[@]}"; do
+  for volume in "${restore_pvs[@]-}"; do
+    [[ -n "${volume}" ]] || continue
     [[ "$(kubectl get pv "${volume}" -o jsonpath='{.spec.persistentVolumeReclaimPolicy}')" == Delete ]] || {
       echo "Refusing cleanup of a retained restore volume ${volume}." >&2
       exit 1
@@ -43,7 +44,8 @@ if [[ "${1:-}" == "cleanup" ]]; then
     kubectl delete namespace "${namespace}" --wait=false
     kubectl wait namespace "${namespace}" --for=delete --timeout=10m
   fi
-  for volume in "${restore_pvs[@]}"; do
+  for volume in "${restore_pvs[@]-}"; do
+    [[ -n "${volume}" ]] || continue
     kubectl wait pv "${volume}" --for=delete --timeout=10m
   done
   echo "Isolated restore namespace and Delete PVs are absent; verify printed CSI IDs at the cloud provider."

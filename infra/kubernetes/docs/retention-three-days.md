@@ -28,7 +28,10 @@ waits for that calculation's window even when last activity is older than 72 hou
    it with `infra/kubernetes/scripts/verify-cnpg-restore.sh` into the isolated
    PostgreSQL cluster. The reviewed temporary restore volume is 40 GiB. Save
    backup identity, restore readiness, schema checks and validation results in a
-   permanent evidence folder. An old `restore_verified` value is insufficient.
+   permanent evidence folder. If cloud provisioning is unavailable, an explicitly
+   authorized Mac restore may use a dedicated Docker volume and the exact production
+   PostgreSQL/Barman images. Pass S3 credentials in memory, publish no ports and
+   replay downloaded WAL with network disabled; delete the local copy after checks. An old `restore_verified` value is insufficient.
 2. Independently reconcile every live contact with the existing HMAC registry
    and every registry counter with its registered entries, with bounded reads.
    Record only aggregate results. Restore `registry_verified` only after this
