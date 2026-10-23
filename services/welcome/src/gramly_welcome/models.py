@@ -71,6 +71,7 @@ class OwnerReply(Base):
     error: Mapped[str] = mapped_column(String(64), default="")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    completed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class BotDeletionJob(Base):
@@ -1186,6 +1187,8 @@ class DeliveryJob(Base):
             "next_attempt_at",
             postgresql_where=text("status IN ('pending','retry','signaled')"),
         ),
+        Index("ix_delivery_job_processing_lease", "lease_expires_at",
+              postgresql_where=text("status = 'processing' AND lease_expires_at IS NOT NULL")),
         CheckConstraint(
             "lane IN ('urgent','interactive','standard','bulk')",
             name="ck_delivery_job_lane",

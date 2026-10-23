@@ -210,7 +210,7 @@ async def test_owner_payload_and_receipt_retention_preserves_recovery_states(
         (2, "blocked", 8),
         (3, "failed", 8),
         (4, "superseded", 8),
-        (5, "delivered", 6),
+        (5, "delivered", 2),
         (6, "delivered", 181),
         (7, "pending", 181),
         (8, "retry", 181),
@@ -234,6 +234,7 @@ async def test_owner_payload_and_receipt_retention_preserves_recovery_states(
                     payload={"text": "private"},
                     created_at=now - timedelta(days=181 if key == 11 else days),
                     delivered_at=now - timedelta(days=days) if status == "delivered" else None,
+                    completed_at=now - timedelta(days=days) if status in maintenance.OWNER_TERMINAL_STATUSES else None,
                 )
             )
     await maintenance.retain_owner_history(now)
@@ -256,3 +257,64 @@ async def test_owner_payload_and_receipt_retention_preserves_recovery_states(
             12,
         }
         assert await session.scalar(select(func.count()).select_from(OwnerReply)) == 10
+
+
+async def test_owner_terminal_clock_preserves_unknown_and_recent_completions(store: async_sessionmaker[Any]) -> None:
+    import importlib.util
+    from pathlib import Path
+
+    path = Path(__file__).parents[1] / "alembic/versions/0059_owner_reply_completion.py"
+    spec = importlib.util.spec_from_file_location("owner_completion_migration", path)
+    assert spec and spec.loader
+    migration = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(migration)
+    now = datetime.now(UTC)
+    old = now - timedelta(days=200)
+    async with store() as session, session.begin():
+        session.add_all([OwnerAction(update_id=i, actor_id=i, completed_at=old) for i in range(101, 105)])
+        await session.flush()
+        session.add_all([
+            OwnerReply(update_id=i, actor_id=i, revision=1, status=status, payload={"text": "private"}, created_at=old)
+            for i, status in ((101, "failed"), (102, "retry"), (103, "sending"), (104, "delivered"))
+        ])
+        await session.flush()
+        await session.execute(text(migration.COMPLETION_TRIGGER))
+        await session.execute(text("CREATE TRIGGER owner_reply_completion BEFORE INSERT OR UPDATE ON owner_reply "
+                                   "FOR EACH ROW EXECUTE FUNCTION owner_reply_completion()"))
+        await session.execute(update(OwnerReply).where(OwnerReply.update_id == 102).values(status="failed"))
+        await session.execute(update(OwnerReply).where(OwnerReply.update_id == 103).values(status="superseded"))
+    await maintenance.retain_owner_history(now)
+    async with store() as session, session.begin():
+        replies = {r.update_id: r for r in (await session.scalars(select(OwnerReply))).all()}
+        assert set(replies) == {101, 102, 103, 104}
+        assert all(r.payload == {"text": "private"} for r in replies.values())
+        assert replies[101].completed_at is None  # Unknown historical completion remains protected.
+        assert replies[102].completed_at and replies[102].completed_at >= now
+        assert replies[103].completed_at and replies[103].completed_at >= now
+        finished = replies[102].completed_at
+        await session.execute(update(OwnerReply).where(OwnerReply.update_id == 102).values(payload={"text": "changed"}))
+        await session.refresh(replies[102])
+        assert replies[102].completed_at == finished  # Payload edits do not reset the terminal clock.
+        await session.execute(update(OwnerReply).where(OwnerReply.update_id == 102).values(status="retry"))
+        await session.refresh(replies[102])
+        assert replies[102].completed_at is None
+
+
+async def test_expired_job_guard_uses_processing_lease_index(store: async_sessionmaker[Any]) -> None:
+    import json
+
+    async with store() as session, session.begin():
+        await session.execute(text("""INSERT INTO delivery_job
+          (id,source_kind,source_id,lane,priority,status,due_at,next_attempt_at,attempts,dedupe_key,error_code)
+          SELECT n,'delivery_operation',n,'standard',100,'completed',now(),now(),1,'lease-test:'||n,''
+          FROM generate_series(1,10000)n"""))
+        await session.execute(text("UPDATE delivery_job SET status='processing',lease_expires_at=now()+interval '1h' WHERE id<=1000"))
+        await session.execute(text("ANALYZE delivery_job"))
+        plan = await session.scalar(text("EXPLAIN (FORMAT JSON) SELECT coalesce((SELECT min(lease_expires_at)<now() "
+                                         "FROM delivery_job WHERE status='processing'),false)"))
+        assert "ix_delivery_job_processing_lease" in json.dumps(plan)
+        assert (await session.execute(text(maintenance.GUARD_SQL))).scalar_one() is False
+        await session.execute(text("UPDATE delivery_job SET status='processing',lease_expires_at=now()-interval '1s' WHERE id=1"))
+        assert (await session.execute(text(maintenance.GUARD_SQL))).scalar_one() is True
+        await session.execute(text("UPDATE delivery_job SET lease_expires_at=now()+interval '1h' WHERE id=1"))
+        assert (await session.execute(text(maintenance.GUARD_SQL))).scalar_one() is False

@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -90,3 +92,25 @@ async def test_retention_is_bounded_per_commit_and_per_run(monkeypatch: pytest.M
     sql = str(statement.compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))  # type: ignore[no-untyped-call]
     assert f"LIMIT {maintenance.RETENTION_BATCH_SIZE}" in sql
     assert "FOR UPDATE SKIP LOCKED" in sql
+
+
+def test_canary_uses_one_small_batch_without_changing_time_budgets(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import sys
+
+    monkeypatch.setattr(sys, "argv", ["maintenance", "--canary"])
+    monkeypatch.setattr(maintenance, "RETENTION_BATCH_SIZE", 1000)
+    monkeypatch.setattr(maintenance, "RETENTION_BATCHES", 5)
+
+    def run(coroutine: Any) -> None:
+        coroutine.close()
+        assert maintenance.RETENTION_BATCH_SIZE == 10
+        assert maintenance.RETENTION_BATCHES == 1
+        assert maintenance.RUN_SECONDS == 45
+        assert "LIMIT 10 FOR UPDATE SKIP LOCKED" in str(
+            maintenance.daily_statements(datetime.now(UTC))["job_receipt"]
+        )
+
+    monkeypatch.setattr(asyncio, "run", run)
+    maintenance.run()

@@ -10,11 +10,11 @@ set -euo pipefail
   echo "Refusing restore against an unexpected cluster context." >&2
   exit 1
 }
-# Production PGDATA is already 83% of 10Gi. Replay needs free space; this is a
+# Production PGDATA reached 20Gi. Replay needs free space; this is a
 # temporary isolated volume, never a resize of the production cluster.
-restore_size="${RESTORE_STORAGE_SIZE:-20Gi}"
-[[ "${restore_size}" == 20Gi ]] || {
-  echo "Reviewed isolated restore size is 20Gi; other sizes need review." >&2
+restore_size="${RESTORE_STORAGE_SIZE:-40Gi}"
+[[ "${restore_size}" == 40Gi ]] || {
+  echo "Reviewed isolated restore size is 40Gi; other sizes need review." >&2
   exit 1
 }
 namespace=gramly-restore-check
@@ -28,7 +28,8 @@ if [[ "${1:-}" == "cleanup" ]]; then
     [[ -n "${volume}" ]] && restore_pvs+=("${volume}")
   done < <(kubectl get pv -o json | jq -r --arg namespace "${namespace}" \
     '.items[] | select(.spec.claimRef.namespace == $namespace) | .metadata.name')
-  for volume in "${restore_pvs[@]}"; do
+  for volume in "${restore_pvs[@]-}"; do
+    [[ -n "${volume}" ]] || continue
     [[ "$(kubectl get pv "${volume}" -o jsonpath='{.spec.persistentVolumeReclaimPolicy}')" == Delete ]] || {
       echo "Refusing cleanup of a retained restore volume ${volume}." >&2
       exit 1
@@ -43,7 +44,8 @@ if [[ "${1:-}" == "cleanup" ]]; then
     kubectl delete namespace "${namespace}" --wait=false
     kubectl wait namespace "${namespace}" --for=delete --timeout=10m
   fi
-  for volume in "${restore_pvs[@]}"; do
+  for volume in "${restore_pvs[@]-}"; do
+    [[ -n "${volume}" ]] || continue
     kubectl wait pv "${volume}" --for=delete --timeout=10m
   done
   echo "Isolated restore namespace and Delete PVs are absent; verify printed CSI IDs at the cloud provider."

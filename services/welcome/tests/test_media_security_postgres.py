@@ -5,7 +5,6 @@ import os
 import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
-from time import monotonic
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
@@ -30,6 +29,7 @@ from gramly_welcome.models import (
     ContentStep,
     DeliveryOperation,
     EditorMedia,
+    FeatureFlag,
     FlowDelivery,
     ManagedBot,
     Owner,
@@ -242,46 +242,32 @@ async def test_cleanup_preserves_draft_published_broadcast_and_delivery_snapshot
 
 
 @pytest.mark.parametrize("run_seconds", [45, 4])
-async def test_native_maintenance_media_uses_remaining_run_budget_instead_of_one_asset_budget(
-    store: async_sessionmaker[Any], monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture, run_seconds: int,
+async def test_database_maintenance_never_calls_object_storage(
+    store: async_sessionmaker[Any], monkeypatch: pytest.MonkeyPatch, run_seconds: int,
 ) -> None:
+    from gramly_welcome import retention_stats
+
     async with store() as session, session.begin():
+        session.add(FeatureFlag(key="history_cleanup", enabled=True,
+                                config={"restore_verified": True, "registry_verified": True}))
         for key in ("orphan-first", "orphan-second"):
             session.add(EditorMedia(owner_id=1, descriptor=descriptor(key),
                                     created_at=datetime.now(UTC) - timedelta(days=2)))
-    completed: list[list[str]] = []
-
-    async def slow_storage(keys: list[str]) -> None:
-        # Each phase is valid, but both together exceed the old 2.5-second batch cap.
-        await asyncio.sleep(1.35)
-        completed.append(keys)
-
-    storage = cast(ObjectStorage, SimpleNamespace(delete_many=slow_storage))
-    settings = get_settings().model_copy(update={"contact_registry_hmac_key": ""})
+    cleanup = AsyncMock()
+    monkeypatch.setattr(media_cleanup, "cleanup_media", cleanup)
+    monkeypatch.setattr(retention_stats, "registry_ready", AsyncMock(return_value=True))
+    monkeypatch.setattr(retention_stats, "backfill_contact_registry", AsyncMock(return_value=0))
+    settings = get_settings().model_copy(update={"contact_registry_hmac_key": "isolated-registry-key-at-least-32-bytes"})
     monkeypatch.setattr(maintenance, "get_settings", lambda: settings)
+    monkeypatch.setattr(maintenance, "cleanup_safe", AsyncMock(return_value=True))
     monkeypatch.setattr(maintenance, "independent_session", store)
-    monkeypatch.setattr(maintenance, "ObjectStorage", lambda _: storage)
     monkeypatch.setattr(maintenance, "daily_statements", lambda _: {})
     monkeypatch.setattr(maintenance, "ensure_weekly_snapshot", AsyncMock())
     monkeypatch.setattr(maintenance, "RUN_SECONDS", run_seconds)
-    started = monotonic()
     await maintenance.maintain()
-    elapsed = monotonic() - started
+    cleanup.assert_not_awaited()
     async with store() as session:
-        assets = list(await session.scalars(select(EditorMedia)))
-    if run_seconds == 45:
-        assert len(completed) == 2 and not assets
-        assert elapsed > 2.5
-        assert not any("Maintenance unit failed name=media" in record.message for record in caplog.records)
-    else:
-        # Three seconds stay reserved for the final checkpoint; the remaining
-        # batch budget must win over the longer individual storage-phase cap.
-        assert not completed and len(assets) == 2
-        assert sum(asset.upload_status == "deleting" for asset in assets) == 1
-        assert elapsed < run_seconds - 1
-        assert any("Maintenance unit failed name=media class=TimeoutError" in record.message
-                   for record in caplog.records)
+        assert await session.scalar(select(func.count()).select_from(EditorMedia)) == 2
 
 
 async def test_stuck_media_storage_phase_times_out_with_committed_marker_and_no_database_lock(

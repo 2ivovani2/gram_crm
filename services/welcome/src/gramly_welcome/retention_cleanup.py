@@ -2,28 +2,41 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
+from typing import Any
 
 from sqlalchemy import Integer, bindparam, delete, exists, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
+
+HISTORY_DAYS = 3
+FLOW_SCAN_LIMIT = 500
 
 TERMINAL_FLOW = "('completed','partial','failed','cancelled','unreachable')"
 TERMINAL_OP = "('sent','failed','cancelled')"
 
 # Leaves are removed first: a dependency's RESTRICT FK never cascades over work.
 OPERATIONS = f"""
-WITH candidates AS MATERIALIZED (
- SELECT o.id FROM delivery_operation o JOIN flow_delivery f ON f.id=o.flow_delivery_id
- WHERE f.status IN {TERMINAL_FLOW} AND coalesce(f.completed_at,f.created_at)<:cutoff
+WITH scanned AS MATERIALIZED (
+ SELECT f.id,coalesce(f.completed_at,f.created_at) AS finished_at
+ FROM flow_delivery f WHERE f.status IN {TERMINAL_FLOW}
+ AND coalesce(f.completed_at,f.created_at)<:cutoff
+ AND (coalesce(f.completed_at,f.created_at),f.id)>(:after_at,:after_id)
+ ORDER BY coalesce(f.completed_at,f.created_at),f.id LIMIT :scan_limit
+), candidates AS MATERIALIZED (
+ SELECT o.id FROM scanned s JOIN flow_delivery f ON f.id=s.id
+ JOIN delivery_operation o ON o.flow_delivery_id=f.id
+ WHERE pg_try_advisory_xact_lock(hashtextextended('flow:'||f.bot_id::text||':'||f.event_key,0))
+ AND f.completed_at IS NOT NULL
  AND o.status IN {TERMINAL_OP}
  AND NOT EXISTS(SELECT 1 FROM delivery_operation live WHERE live.flow_delivery_id=f.id
-                AND live.status NOT IN {TERMINAL_OP})
+                AND (live.status NOT IN {TERMINAL_OP} OR live.due_at>:now))
  AND NOT EXISTS(SELECT 1 FROM delivery_operation uncertain WHERE uncertain.flow_delivery_id=f.id
                 AND uncertain.error IN ('telegram_temporary_error','internal_error','uncertain','sending_uncertain'))
  AND NOT EXISTS(SELECT 1 FROM ad_impression a WHERE a.flow_delivery_id=f.id AND a.status='scheduled')
  AND NOT EXISTS(SELECT 1 FROM delivery_operation child WHERE child.depends_on_operation_id=o.id)
  AND NOT EXISTS(SELECT 1 FROM delivery_job j WHERE j.source_kind='delivery_operation' AND j.source_id=o.id
-                AND j.status NOT IN ('completed','failed','cancelled'))
+                AND (j.status NOT IN ('completed','failed','cancelled') OR j.due_at>:now
+                     OR j.error_code IN ('telegram_temporary_error','internal_error','uncertain','sending_uncertain')))
  ORDER BY o.id LIMIT :limit FOR UPDATE OF o SKIP LOCKED
 ), marked AS (
  UPDATE flow_delivery SET retention_expired_window=true WHERE id IN (
@@ -42,13 +55,23 @@ WITH candidates AS MATERIALIZED (
  ON CONFLICT(bot_id,channel_id,version_id,day,status) DO UPDATE
  SET count=delivery_operation_history_daily.count+excluded.count RETURNING 1
 )
-SELECT count(*) FROM removed
+SELECT (SELECT count(*) FROM removed) AS removed,
+ (SELECT count(*) FROM scanned) AS scanned,
+ (SELECT finished_at FROM scanned ORDER BY finished_at DESC,id DESC LIMIT 1) AS last_at,
+ (SELECT id FROM scanned ORDER BY finished_at DESC,id DESC LIMIT 1) AS last_id
 """
 
 # OFFSET 0 keeps child probes index-only while FOR UPDATE locks the parent flows.
 FLOWS = f"""
-WITH candidates AS MATERIALIZED (
- SELECT f.id FROM flow_delivery f WHERE f.status IN {TERMINAL_FLOW}
+WITH scanned AS MATERIALIZED (
+ SELECT f.id,coalesce(f.completed_at,f.created_at) AS finished_at
+ FROM flow_delivery f WHERE f.status IN {TERMINAL_FLOW}
+ AND coalesce(f.completed_at,f.created_at)<:cutoff
+ AND (coalesce(f.completed_at,f.created_at),f.id)>(:after_at,:after_id)
+ ORDER BY coalesce(f.completed_at,f.created_at),f.id LIMIT :scan_limit
+), candidates AS MATERIALIZED (
+ SELECT f.id FROM scanned s JOIN flow_delivery f ON f.id=s.id WHERE f.status IN {TERMINAL_FLOW}
+ AND f.completed_at IS NOT NULL
  AND coalesce(f.completed_at,f.created_at)<:cutoff
  AND NOT EXISTS(SELECT 1 FROM delivery_operation o WHERE o.flow_delivery_id=f.id OFFSET 0)
  AND NOT EXISTS(SELECT 1 FROM ad_impression a WHERE a.flow_delivery_id=f.id AND a.status='scheduled')
@@ -81,12 +104,16 @@ WITH candidates AS MATERIALIZED (
  ON CONFLICT(bot_id,channel_id,version_id,day,status) DO UPDATE SET count=delivery_history_daily.count+excluded.count,
  expired_window_count=delivery_history_daily.expired_window_count+excluded.expired_window_count RETURNING 1
 )
-SELECT coalesce(sum(cost),0) FROM weighted WHERE id IN (SELECT id FROM removed)
+SELECT (SELECT coalesce(sum(cost),0) FROM weighted WHERE id IN (SELECT id FROM removed)) AS removed,
+ (SELECT count(*) FROM scanned) AS scanned,
+ (SELECT finished_at FROM scanned ORDER BY finished_at DESC,id DESC LIMIT 1) AS last_at,
+ (SELECT id FROM scanned ORDER BY finished_at DESC,id DESC LIMIT 1) AS last_id
 """
 
 INBOX = """
 WITH candidates AS MATERIALIZED (
- SELECT id FROM inbox_event WHERE status='completed' AND coalesce(processed_at,received_at)<:cutoff
+ SELECT id FROM inbox_event WHERE status='completed' AND processed_at IS NOT NULL
+ AND coalesce(processed_at,received_at)<:cutoff
  ORDER BY coalesce(processed_at,received_at),id LIMIT :limit FOR UPDATE SKIP LOCKED
 ), removed AS (
  DELETE FROM inbox_event e USING candidates c WHERE e.id=c.id
@@ -99,9 +126,28 @@ WITH candidates AS MATERIALIZED (
 SELECT count(*) FROM removed
 """
 
-JOBS = """
+# Keep active, uncertain and future source work, including status disagreements.
+# Fence keyed probes so the planner cannot hash the entire source history.
+JOB_SOURCE_SAFE = "CASE source_kind " + " ".join(
+    f"WHEN '{table}' THEN NOT EXISTS(SELECT 1 FROM {table} source WHERE source.id=delivery_job.source_id "
+    f"AND (source.status NOT IN {terminal} OR source.due_at>:now "
+    "OR source.error IN ('telegram_temporary_error','internal_error','uncertain','sending_uncertain')) OFFSET 0)"
+    for table, terminal in (
+        ("delivery_operation", TERMINAL_OP),
+        ("greeting_delivery", TERMINAL_OP),
+        ("join_request_activation", "('granted','expired','failed','approved_without_activation')"),
+        ("client_message", TERMINAL_OP),
+        ("broadcast_recipient", TERMINAL_OP),
+        ("rotation_recommendation", "('sent','failed','unreachable','ineligible')"),
+    )
+) + " ELSE false END"
+
+JOBS = f"""
 WITH candidates AS MATERIALIZED (
  SELECT id FROM delivery_job WHERE status IN ('completed','failed','cancelled') AND updated_at<:cutoff
+ AND due_at<=:now AND next_attempt_at<=:now
+ AND error_code NOT IN ('telegram_temporary_error','internal_error','uncertain','sending_uncertain')
+ AND ({JOB_SOURCE_SAFE})
  ORDER BY updated_at,id LIMIT :limit FOR UPDATE SKIP LOCKED
 ), removed AS (
  DELETE FROM delivery_job j USING candidates c WHERE j.id=c.id
@@ -134,7 +180,9 @@ SELECT count(*) FROM removed
 """
 
 
-async def archive_batch(session: AsyncSession, category: str, now: datetime, *, limit: int = 1000) -> int:
+async def archive_batch(session: AsyncSession, category: str, now: datetime, *, limit: int = 1000,
+    progress: dict[str, Any] | None = None,
+) -> int:
     statement = {
         "operations": OPERATIONS,
         "flows": FLOWS,
@@ -149,22 +197,38 @@ async def archive_batch(session: AsyncSession, category: str, now: datetime, *, 
     elif category == "flows":
         size = min(size, 100)
     query = text(statement)
+    if category in {"operations", "flows"}:
+        query = query.bindparams(bindparam("scan_limit", type_=Integer, literal_execute=True))
     if category == "flows":
         # Generic plans must see the small candidate cap instead of guessing 10% of all flows.
         query = query.bindparams(bindparam("limit", type_=Integer, literal_execute=True))
-    result = int(
-        await session.scalar(
-            query,
-            {
-                "limit": size,
-                "budget": limit,
-                "cutoff": now - timedelta(days=7),
-                "expires": now + timedelta(days=180),
-            },
-        )
-        or 0
-    )
-    return result * 2 if category == "operations" else result
+    parameters: dict[str, Any] = {
+        "limit": size,
+        "budget": limit,
+        "now": now,
+        "cutoff": now - timedelta(days=HISTORY_DAYS),
+        "expires": max(now, datetime.now(UTC)) + timedelta(days=180),
+    }
+    if category in {"operations", "flows"}:
+        cursor = progress or {}
+        parameters.update({
+            "scan_limit": FLOW_SCAN_LIMIT,
+            "after_at": datetime.fromisoformat(cursor["after_at"]) if cursor.get("after_at")
+            else datetime(1970, 1, 1, tzinfo=UTC),
+            "after_id": int(cursor.get("after_id", 0)),
+        })
+        row = (await session.execute(query, parameters)).mappings().one()
+        if progress is not None:
+            # Advancing past protected chains cannot strand them: the next sweep revisits them.
+            progress.update({
+                "after_at": row["last_at"].isoformat() if row["last_at"] else None,
+                "after_id": row["last_id"] or 0,
+                "passes": int(cursor.get("passes", 0)) + int(row["scanned"] == 0),
+                "last_scanned": row["scanned"],
+            })
+        return int(row["removed"]) * (2 if category == "operations" else 1)
+    return int(await session.scalar(query, parameters) or 0)
+
 
 
 async def prune_contacts(session: AsyncSession, now: datetime, key: str, *, limit: int = 1000) -> int:
@@ -184,7 +248,9 @@ async def prune_contacts(session: AsyncSession, now: datetime, key: str, *, limi
         Contact.consent_status == "none",
         Contact.consented_at.is_(None),
         Contact.unsubscribed_at.is_(None),
-        Contact.last_seen_at < now - timedelta(days=7),
+        Contact.last_seen_at < now - timedelta(days=HISTORY_DAYS),
+        # Weekly owner activity still deduplicates these contacts across bots.
+        Contact.first_seen_at < now - timedelta(days=7),
     )
     eligible = (
         select(Contact.id)
@@ -214,7 +280,9 @@ async def prune_contacts(session: AsyncSession, now: datetime, key: str, *, limi
         session, [(bot_id, contact.telegram_id, contact.first_seen_at) for contact, bot_id in contacts], key
     )
     result = await session.execute(
-        delete(Contact).where(Contact.id.in_([contact.id for contact, _ in contacts]))
+        delete(Contact).where(
+            Contact.id.in_([contact.id for contact, _ in contacts]), *rights, *dependencies
+        )
     )
     return int(getattr(result, "rowcount", 0) or 0)
 
@@ -227,9 +295,9 @@ TERMINAL_REFERENCES = {
     "client_message": "status IN ('sent','failed','cancelled') AND coalesce(sent_at,due_at)<:cutoff AND error NOT IN ('telegram_temporary_error','internal_error','uncertain','sending_uncertain')",
     "greeting_delivery": "status IN ('sent','failed','cancelled') AND coalesce(sent_at,created_at)<:cutoff AND error NOT IN ('telegram_temporary_error','internal_error','uncertain','sending_uncertain')",
     "subscriber_challenge": "status IN ('pending','expired','failed') AND expires_at<:cutoff",
-    "rotation_recommendation": "status IN ('sent','failed','unreachable','ineligible') AND coalesce(sent_at,created_at)<:cutoff AND error NOT IN ('telegram_temporary_error','internal_error','uncertain') AND NOT EXISTS(SELECT 1 FROM rotation_impression i WHERE i.recommendation_id=r.id)",
+    "rotation_recommendation": "status IN ('sent','failed','unreachable','ineligible') AND coalesce(sent_at,created_at)<:cutoff AND error NOT IN ('telegram_temporary_error','internal_error','uncertain','sending_uncertain') AND NOT EXISTS(SELECT 1 FROM rotation_impression i WHERE i.recommendation_id=r.id)",
     "departure_event": "occurred_at<:cutoff AND farewell_delivery_id IS NULL AND NOT EXISTS(SELECT 1 FROM rotation_recommendation q WHERE q.departure_id=r.id)",
-    "channel_membership": "status='left' AND left_at<:cutoff AND NOT EXISTS(SELECT 1 FROM departure_event d WHERE d.contact_id=r.contact_id AND d.channel_id=r.channel_id)",
+    "channel_membership": "status='left' AND left_at<:cutoff AND NOT EXISTS(SELECT 1 FROM departure_event d WHERE d.contact_id=r.contact_id AND d.channel_id=r.channel_id OFFSET 0)",
 }
 
 
@@ -239,8 +307,10 @@ async def prune_terminal(session: AsyncSession, category: str, now: datetime, *,
     if category in {"join_request", "channel_membership", "departure_event"}:
         limit = min(limit, 250)
     condition = TERMINAL_REFERENCES[category]
+    if category in {"join_request_activation", "join_request", "client_message", "greeting_delivery", "rotation_recommendation"}:
+        condition += " AND (r.due_at IS NULL OR r.due_at<=:now)"
     # Preserve source/job disagreements; cleanup cannot decide uncertain work.
-    job = " AND NOT EXISTS(SELECT 1 FROM delivery_job j WHERE j.source_kind=:category AND j.source_id=r.id AND j.status NOT IN ('completed','failed','cancelled'))"
+    job = " AND NOT EXISTS(SELECT 1 FROM delivery_job j WHERE j.source_kind=:category AND j.source_id=r.id AND j.status NOT IN ('completed','failed','cancelled') OFFSET 0)"
     returning = "r.id"
     archival = ""
     lock = ""
@@ -271,8 +341,9 @@ async def prune_terminal(session: AsyncSession, category: str, now: datetime, *,
             text(sql),
             {
                 "category": category,
-                "cutoff": now - timedelta(days=7),
-                "expires": now + timedelta(days=180),
+                "now": now,
+                "cutoff": now - timedelta(days=HISTORY_DAYS),
+                "expires": max(now, datetime.now(UTC)) + timedelta(days=180),
                 "limit": limit,
             },
         )
@@ -288,10 +359,11 @@ async def detach_contact_ads(session: AsyncSession, now: datetime, *, limit: int
       WHERE a.status IN ('sent','failed','cancelled') AND a.selected_at<:cutoff
       AND NOT c.bot_started AND c.personal_dialog_started_at IS NULL AND c.consent_status='none'
       AND c.consented_at IS NULL AND c.unsubscribed_at IS NULL AND c.last_seen_at<:cutoff
+      AND c.first_seen_at<:weekly_cutoff
       ORDER BY a.id LIMIT :limit FOR UPDATE OF a SKIP LOCKED
     ), cleared AS (UPDATE ad_impression a SET contact_id=NULL FROM candidates c WHERE a.id=c.id RETURNING a.id)
     SELECT count(*) FROM cleared"""),
-            {"cutoff": now - timedelta(days=7), "limit": limit},
+            {"cutoff": now - timedelta(days=HISTORY_DAYS), "weekly_cutoff": now - timedelta(days=7), "limit": limit},
         )
         or 0
     )

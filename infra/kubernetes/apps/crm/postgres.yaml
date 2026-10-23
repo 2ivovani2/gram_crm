@@ -48,7 +48,7 @@ spec:
       encoding: UTF8
   storage:
     storageClass: vultr-block-storage-retain
-    size: 20Gi
+    size: 40Gi
   resources:
     requests: {cpu: 500m, memory: 768Mi}
     limits: {cpu: "2", memory: 1Gi}
