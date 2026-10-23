@@ -326,7 +326,7 @@ async def test_flow_batch_uses_weighted_1000_budget_and_rolls_back_all_counts(
                 timings.append(monotonic() - started)
                 assert await session.scalar(text(
                     "SELECT count(*) FROM pg_prepared_statements WHERE generic_plans>0 "
-                    "AND strpos(statement,'WITH candidates AS MATERIALIZED') BETWEEN 1 AND 3 "
+                    "AND strpos(statement,'WITH scanned AS MATERIALIZED') BETWEEN 1 AND 3 "
                     "AND statement LIKE '%DELETE FROM flow_delivery f USING bounded%' "
                     "AND statement LIKE '%LIMIT " + str(min(requested, 100)) + " FOR UPDATE OF f SKIP LOCKED%'"
                 ))
@@ -862,7 +862,8 @@ async def test_sparse_flow_fence_preserves_weighted_fk_budget_and_atomic_receipt
     original = FLOWS.replace("o.flow_delivery_id=f.id OFFSET 0", "o.flow_delivery_id=f.id")
     fenced = original.replace("o.flow_delivery_id=f.id)", "o.flow_delivery_id=f.id OFFSET 0)", 1)
     assert FLOWS == fenced
-    parameters = {"cutoff": now-timedelta(days=7), "expires": now+timedelta(days=180), "limit": 1000, "budget": 1000}
+    parameters = {"cutoff": now-timedelta(days=7), "expires": now+timedelta(days=180), "limit": 1000, "budget": 1000,
+                  "after_at": old, "after_id": 57000, "scan_limit": 500}
     for label, sql in (("original", original), ("fenced", fenced)):
         async with asyncio.timeout(2.5), store() as session, session.begin():
             await _retention_limits(session)
@@ -1146,8 +1147,9 @@ async def test_contact_delete_rechecks_references_after_lock(
         assert await session.scalar(text("SELECT count(*) FROM channel_membership")) == 1
 
 
+@pytest.mark.parametrize("failed_category", ["operations", "registry", "reconciliation"])
 async def test_cleanup_failure_stops_deletion_for_the_rest_of_the_cycle(
-    store: Any, monkeypatch: pytest.MonkeyPatch,
+    store: Any, monkeypatch: pytest.MonkeyPatch, failed_category: str,
 ) -> None:
     from types import SimpleNamespace
     from unittest.mock import AsyncMock
@@ -1157,19 +1159,25 @@ async def test_cleanup_failure_stops_deletion_for_the_rest_of_the_cycle(
     async with store() as session, session.begin():
         session.add(FeatureFlag(key="history_cleanup", enabled=True,
                                config={"registry_verified": True, "restore_verified": True}))
-    archive = AsyncMock(side_effect=TimeoutError("isolated timeout"))
+    archive = AsyncMock(side_effect=TimeoutError("isolated timeout") if failed_category == "operations" else None)
     prune = AsyncMock()
     monkeypatch.setattr(retention_cleanup, "archive_batch", archive)
     monkeypatch.setattr(retention_cleanup, "prune_contacts", prune)
     monkeypatch.setattr(retention_stats, "registry_ready", AsyncMock(return_value=True))
-    monkeypatch.setattr(retention_stats, "backfill_contact_registry", AsyncMock(return_value=0))
+    monkeypatch.setattr(retention_stats, "backfill_contact_registry", AsyncMock(
+        return_value=0, side_effect=TimeoutError("registry timeout") if failed_category == "registry" else None))
+    if failed_category == "reconciliation":
+        monkeypatch.setattr(maintenance, "reconcile_inbox_sources", AsyncMock(side_effect=TimeoutError("scheduler timeout")))
     monkeypatch.setattr(maintenance, "get_settings", lambda: SimpleNamespace(contact_registry_hmac_key=KEY))
     monkeypatch.setattr(maintenance, "independent_session", store)
     monkeypatch.setattr(maintenance, "cleanup_safe", AsyncMock(return_value=True))
     monkeypatch.setattr(maintenance, "daily_statements", lambda _: {})
     monkeypatch.setattr(maintenance, "ensure_weekly_snapshot", AsyncMock())
     await maintenance.maintain()
-    archive.assert_awaited_once()
+    if failed_category == "operations":
+        archive.assert_awaited_once()
+    else:
+        archive.assert_not_awaited()
     prune.assert_not_awaited()
     async with store() as session:
         flag = await session.get(FeatureFlag, "history_cleanup")
@@ -1266,3 +1274,29 @@ async def test_old_terminal_chain_with_future_operation_remains_protected(store:
         assert await archive_batch(session, "operations", now) == 0
         assert await archive_batch(session, "flows", now) == 0
         assert await session.get(DeliveryOperation, 7100)
+
+
+async def test_flow_cursor_passes_parents_with_remaining_operations(store: Any) -> None:
+    from gramly_welcome.retention_cleanup import FLOW_SCAN_LIMIT
+
+    now = datetime.now(UTC)
+    old = now - timedelta(days=4)
+    async with store() as session, session.begin():
+        await session.execute(text("""INSERT INTO flow_delivery
+          (id,bot_id,channel_id,contact_id,version_id,event_key,status,created_at,completed_at)
+          SELECT n,1,1,1,1,'flow-cursor:'||n,'completed',:old,:old
+          FROM generate_series(1,:total)n"""), {"old": old, "total": FLOW_SCAN_LIMIT+1})
+        await session.execute(text("""INSERT INTO delivery_operation
+          (id,flow_delivery_id,step_id,position,operation_type,payload,media,status,attempts,due_at,error)
+          SELECT n,n,1,0,'text','{}','[]','sent',1,:old,''
+          FROM generate_series(1,:total)n"""), {"old": old, "total": FLOW_SCAN_LIMIT})
+    progress: dict[str, Any] = {}
+    async with store() as session, session.begin():
+        assert await archive_batch(session, "flows", now, progress=progress) == 0
+        assert progress["after_id"] == FLOW_SCAN_LIMIT
+    async with store() as session, session.begin():
+        assert await archive_batch(session, "flows", now, progress=progress) == 1
+        assert await session.get(FlowDelivery, FLOW_SCAN_LIMIT+1) is None
+        assert await session.get(FlowDelivery, 1)
+        assert await archive_batch(session, "flows", now, progress=progress) == 0
+        assert progress["passes"] == 1

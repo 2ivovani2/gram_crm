@@ -370,16 +370,18 @@ async def maintain() -> None:
     settings = get_settings()
     # Persist the fair cursor and checkpoints in the existing flag; locks last
     # only one bounded database batch.
+    reconciled = True
     try:
         await reconcile_inbox_sources()
     except Exception as exc:
+        reconciled = False
         logger.warning("Inbox reconciliation failed class=%s", type(exc).__name__)
     async with asyncio.timeout(2.5), sessions() as session, session.begin():
         await session.execute(text("SET LOCAL statement_timeout='2s'"))
         flag = await session.get(FeatureFlag, "history_cleanup")
         config = dict(flag.config) if flag else {}
         enabled = bool(
-            flag and flag.enabled and config.get("registry_verified") and config.get("restore_verified")
+            reconciled and flag and flag.enabled and config.get("registry_verified") and config.get("restore_verified")
         )
         if enabled:
             enabled = await registry_ready(session, settings.contact_registry_hmac_key)
@@ -462,12 +464,13 @@ async def maintain() -> None:
                         session, settings.contact_registry_hmac_key, limit=min(250, RETENTION_BATCH_SIZE)
                     )
                 elif category in ("operations", "flows", "jobs", "job_history", "inbox"):
-                    progress = dict(current.config.get("operations_progress", {})) if current else {}
+                    progress_key = category + "_progress"
+                    progress = dict(current.config.get(progress_key, {})) if current else {}
                     count = await archive_batch(
                         session, category, cleanup_now, limit=RETENTION_BATCH_SIZE, progress=progress
                     )
-                    if category == "operations" and current:
-                        current.config = {**current.config, "operations_progress": progress}
+                    if category in {"operations", "flows"} and current:
+                        current.config = {**current.config, progress_key: progress}
                 elif category in TERMINAL_REFERENCES:
                     count = await prune_terminal(session, category, cleanup_now, limit=RETENTION_BATCH_SIZE)
                 elif category == "contact_ads":
@@ -489,8 +492,7 @@ async def maintain() -> None:
                     daily[category] = day
         except Exception as exc:
             blocked.add(category)
-            if cleanup:
-                safe = False
+            safe = False
             logger.warning("Maintenance unit failed name=%s class=%s", category, type(exc).__name__)
     async with asyncio.timeout(2.5), sessions() as session, session.begin():
         await session.execute(text("SET LOCAL lock_timeout='1s'"))

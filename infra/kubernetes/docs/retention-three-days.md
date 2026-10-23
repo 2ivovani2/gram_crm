@@ -57,7 +57,7 @@ waits for that calculation's window even when last activity is older than 72 hou
    per-category results, skipped reasons, cumulative counters and queue health.
    The 45-second limit can require another canary run to reach all categories.
 7. After counters and queues agree, resume the existing five-minute CronJob.
-   `operations_progress` advances through the terminal-flow retention index in
+   `operations_progress` and `flows_progress` advance independently through the terminal-flow retention index in
    bounded windows and commits with each delete. Protected windows cannot stop
    later chains; later full passes revisit remaining leaves and protected rows.
 
@@ -72,7 +72,7 @@ responses; an empty series does not establish the SLO.
 
 After complete initial coverage and a bounded residual verification for every
 allowed category, remove only `sweep_at` to move to rolling 72-hour retention.
-Do not equate `operations_progress.passes`, an empty batch or a timeout with
+Do not equate a cursor pass, an empty batch or a timeout with
 exhaustion. Keep observing until all categories are confirmed exhausted and a
 full 24 hours of healthy regular maintenance have elapsed after the final real
 stage. Only then report completion and pause the existing observation automation.

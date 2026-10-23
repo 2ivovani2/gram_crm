@@ -63,8 +63,14 @@ SELECT (SELECT count(*) FROM removed) AS removed,
 
 # OFFSET 0 keeps child probes index-only while FOR UPDATE locks the parent flows.
 FLOWS = f"""
-WITH candidates AS MATERIALIZED (
- SELECT f.id FROM flow_delivery f WHERE f.status IN {TERMINAL_FLOW}
+WITH scanned AS MATERIALIZED (
+ SELECT f.id,coalesce(f.completed_at,f.created_at) AS finished_at
+ FROM flow_delivery f WHERE f.status IN {TERMINAL_FLOW}
+ AND coalesce(f.completed_at,f.created_at)<:cutoff
+ AND (coalesce(f.completed_at,f.created_at),f.id)>(:after_at,:after_id)
+ ORDER BY coalesce(f.completed_at,f.created_at),f.id LIMIT :scan_limit
+), candidates AS MATERIALIZED (
+ SELECT f.id FROM scanned s JOIN flow_delivery f ON f.id=s.id WHERE f.status IN {TERMINAL_FLOW}
  AND f.completed_at IS NOT NULL
  AND coalesce(f.completed_at,f.created_at)<:cutoff
  AND NOT EXISTS(SELECT 1 FROM delivery_operation o WHERE o.flow_delivery_id=f.id OFFSET 0)
@@ -98,7 +104,10 @@ WITH candidates AS MATERIALIZED (
  ON CONFLICT(bot_id,channel_id,version_id,day,status) DO UPDATE SET count=delivery_history_daily.count+excluded.count,
  expired_window_count=delivery_history_daily.expired_window_count+excluded.expired_window_count RETURNING 1
 )
-SELECT coalesce(sum(cost),0) FROM weighted WHERE id IN (SELECT id FROM removed)
+SELECT (SELECT coalesce(sum(cost),0) FROM weighted WHERE id IN (SELECT id FROM removed)) AS removed,
+ (SELECT count(*) FROM scanned) AS scanned,
+ (SELECT finished_at FROM scanned ORDER BY finished_at DESC,id DESC LIMIT 1) AS last_at,
+ (SELECT id FROM scanned ORDER BY finished_at DESC,id DESC LIMIT 1) AS last_id
 """
 
 INBOX = """
@@ -187,7 +196,7 @@ async def archive_batch(session: AsyncSession, category: str, now: datetime, *, 
     elif category == "flows":
         size = min(size, 100)
     query = text(statement)
-    if category == "operations":
+    if category in {"operations", "flows"}:
         query = query.bindparams(bindparam("scan_limit", type_=Integer, literal_execute=True))
     if category == "flows":
         # Generic plans must see the small candidate cap instead of guessing 10% of all flows.
@@ -199,7 +208,7 @@ async def archive_batch(session: AsyncSession, category: str, now: datetime, *, 
         "cutoff": now - timedelta(days=HISTORY_DAYS),
         "expires": max(now, datetime.now(UTC)) + timedelta(days=180),
     }
-    if category == "operations":
+    if category in {"operations", "flows"}:
         cursor = progress or {}
         parameters.update({
             "scan_limit": FLOW_SCAN_LIMIT,
@@ -216,7 +225,7 @@ async def archive_batch(session: AsyncSession, category: str, now: datetime, *, 
                 "passes": int(cursor.get("passes", 0)) + int(row["scanned"] == 0),
                 "last_scanned": row["scanned"],
             })
-        return int(row["removed"]) * 2
+        return int(row["removed"]) * (2 if category == "operations" else 1)
     return int(await session.scalar(query, parameters) or 0)
 
 
