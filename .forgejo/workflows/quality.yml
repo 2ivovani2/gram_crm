@@ -33,7 +33,7 @@ jobs:
           cache-dependency-path: services/crm/pyproject.toml
       - name: Install backend
         run: |
-          python -m pip install --upgrade "pip>=26.2.1,<27" "setuptools>=83,<84"
+          python -m pip install --upgrade "pip>=26.2.1,<27" "setuptools>=84.1.0,<85"
           python -m pip install -e "services/crm[dev]"
       - name: Known dependency vulnerabilities
         run: |
@@ -77,7 +77,7 @@ jobs:
           cache: pip
           cache-dependency-path: services/welcome/pyproject.toml
       - run: |
-          python -m pip install --upgrade "pip>=26.2.1,<27" "setuptools>=83,<84"
+          python -m pip install --upgrade "pip>=26.2.1,<27" "setuptools>=84.1.0,<85"
           python -m pip install -e "services/welcome[dev]"
       - name: Known dependency vulnerabilities
         run: |
