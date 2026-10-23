@@ -301,7 +301,10 @@ TERMINAL_REFERENCES = {
 }
 
 
-async def prune_terminal(session: AsyncSession, category: str, now: datetime, *, limit: int = 1000) -> int:
+async def prune_terminal(
+    session: AsyncSession, category: str, now: datetime, *, limit: int = 1000,
+    progress: dict[str, Any] | None = None,
+) -> int:
     # Keep cumulative FK/scheduler-trigger work within the existing SQL budget.
     # This smaller unit mitigates timeouts; it does not diagnose their cause.
     if category in {"join_request", "channel_membership", "departure_event"}:
@@ -332,23 +335,35 @@ async def prune_terminal(session: AsyncSession, category: str, now: datetime, *,
           ON CONFLICT(bot_id,event_key) DO UPDATE
           SET expires_at=greatest(flow_receipt.expires_at,excluded.expires_at) RETURNING 1
         )"""
-    sql = f"""WITH candidates AS MATERIALIZED (
-      SELECT r.id FROM {category} r WHERE {condition}{job} ORDER BY r.id LIMIT :limit FOR UPDATE OF r SKIP LOCKED
+    parameters: dict[str, Any] = {
+        "category": category, "now": now, "cutoff": now - timedelta(days=HISTORY_DAYS),
+        "expires": max(now, datetime.now(UTC)) + timedelta(days=180), "limit": limit,
+    }
+    scanned = ""
+    source = f"{category} r"
+    result = "SELECT count(*) FROM removed"
+    if category == "channel_membership":
+        # Bound dependency probes before locking; revisit protected rows on the next pass.
+        scanned = """scanned AS MATERIALIZED (
+          SELECT id FROM channel_membership WHERE status='left' AND left_at<:cutoff
+          AND id>:after_id ORDER BY id LIMIT :scan_limit
+        ), """
+        source += " JOIN scanned s ON s.id=r.id"
+        parameters.update(after_id=(progress or {}).get("after_id", 0), scan_limit=FLOW_SCAN_LIMIT)
+        result = """SELECT (SELECT count(*) FROM removed) AS removed,
+          (SELECT max(id) FROM scanned) AS last_id,(SELECT count(*) FROM scanned) AS scanned"""
+    sql = f"""WITH {scanned}candidates AS MATERIALIZED (
+      SELECT r.id FROM {source} WHERE {condition}{job} ORDER BY r.id LIMIT :limit FOR UPDATE OF r SKIP LOCKED
     ), removed AS (DELETE FROM {category} r USING candidates c WHERE r.id=c.id{lock} RETURNING {returning}){archival}
-    SELECT count(*) FROM removed"""
-    return int(
-        await session.scalar(
-            text(sql),
-            {
-                "category": category,
-                "now": now,
-                "cutoff": now - timedelta(days=HISTORY_DAYS),
-                "expires": max(now, datetime.now(UTC)) + timedelta(days=180),
-                "limit": limit,
-            },
-        )
-        or 0
-    )
+    {result}"""
+    if category == "channel_membership":
+        row = (await session.execute(text(sql), parameters)).mappings().one()
+        if progress is not None:
+            progress.update(after_id=row["last_id"] or 0, last_scanned=row["scanned"],
+                            passes=int(progress.get("passes", 0)) + int(row["scanned"] == 0))
+        return int(row["removed"])
+    return int(await session.scalar(text(sql), parameters) or 0)
+
 
 
 async def detach_contact_ads(session: AsyncSession, now: datetime, *, limit: int = 1000) -> int:

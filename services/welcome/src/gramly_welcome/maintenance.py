@@ -472,7 +472,12 @@ async def maintain() -> None:
                     if category in {"operations", "flows"} and current:
                         current.config = {**current.config, progress_key: progress}
                 elif category in TERMINAL_REFERENCES:
-                    count = await prune_terminal(session, category, cleanup_now, limit=RETENTION_BATCH_SIZE)
+                    progress = dict(current.config.get("membership_progress", {})) if current else {}
+                    count = await prune_terminal(
+                        session, category, cleanup_now, limit=RETENTION_BATCH_SIZE, progress=progress
+                    )
+                    if category == "channel_membership" and current:
+                        current.config = {**current.config, "membership_progress": progress}
                 elif category == "contact_ads":
                     count = await detach_contact_ads(session, cleanup_now, limit=RETENTION_BATCH_SIZE)
                 elif category == "contacts":
