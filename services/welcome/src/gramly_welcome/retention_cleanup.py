@@ -127,10 +127,11 @@ SELECT count(*) FROM removed
 """
 
 # Keep active, uncertain and future source work, including status disagreements.
+# Fence keyed probes so the planner cannot hash the entire source history.
 JOB_SOURCE_SAFE = "CASE source_kind " + " ".join(
     f"WHEN '{table}' THEN NOT EXISTS(SELECT 1 FROM {table} source WHERE source.id=delivery_job.source_id "
     f"AND (source.status NOT IN {terminal} OR source.due_at>:now "
-    "OR source.error IN ('telegram_temporary_error','internal_error','uncertain','sending_uncertain')))"
+    "OR source.error IN ('telegram_temporary_error','internal_error','uncertain','sending_uncertain')) OFFSET 0)"
     for table, terminal in (
         ("delivery_operation", TERMINAL_OP),
         ("greeting_delivery", TERMINAL_OP),
