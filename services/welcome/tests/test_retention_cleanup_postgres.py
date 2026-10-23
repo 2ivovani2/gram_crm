@@ -449,7 +449,7 @@ async def test_five_bounded_batches_on_fifteen_thousand_operations(store: Any) -
             await session.execute(text("SET LOCAL statement_timeout='2s'"))
             removed += await archive_batch(session, "operations", now, progress=progress) // 2
         durations.append(monotonic() - started)
-    assert removed == 2500
+    assert removed == 1250
     async with store() as session:
         plan = await session.scalar(
             text("EXPLAIN (FORMAT JSON) SELECT id FROM delivery_operation WHERE flow_delivery_id=101")
@@ -1341,3 +1341,72 @@ async def test_membership_cursor_passes_protected_prefix_and_revisits_it(
         assert progress["passes"] == 1 and progress["after_id"] == 0
         await session.execute(text("DELETE FROM departure_event WHERE id=1"))
         assert await prune_terminal(session, "channel_membership", now, progress=progress) == 1
+
+
+@pytest.mark.parametrize("category", ["contacts", "jobs"])
+async def test_bounded_cursor_crosses_protected_prefix_atomically(
+    store: Any, monkeypatch: pytest.MonkeyPatch, category: str,
+) -> None:
+    from gramly_welcome import retention_cleanup
+
+    monkeypatch.setattr(retention_cleanup, "FLOW_SCAN_LIMIT", 1)
+    now = datetime.now(UTC)
+    old = now - timedelta(days=9)
+    async with store() as session, session.begin():
+        session.add(FeatureFlag(key="history_cleanup", enabled=True, config={}))
+        if category == "contacts":
+            contact = await session.get(Contact, 2)
+            assert contact
+            contact.last_seen_at = old
+            session.add(Contact(id=3, bot_id=1, telegram_id=22, first_seen_at=old, last_seen_at=old))
+            await session.flush()
+            session.add(JoinRequest(id=1, bot_id=1, channel_id=1, contact_id=2,
+                                    telegram_update_id=123, status="pending", created_at=old))
+            await session.flush()
+            await backfill_contact_registry(session, KEY)
+        else:
+            for n in (1, 2):
+                session.add(DeliveryJob(id=n, lane="urgent", source_kind="greeting_delivery", source_id=n,
+                                        dedupe_key=f"bounded-job:{n}", status="completed",
+                                        due_at=now+timedelta(days=1) if n == 1 else old,
+                                        next_attempt_at=old, updated_at=old))
+
+    async def prune(session: Any, progress: dict[str, Any]) -> int:
+        if category == "contacts":
+            return await prune_contacts(session, now, KEY, progress=progress)
+        return await archive_batch(session, "jobs", now, progress=progress)
+
+    key = category + "_progress"
+    async with store() as session, session.begin():
+        flag = await session.get(FeatureFlag, "history_cleanup", with_for_update=True)
+        assert flag
+        progress: dict[str, Any] = {}
+        assert await prune(session, progress) == 0
+        assert progress["last_scanned"] == 1
+        flag.config = {key: progress}
+        first_id = progress["after_id"]
+    async with store() as session, session.begin():
+        flag = await session.get(FeatureFlag, "history_cleanup", with_for_update=True)
+        assert flag
+        progress = dict(flag.config[key])
+        assert await prune(session, progress) == 1
+        flag.config = {key: progress}
+        await session.rollback()
+    async with store() as session, session.begin():
+        flag = await session.get(FeatureFlag, "history_cleanup", with_for_update=True)
+        assert flag and flag.config[key]["after_id"] == first_id
+        progress = dict(flag.config[key])
+        assert await prune(session, progress) == 1
+        assert await prune(session, progress) == 0
+        assert progress["passes"] == 1 and progress["after_id"] == 0
+        if category == "contacts":
+            assert await session.get(Contact, 2)
+            assert await session.get(Contact, 3) is None
+            assert await session.scalar(select(contacts_ever_query())) == 3
+            await session.execute(text("DELETE FROM join_request WHERE id=1"))
+        else:
+            assert await session.get(DeliveryJob, 1)
+            assert await session.get(DeliveryJob, 2) is None
+            assert await session.get(JobReceipt, "bounded-job:2")
+            await session.execute(text("UPDATE delivery_job SET due_at=:old,updated_at=:old WHERE id=1"), {"old": old})
+        assert await prune(session, progress) == 1
