@@ -1213,7 +1213,7 @@ async def test_contact_delete_rechecks_references_after_lock(
         assert await session.scalar(text("SELECT count(*) FROM channel_membership")) == 1
 
 
-@pytest.mark.parametrize("failed_category", ["operations", "operations_sql", "registry", "reconciliation"])
+@pytest.mark.parametrize("failed_category", ["operations", "operations_sql", "operations_sql_minimum", "registry", "reconciliation"])
 async def test_cleanup_failure_stops_deletion_for_the_rest_of_the_cycle(
     store: Any, monkeypatch: pytest.MonkeyPatch, failed_category: str,
 ) -> None:
@@ -1224,12 +1224,13 @@ async def test_cleanup_failure_stops_deletion_for_the_rest_of_the_cycle(
 
     async with store() as session, session.begin():
         session.add(FeatureFlag(key="history_cleanup", enabled=True,
-                               config={"registry_verified": True, "restore_verified": True}))
+                               config={"registry_verified": True, "restore_verified": True,
+                                       "batch_limits": {"operations": 1} if failed_category == "operations_sql_minimum" else {}}))
     from sqlalchemy.exc import DBAPIError
 
     timeout = RuntimeError("isolated SQL timeout")
     timeout.sqlstate = "57014"  # type: ignore[attr-defined]
-    failure = DBAPIError(None, None, timeout) if failed_category == "operations_sql" else TimeoutError("isolated timeout")
+    failure = DBAPIError(None, None, timeout) if failed_category.startswith("operations_sql") else TimeoutError("isolated timeout")
     archive = AsyncMock(side_effect=failure if failed_category.startswith("operations") else None)
     prune = AsyncMock()
     monkeypatch.setattr(retention_cleanup, "archive_batch", archive)
@@ -1253,8 +1254,10 @@ async def test_cleanup_failure_stops_deletion_for_the_rest_of_the_cycle(
     async with store() as session:
         flag = await session.get(FeatureFlag, "history_cleanup")
         assert flag and not flag.config["last_guard_safe"]
-        if failed_category == "operations_sql":
-            assert flag.config["batch_limits"]["operations"] == 125
+        if failed_category.startswith("operations_sql"):
+            assert flag.config["batch_limits"]["operations"] == (2 if failed_category == "operations_sql_minimum" else 125)
+            if failed_category == "operations_sql_minimum":
+                assert archive.await_args.kwargs["limit"] == 2
 
 
 async def test_readonly_registry_verification_rejects_missing_entries_and_counter_drift(store: Any) -> None:

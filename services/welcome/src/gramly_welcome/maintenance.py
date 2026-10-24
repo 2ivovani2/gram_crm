@@ -446,7 +446,9 @@ async def maintain() -> None:
             continue
         attempts[category] += 1
         scanned = 0
-        batch_limit = max(1, min(RETENTION_BATCH_SIZE, int(batch_limits.get(category, RETENTION_BATCH_SIZE))))
+        # One operation reserves two affected rows, so a limit of one would select nothing.
+        minimum_batch = 2 if category == "operations" else 1
+        batch_limit = max(minimum_batch, min(RETENTION_BATCH_SIZE, int(batch_limits.get(category, RETENTION_BATCH_SIZE))))
         try:
             async with asyncio.timeout(2.5), sessions() as session, session.begin():
                 await session.execute(text("SET LOCAL lock_timeout = '1s'"))
@@ -516,7 +518,7 @@ async def maintain() -> None:
             safe = False
             if getattr(getattr(exc, "orig", exc), "sqlstate", None) == "57014":
                 # Keep committed progress; retry a smaller unit within the same SQL/transaction budgets.
-                batch_limits[category] = max(1, min(batch_limit, 250) // 2)
+                batch_limits[category] = max(minimum_batch, min(batch_limit, 250) // 2)
             logger.warning("Maintenance unit failed name=%s class=%s", category, type(exc).__name__)
     async with asyncio.timeout(2.5), sessions() as session, session.begin():
         await session.execute(text("SET LOCAL lock_timeout='1s'"))
