@@ -1260,6 +1260,13 @@ async def test_cleanup_failure_stops_deletion_for_the_rest_of_the_cycle(
             if failed_category == "operations_sql_minimum":
                 assert archive.await_args is not None
                 assert archive.await_args.kwargs["limit"] == 2
+                archive.side_effect = None
+                archive.return_value = 0
+                prune.return_value = 0
+                await maintenance.maintain()
+                await session.refresh(flag)
+                assert flag.config["last_guard_safe"]
+                assert flag.config["batch_limits"]["operations"] == 4
 
 
 async def test_readonly_registry_verification_rejects_missing_entries_and_counter_drift(store: Any) -> None:

@@ -222,7 +222,8 @@ async def archive_batch(session: AsyncSession, category: str, now: datetime, *, 
     if category in {"operations", "flows", "jobs"}:
         cursor = progress or {}
         parameters.update({
-            "scan_limit": FLOW_SCAN_LIMIT,
+            # Backoff must shrink dependency probes too, not just returned operations.
+            "scan_limit": min(FLOW_SCAN_LIMIT, max(50, size * 2)) if category == "operations" else FLOW_SCAN_LIMIT,
             "after_at": datetime.fromisoformat(cursor["after_at"]) if cursor.get("after_at")
             else datetime(1970, 1, 1, tzinfo=UTC),
             "after_id": int(cursor.get("after_id", 0)),
