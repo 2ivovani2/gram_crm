@@ -444,6 +444,7 @@ async def maintain() -> None:
         if rare and daily.get(category) == day:
             continue
         attempts[category] += 1
+        scanned = 0
         try:
             async with asyncio.timeout(2.5), sessions() as session, session.begin():
                 await session.execute(text("SET LOCAL lock_timeout = '1s'"))
@@ -471,6 +472,7 @@ async def maintain() -> None:
                     )
                     if category in {"operations", "flows", "jobs"} and current:
                         current.config = {**current.config, progress_key: progress}
+                        scanned = int(progress.get("last_scanned", 0))
                 elif category in TERMINAL_REFERENCES:
                     progress = dict(current.config.get("membership_progress", {})) if current else {}
                     count = await prune_terminal(
@@ -478,6 +480,7 @@ async def maintain() -> None:
                     )
                     if category == "channel_membership" and current:
                         current.config = {**current.config, "membership_progress": progress}
+                        scanned = int(progress.get("last_scanned", 0))
                 elif category == "contact_ads":
                     count = await detach_contact_ads(session, cleanup_now, limit=RETENTION_BATCH_SIZE)
                 elif category == "contacts":
@@ -488,6 +491,7 @@ async def maintain() -> None:
                     )
                     if current:
                         current.config = {**current.config, "contacts_progress": progress}
+                        scanned = int(progress.get("last_scanned", 0))
                 elif category == "weekly":
                     await ensure_weekly_snapshot(session, now=now)
                     count = 0
@@ -495,7 +499,8 @@ async def maintain() -> None:
                     result = await session.execute(statements[category])
                     count = int(getattr(result, "rowcount", 0) or 0)
             logger.info("History maintenance batch category=%s affected=%s", category, count)
-            if count <= 0:
+            # A protected window still advances the sweep; use the remaining bounded attempts.
+            if count <= 0 and not scanned:
                 blocked.add(category)
                 if rare:
                     daily[category] = day
