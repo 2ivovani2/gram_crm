@@ -1257,6 +1257,7 @@ async def test_cleanup_failure_stops_deletion_for_the_rest_of_the_cycle(
         if failed_category.startswith("operations_sql"):
             assert flag.config["batch_limits"]["operations"] == (2 if failed_category == "operations_sql_minimum" else 125)
             if failed_category == "operations_sql_minimum":
+                assert archive.await_args is not None
                 assert archive.await_args.kwargs["limit"] == 2
 
 
