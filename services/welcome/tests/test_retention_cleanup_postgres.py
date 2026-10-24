@@ -937,36 +937,45 @@ async def test_contact_membership_fence_preserves_all_refs_registry_and_personal
         await connection.execute(text("VACUUM ANALYZE channel_membership"))
 
     statements: list[Any] = []
+    scans: list[Any] = []
     execute: Any = AsyncSession.execute
 
     async def measured(session: Any, statement: Any, *args: Any, **kwargs: Any) -> Any:
         if "FROM contact JOIN managed_bot" in str(statement):
             statements.append(statement)
+        elif str(statement).startswith("SELECT contact.id, contact.last_seen_at"):
+            scans.append(statement)
         return await execute(session, statement, *args, **kwargs)
 
     monkeypatch.setattr(AsyncSession, "execute", measured)
-    for requested, expected in ((1000, 50), (500, 50), (73, 50), (13, 13)):
-        async with asyncio.timeout(2.5), store() as session, session.begin():
-            await _retention_limits(session)
-            assert await prune_contacts(session, now, KEY, limit=requested) == expected
-            assert await session.scalar(text("SELECT sum(registered) FROM contact_registry_counter")) == expected
-            assert await session.scalar(text("SELECT count(*) FROM contact WHERE id BETWEEN 10 AND 13")) == 4
-            assert await session.scalar(text("SELECT count(*) FROM channel_membership")) == 399000
-            assert await session.scalar(text("SELECT count(*) FROM contact WHERE id BETWEEN 20 AND 719")) == 700
-            for table, expected_refs in (("flow_delivery", 500), ("join_request", 100), ("departure_event", 100)):
-                assert await session.scalar(text("SELECT count(*) FROM " + table)) == expected_refs
-            native = statements[-1].compile(dialect=store.kw["bind"].dialect, compile_kwargs={"literal_binds": True})
-            plan = (await session.scalar(text("EXPLAIN (FORMAT JSON) " + str(native))))[0]
-            assert any(node.get("Relation Name") == "channel_membership" and node["Node Type"] == "Index Only Scan"
-                       for node in _plan_nodes(plan["Plan"]))
-            # All ten FK guards stay in the materialized eligibility query.
-            assert "eligible_contacts AS MATERIALIZED" in str(native)
-            assert "OFFSET 0" not in str(native)
-            assert "NOT contact.bot_started" in str(native)
-            assert any(node.get("Relation Name") == "contact" and node.get("Index Name") == "ix_contact_transient_retention"
-                       for node in _plan_nodes(plan["Plan"]))
-            assert str(native).count("NOT (EXISTS") == 10
-            await session.rollback()
+    # A protected prefix can fill the scan window; a later window still reaches the delete cap.
+    for after_id in (0, 719):
+        for requested in (1000, 500, 73, 13):
+            expected = 6 if after_id == 0 else min(requested, 50)
+            async with asyncio.timeout(2.5), store() as session, session.begin():
+                await _retention_limits(session)
+                progress = {"after_id": after_id, "after_at": (now-timedelta(days=9)).isoformat()} if after_id else {}
+                assert await prune_contacts(session, now, KEY, limit=requested, progress=progress) == expected
+                assert await session.scalar(text("SELECT sum(registered) FROM contact_registry_counter")) == expected
+                assert await session.scalar(text("SELECT count(*) FROM contact WHERE id BETWEEN 10 AND 13")) == 4
+                assert await session.scalar(text("SELECT count(*) FROM channel_membership")) == 399000
+                assert await session.scalar(text("SELECT count(*) FROM contact WHERE id BETWEEN 20 AND 719")) == 700
+                for table, expected_refs in (("flow_delivery", 500), ("join_request", 100), ("departure_event", 100)):
+                    assert await session.scalar(text("SELECT count(*) FROM " + table)) == expected_refs
+                native = statements[-1].compile(dialect=store.kw["bind"].dialect, compile_kwargs={"literal_binds": True})
+                plan = (await session.scalar(text("EXPLAIN (FORMAT JSON) " + str(native))))[0]
+                assert any(node.get("Relation Name") == "channel_membership" and node["Node Type"] == "Index Only Scan"
+                           for node in _plan_nodes(plan["Plan"]))
+                # All ten FK guards stay in the materialized eligibility query.
+                assert "eligible_contacts AS MATERIALIZED" in str(native)
+                assert "OFFSET 0" not in str(native)
+                assert "NOT contact.bot_started" in str(native)
+                scan = scans[-1].compile(dialect=store.kw["bind"].dialect, compile_kwargs={"literal_binds": True})
+                scan_plan = (await session.scalar(text("EXPLAIN (FORMAT JSON) " + str(scan))))[0]
+                assert any(node.get("Relation Name") == "contact" and node.get("Index Name") == "ix_contact_transient_retention"
+                           for node in _plan_nodes(scan_plan["Plan"]))
+                assert str(native).count("NOT (EXISTS") == 10
+                await session.rollback()
     # A busy bounded prefix may yield zero, but must never block or delete it.
     async with store() as holder, holder.begin():
         await holder.execute(select(Contact.id).where(Contact.id == 14).with_for_update())
