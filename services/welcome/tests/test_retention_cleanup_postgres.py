@@ -44,6 +44,63 @@ pytestmark = pytest.mark.skipif(not DATABASE_URL, reason="Isolated PostgreSQL re
 KEY = "isolated-contact-registry-key-32-bytes-long"
 
 
+@pytest.mark.parametrize("category", ["departure_event", "contact_ads"])
+async def test_protected_windows_advance_and_rollback_atomically(
+    store: Any, monkeypatch: pytest.MonkeyPatch, category: str,
+) -> None:
+    from gramly_welcome import retention_cleanup
+    from gramly_welcome.models import AdCreative, AdImpression, DepartureEvent
+
+    monkeypatch.setattr(retention_cleanup, "FLOW_SCAN_LIMIT", 1)
+    now = datetime.now(UTC)
+    old = now - timedelta(days=9)
+    async with store() as session, session.begin():
+        session.add(FeatureFlag(key="history_cleanup", enabled=True, config={}))
+        if category == "contact_ads":
+            session.add(AdCreative(id=1, name="Isolated", text="Isolated", entities=[]))
+            await session.flush()
+            for n in (1, 2):
+                session.add(AdImpression(id=n, public_token=uuid4(), creative_id=1, owner_id=1,
+                                         bot_id=1, channel_id=1, contact_id=n, status="sent", selected_at=old))
+        else:
+            session.add(FlowDelivery(id=1, bot_id=1, channel_id=1, contact_id=1, version_id=1,
+                                     event_key="protected-farewell-window", status="completed", created_at=old))
+            await session.flush()
+            for n in (1, 2):
+                session.add(DepartureEvent(id=n, bot_id=1, owner_id=1, channel_id=1, contact_id=1,
+                                           telegram_update_id=n, reason="left", occurred_at=old,
+                                           farewell_delivery_id=1 if n == 1 else None))
+
+    async def prune(session: Any, progress: dict[str, Any]) -> int:
+        if category == "contact_ads":
+            return await retention_cleanup.detach_contact_ads(session, now, progress=progress)
+        return await prune_terminal(session, category, now, progress=progress)
+
+    async with store() as session, session.begin():
+        flag = await session.get(FeatureFlag, "history_cleanup", with_for_update=True)
+        progress: dict[str, Any] = {}
+        assert await prune(session, progress) == 0 and progress["after_id"] == 1
+        flag.config = {"progress": progress}
+    async with store() as session, session.begin():
+        flag = await session.get(FeatureFlag, "history_cleanup", with_for_update=True)
+        progress = dict(flag.config["progress"])
+        assert await prune(session, progress) == 1
+        flag.config = {"progress": progress}
+        await session.rollback()
+    async with store() as session, session.begin():
+        flag = await session.get(FeatureFlag, "history_cleanup", with_for_update=True)
+        assert flag.config["progress"]["after_id"] == 1
+        progress = dict(flag.config["progress"])
+        assert await prune(session, progress) == 1
+        assert await prune(session, progress) == 0 and progress["passes"] == 1
+        if category == "contact_ads":
+            assert (await session.get(AdImpression, 1)).contact_id == 1
+            assert (await session.get(AdImpression, 2)).contact_id is None
+        else:
+            assert await session.get(DepartureEvent, 1)
+            assert await session.get(DepartureEvent, 2) is None
+
+
 @pytest.fixture
 async def store() -> AsyncIterator[Any]:
     assert DATABASE_URL
@@ -1156,7 +1213,7 @@ async def test_contact_delete_rechecks_references_after_lock(
         assert await session.scalar(text("SELECT count(*) FROM channel_membership")) == 1
 
 
-@pytest.mark.parametrize("failed_category", ["operations", "registry", "reconciliation"])
+@pytest.mark.parametrize("failed_category", ["operations", "operations_sql", "registry", "reconciliation"])
 async def test_cleanup_failure_stops_deletion_for_the_rest_of_the_cycle(
     store: Any, monkeypatch: pytest.MonkeyPatch, failed_category: str,
 ) -> None:
@@ -1168,7 +1225,12 @@ async def test_cleanup_failure_stops_deletion_for_the_rest_of_the_cycle(
     async with store() as session, session.begin():
         session.add(FeatureFlag(key="history_cleanup", enabled=True,
                                config={"registry_verified": True, "restore_verified": True}))
-    archive = AsyncMock(side_effect=TimeoutError("isolated timeout") if failed_category == "operations" else None)
+    from sqlalchemy.exc import DBAPIError
+
+    timeout = RuntimeError("isolated SQL timeout")
+    timeout.sqlstate = "57014"  # type: ignore[attr-defined]
+    failure = DBAPIError(None, None, timeout) if failed_category == "operations_sql" else TimeoutError("isolated timeout")
+    archive = AsyncMock(side_effect=failure if failed_category.startswith("operations") else None)
     prune = AsyncMock()
     monkeypatch.setattr(retention_cleanup, "archive_batch", archive)
     monkeypatch.setattr(retention_cleanup, "prune_contacts", prune)
@@ -1183,7 +1245,7 @@ async def test_cleanup_failure_stops_deletion_for_the_rest_of_the_cycle(
     monkeypatch.setattr(maintenance, "daily_statements", lambda _: {})
     monkeypatch.setattr(maintenance, "ensure_weekly_snapshot", AsyncMock())
     await maintenance.maintain()
-    if failed_category == "operations":
+    if failed_category.startswith("operations"):
         archive.assert_awaited_once()
     else:
         archive.assert_not_awaited()
@@ -1191,6 +1253,8 @@ async def test_cleanup_failure_stops_deletion_for_the_rest_of_the_cycle(
     async with store() as session:
         flag = await session.get(FeatureFlag, "history_cleanup")
         assert flag and not flag.config["last_guard_safe"]
+        if failed_category == "operations_sql":
+            assert flag.config["batch_limits"]["operations"] == 125
 
 
 async def test_readonly_registry_verification_rejects_missing_entries_and_counter_drift(store: Any) -> None:

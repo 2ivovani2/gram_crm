@@ -420,6 +420,7 @@ async def maintain() -> None:
     cursor = int(config.get("cursor", 0)) % len(categories)
     original_cursor = cursor
     daily = dict(config.get("daily", {}))
+    batch_limits = dict(config.get("batch_limits", {}))
     attempts = {name: 0 for name in categories}
     day = now.date().isoformat()
     blocked: set[str] = set()
@@ -445,6 +446,7 @@ async def maintain() -> None:
             continue
         attempts[category] += 1
         scanned = 0
+        batch_limit = max(1, min(RETENTION_BATCH_SIZE, int(batch_limits.get(category, RETENTION_BATCH_SIZE))))
         try:
             async with asyncio.timeout(2.5), sessions() as session, session.begin():
                 await session.execute(text("SET LOCAL lock_timeout = '1s'"))
@@ -468,26 +470,31 @@ async def maintain() -> None:
                     progress_key = category + "_progress"
                     progress = dict(current.config.get(progress_key, {})) if current else {}
                     count = await archive_batch(
-                        session, category, cleanup_now, limit=RETENTION_BATCH_SIZE, progress=progress
+                        session, category, cleanup_now, limit=batch_limit, progress=progress
                     )
                     if category in {"operations", "flows", "jobs"} and current:
                         current.config = {**current.config, progress_key: progress}
                         scanned = int(progress.get("last_scanned", 0))
                 elif category in TERMINAL_REFERENCES:
-                    progress = dict(current.config.get("membership_progress", {})) if current else {}
+                    progress_key = "membership_progress" if category == "channel_membership" else category + "_progress"
+                    progress = dict(current.config.get(progress_key, {})) if current else {}
                     count = await prune_terminal(
-                        session, category, cleanup_now, limit=RETENTION_BATCH_SIZE, progress=progress
+                        session, category, cleanup_now, limit=batch_limit, progress=progress
                     )
-                    if category == "channel_membership" and current:
-                        current.config = {**current.config, "membership_progress": progress}
+                    if category in {"channel_membership", "departure_event"} and current:
+                        current.config = {**current.config, progress_key: progress}
                         scanned = int(progress.get("last_scanned", 0))
                 elif category == "contact_ads":
-                    count = await detach_contact_ads(session, cleanup_now, limit=RETENTION_BATCH_SIZE)
+                    progress = dict(current.config.get("contact_ads_progress", {})) if current else {}
+                    count = await detach_contact_ads(session, cleanup_now, limit=batch_limit, progress=progress)
+                    if current:
+                        current.config = {**current.config, "contact_ads_progress": progress}
+                        scanned = int(progress.get("last_scanned", 0))
                 elif category == "contacts":
                     progress = dict(current.config.get("contacts_progress", {})) if current else {}
                     count = await prune_contacts(
                         session, cleanup_now, settings.contact_registry_hmac_key,
-                        limit=RETENTION_BATCH_SIZE, progress=progress,
+                        limit=batch_limit, progress=progress,
                     )
                     if current:
                         current.config = {**current.config, "contacts_progress": progress}
@@ -507,6 +514,9 @@ async def maintain() -> None:
         except Exception as exc:
             blocked.add(category)
             safe = False
+            if getattr(getattr(exc, "orig", exc), "sqlstate", None) == "57014":
+                # Keep committed progress; retry a smaller unit within the same SQL/transaction budgets.
+                batch_limits[category] = max(1, min(batch_limit, 250) // 2)
             logger.warning("Maintenance unit failed name=%s class=%s", category, type(exc).__name__)
     async with asyncio.timeout(2.5), sessions() as session, session.begin():
         await session.execute(text("SET LOCAL lock_timeout='1s'"))
@@ -517,6 +527,7 @@ async def maintain() -> None:
                 **flag.config,
                 "cursor": (cursor + 1) % len(categories) if cursor == original_cursor else cursor,
                 "daily": daily,
+                "batch_limits": batch_limits,
                 "last_attempt_at": now.isoformat(),
                 "last_guard_safe": safe,
             }

@@ -37,6 +37,7 @@ WITH scanned AS MATERIALIZED (
  AND NOT EXISTS(SELECT 1 FROM delivery_job j WHERE j.source_kind='delivery_operation' AND j.source_id=o.id
                 AND (j.status NOT IN ('completed','failed','cancelled') OR j.due_at>:now
                      OR j.error_code IN ('telegram_temporary_error','internal_error','uncertain','sending_uncertain')))
+ AND pg_try_advisory_xact_lock(hashtextextended('job:delivery_operation:'||o.id::text,0))
  ORDER BY o.id LIMIT :limit FOR UPDATE OF o SKIP LOCKED
 ), marked AS (
  UPDATE flow_delivery SET retention_expired_window=true WHERE id IN (
@@ -368,10 +369,10 @@ async def prune_terminal(
     scanned = ""
     source = f"{category} r"
     result = "SELECT count(*) FROM removed"
-    if category == "channel_membership":
+    if category in {"channel_membership", "departure_event"}:
         # Bound dependency probes before locking; revisit protected rows on the next pass.
-        scanned = """scanned AS MATERIALIZED (
-          SELECT id FROM channel_membership WHERE status='left' AND left_at<:cutoff
+        scanned = f"""scanned AS MATERIALIZED (
+          SELECT id FROM {category} WHERE {"status='left' AND left_at" if category == "channel_membership" else "occurred_at"}<:cutoff
           AND id>:after_id ORDER BY id LIMIT :scan_limit
         ), """
         source += " JOIN scanned s ON s.id=r.id"
@@ -382,7 +383,7 @@ async def prune_terminal(
       SELECT r.id FROM {source} WHERE {condition}{job} ORDER BY r.id LIMIT :limit FOR UPDATE OF r SKIP LOCKED
     ), removed AS (DELETE FROM {category} r USING candidates c WHERE r.id=c.id{lock} RETURNING {returning}){archival}
     {result}"""
-    if category == "channel_membership":
+    if category in {"channel_membership", "departure_event"}:
         row = (await session.execute(text(sql), parameters)).mappings().one()
         if progress is not None:
             progress.update(after_id=row["last_id"] or 0, last_scanned=row["scanned"],
@@ -392,19 +393,27 @@ async def prune_terminal(
 
 
 
-async def detach_contact_ads(session: AsyncSession, now: datetime, *, limit: int = 1000) -> int:
-    return int(
-        await session.scalar(
-            text("""WITH candidates AS MATERIALIZED (
-      SELECT a.id FROM ad_impression a JOIN contact c ON c.id=a.contact_id
+async def detach_contact_ads(
+    session: AsyncSession, now: datetime, *, limit: int = 1000,
+    progress: dict[str, Any] | None = None,
+) -> int:
+    row = (await session.execute(
+            text("""WITH scanned AS MATERIALIZED (
+      SELECT id FROM ad_impression WHERE id>:after_id ORDER BY id LIMIT :scan_limit
+    ), candidates AS MATERIALIZED (
+      SELECT a.id FROM scanned s JOIN ad_impression a ON a.id=s.id JOIN contact c ON c.id=a.contact_id
       WHERE a.status IN ('sent','failed','cancelled') AND a.selected_at<:cutoff
       AND NOT c.bot_started AND c.personal_dialog_started_at IS NULL AND c.consent_status='none'
       AND c.consented_at IS NULL AND c.unsubscribed_at IS NULL AND c.last_seen_at<:cutoff
       AND c.first_seen_at<:weekly_cutoff
       ORDER BY a.id LIMIT :limit FOR UPDATE OF a SKIP LOCKED
     ), cleared AS (UPDATE ad_impression a SET contact_id=NULL FROM candidates c WHERE a.id=c.id RETURNING a.id)
-    SELECT count(*) FROM cleared"""),
-            {"cutoff": now - timedelta(days=HISTORY_DAYS), "weekly_cutoff": now - timedelta(days=7), "limit": limit},
-        )
-        or 0
-    )
+    SELECT (SELECT count(*) FROM cleared) AS removed,
+      (SELECT max(id) FROM scanned) AS last_id,(SELECT count(*) FROM scanned) AS scanned"""),
+            {"cutoff": now - timedelta(days=HISTORY_DAYS), "weekly_cutoff": now - timedelta(days=7),
+             "limit": limit, "after_id": (progress or {}).get("after_id", 0), "scan_limit": FLOW_SCAN_LIMIT},
+        )).mappings().one()
+    if progress is not None:
+        progress.update(after_id=row["last_id"] or 0, last_scanned=row["scanned"],
+                        passes=int(progress.get("passes", 0)) + int(row["scanned"] == 0))
+    return int(row["removed"])
