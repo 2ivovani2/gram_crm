@@ -520,6 +520,13 @@ async def maintain() -> None:
                 # Keep committed progress; retry a smaller unit within the same SQL/transaction budgets.
                 batch_limits[category] = max(minimum_batch, min(batch_limit, 250) // 2)
             logger.warning("Maintenance unit failed name=%s class=%s", category, type(exc).__name__)
+    if safe:
+        # A transient timeout must not permanently reduce maintenance throughput.
+        for category in batch_limits:
+            if attempts.get(category, 0):
+                batch_limits[category] = min(RETENTION_BATCH_SIZE, max(
+                    2 if category == "operations" else 1, int(batch_limits[category]) * 2
+                ))
     async with asyncio.timeout(2.5), sessions() as session, session.begin():
         await session.execute(text("SET LOCAL lock_timeout='1s'"))
         flag = await session.get(FeatureFlag, "history_cleanup", with_for_update=True)

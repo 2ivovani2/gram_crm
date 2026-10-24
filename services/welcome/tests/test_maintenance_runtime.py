@@ -114,3 +114,15 @@ def test_canary_uses_one_small_batch_without_changing_time_budgets(
 
     monkeypatch.setattr(asyncio, "run", run)
     maintenance.run()
+
+
+@pytest.mark.parametrize("requested,expected_window", [(2,50), (31,50), (200,200), (1000,500)])
+async def test_operation_backoff_bounds_dependency_probes(requested: int, expected_window: int) -> None:
+    from gramly_welcome.retention_cleanup import archive_batch
+
+    row = {"removed": 0, "scanned": 0, "last_at": None, "last_id": None}
+    execute = AsyncMock(return_value=SimpleNamespace(mappings=lambda: SimpleNamespace(one=lambda: row)))
+    session: Any = SimpleNamespace(execute=execute)
+    assert await archive_batch(session, "operations", datetime.now(UTC), limit=requested) == 0
+    assert execute.await_args is not None
+    assert execute.await_args.args[1]["scan_limit"] == expected_window

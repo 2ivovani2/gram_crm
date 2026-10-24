@@ -1143,6 +1143,7 @@ async def test_operations_cursor_passes_protected_prefix_and_revisits_it(store: 
         assert await session.get(DeliveryOperation, 1)
         assert await session.get(DeliveryOperation, FLOW_SCAN_LIMIT+1) is None
         assert await archive_batch(session, "operations", now, progress=progress) == 0
+        assert await archive_batch(session, "operations", now, progress=progress) == 0
         assert progress["after_id"] == 0 and progress["passes"] == 1
     async with store() as session, session.begin():
         await session.execute(text("UPDATE delivery_operation SET error='' WHERE id=1"))
@@ -1259,6 +1260,13 @@ async def test_cleanup_failure_stops_deletion_for_the_rest_of_the_cycle(
             if failed_category == "operations_sql_minimum":
                 assert archive.await_args is not None
                 assert archive.await_args.kwargs["limit"] == 2
+                archive.side_effect = None
+                archive.return_value = 0
+                prune.return_value = 0
+                await maintenance.maintain()
+                await session.refresh(flag)
+                assert flag.config["last_guard_safe"]
+                assert flag.config["batch_limits"]["operations"] == 4
 
 
 async def test_readonly_registry_verification_rejects_missing_entries_and_counter_drift(store: Any) -> None:
@@ -1487,3 +1495,57 @@ async def test_bounded_cursor_crosses_protected_prefix_atomically(
             assert await session.get(JobReceipt, "bounded-job:2")
             await session.execute(text("UPDATE delivery_job SET due_at=:old,updated_at=:old WHERE id=1"), {"old": old})
         assert await prune(session, progress) == 1
+
+
+@pytest.mark.parametrize("category", ["operations", "flows"])
+async def test_productive_window_drains_before_cursor_advances(
+    store: Any, monkeypatch: pytest.MonkeyPatch, category: str,
+) -> None:
+    from gramly_welcome import retention_cleanup
+
+    monkeypatch.setattr(retention_cleanup, "FLOW_SCAN_LIMIT", 3)
+    now = datetime.now(UTC)
+    old = now - timedelta(days=4)
+    async with store() as session, session.begin():
+        await session.execute(text("""INSERT INTO flow_delivery
+          (id,bot_id,channel_id,contact_id,version_id,event_key,status,created_at,completed_at)
+          SELECT n,1,1,1,1,'drain:'||n,'completed',:old,:old
+          FROM generate_series(1,4)n"""), {"old": old})
+        if category == "operations":
+            await session.execute(text("""INSERT INTO delivery_operation
+              (id,flow_delivery_id,step_id,position,operation_type,payload,media,status,attempts,due_at,error)
+              SELECT n,n,1,0,'text','{}','[]','sent',1,:old,''
+              FROM generate_series(1,4)n"""), {"old": old})
+    progress: dict[str, Any] = {}
+    affected = 0
+    for _ in range(12):
+        async with store() as session, session.begin():
+            affected += await archive_batch(session, category, now, limit=2 if category == "operations" else 1,
+                                            progress=progress)
+        if progress.get("passes"):
+            break
+    assert progress.get("passes") == 1
+    assert affected == (8 if category == "operations" else 4)
+
+
+async def test_contact_window_drains_without_full_sweep_per_small_batch(
+    store: Any, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from gramly_welcome import retention_cleanup
+
+    monkeypatch.setattr(retention_cleanup, "FLOW_SCAN_LIMIT", 3)
+    now = datetime.now(UTC)
+    old = now - timedelta(days=8)
+    async with store() as session, session.begin():
+        await session.execute(text("DELETE FROM contact WHERE id=2"))
+        session.add_all([Contact(id=n, bot_id=1, telegram_id=10000+n, first_seen_at=old,
+                                last_seen_at=old, bot_started=False, consent_status="none") for n in range(100,104)])
+    progress: dict[str, Any] = {}
+    affected = 0
+    for _ in range(12):
+        async with store() as session, session.begin():
+            affected += await prune_contacts(session, now, KEY, limit=1, progress=progress)
+        if progress.get("passes"):
+            break
+    assert progress.get("passes") == 1
+    assert affected == 4
