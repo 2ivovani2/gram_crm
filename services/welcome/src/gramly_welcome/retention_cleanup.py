@@ -228,7 +228,10 @@ async def archive_batch(session: AsyncSession, category: str, now: datetime, *, 
             "after_id": int(cursor.get("after_id", 0)),
         })
         row = (await session.execute(query, parameters)).mappings().one()
-        if progress is not None:
+        if progress is not None and category in {"operations", "flows"} and row["removed"]:
+            # Drain a productive window before skipping its remaining eligible rows.
+            progress["last_scanned"] = row["scanned"]
+        elif progress is not None:
             # Advancing past protected chains cannot strand them: the next sweep revisits them.
             progress.update({
                 "after_at": row["last_at"].isoformat() if row["last_at"] else None,
@@ -265,7 +268,7 @@ async def prune_contacts(
         # Weekly owner activity still deduplicates these contacts across bots.
         Contact.first_seen_at < now - timedelta(days=7),
     )
-    cursor = progress or {}
+    cursor = dict(progress or {})
     after_at = datetime.fromisoformat(cursor["after_at"]) if cursor.get("after_at") else datetime(1970, 1, 1, tzinfo=UTC)
     # Bound the index walk before weekly/FK eligibility probes, including protected prefixes.
     scanned = (await session.execute(
@@ -311,7 +314,10 @@ async def prune_contacts(
             Contact.id.in_([contact.id for contact, _ in contacts]), *rights, *dependencies
         )
     )
-    return int(getattr(result, "rowcount", 0) or 0)
+    affected = int(getattr(result, "rowcount", 0) or 0)
+    if affected and progress is not None:
+        progress.update(after_at=cursor.get("after_at"), after_id=cursor.get("after_id", 0))
+    return affected
 
 
 # These rows have no useful payload after their TTL. Referenced records are
