@@ -53,7 +53,7 @@ async def sample_terminal(redis: Any) -> None:
         if time.time() - data["at"] < 300:
             return
     token = uuid.uuid4().hex
-    if not await redis.set(LOCK, token, nx=True, ex=300):
+    if not await redis.set(LOCK, token, nx=True, ex=30):
         return
     try:
         counts = {}
@@ -83,7 +83,7 @@ async def sample_terminal(redis: Any) -> None:
             QUEUE_DEPTH.labels(queue, "dead").set(count)
         QUEUE_METRICS_UPDATED.labels("terminal").set(data["at"])
     except Exception:
-        # Keep the lock until its TTL to avoid a failed refresh storm.
+        # Retry a failed refresh after 30s; a five-minute lock can keep diagnostics stale.
         raise
     else:
         await redis.eval("if redis.call('GET',KEYS[1]) == ARGV[1] then return redis.call('DEL',KEYS[1]) end", 1, LOCK, token)

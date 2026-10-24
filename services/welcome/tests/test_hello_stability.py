@@ -20,6 +20,7 @@ from gramly_welcome.workers import events
 class Redis:
     def __init__(self) -> None:
         self.values: dict[str, Any] = {}
+        self.expirations: dict[str, int] = {}
         self.eval = AsyncMock(return_value=1)
 
     async def get(self, key: str) -> Any:
@@ -29,6 +30,7 @@ class Redis:
         if nx and key in self.values:
             return False
         self.values[key] = value
+        self.expirations[key] = kwargs.get("ex", 0)
         return True
 
 
@@ -78,6 +80,7 @@ async def test_terminal_measurements_use_separate_transactions_and_preserve_fail
     with pytest.raises(TimeoutError):
         await queue_metrics.sample_terminal(redis)
     assert len(sessions) == 3
+    assert redis.expirations[queue_metrics.LOCK] == 30
     assert redis.values[queue_metrics.CACHE] == old
     assert QUEUE_DEPTH.labels("content_operations", "dead")._value.get() == 37
     assert QUEUE_METRICS_UPDATED.labels("terminal")._value.get() == 123
