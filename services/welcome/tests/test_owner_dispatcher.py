@@ -151,7 +151,7 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
     owner = Owner(id=1, telegram_id=11, first_name="Owner")
     managed = ManagedBot(id=7, owner_id=1, telegram_id=77, username="test_bot", display_name="Test")
     flow = ContentFlow(id=8, bot_id=7, kind="welcome", assignment_mode="all")
-    version = ContentFlowVersion(id=9, flow_id=8, version=1, first_delay_seconds=0)
+    version = ContentFlowVersion(id=9, flow_id=8, version=1, first_delay_seconds=0, edit_revision=1)
     step = ContentStep(
         id=10, version_id=9, position=0, payload={"type": "text", "text": "Preview"}, delay_after_seconds=10
     )
@@ -193,6 +193,7 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
     monkeypatch.setattr(owner_bot, "ensure_default_welcome_flow", AsyncMock(return_value=flow))
     monkeypatch.setattr(owner_bot, "open_draft", AsyncMock(return_value=version))
     monkeypatch.setattr(owner_bot, "draft_snapshot", AsyncMock(return_value=snapshot))
+    monkeypatch.setattr(owner_bot, "check_draft_revision", AsyncMock(return_value=version))
     monkeypatch.setattr(owner_bot, "owner_flow_step_limit", AsyncMock(return_value=5))
     monkeypatch.setattr(owner_bot, "owner_flow_attachment_limit", AsyncMock(return_value=5))
     monkeypatch.setattr(owner_bot, "_flow_usage", AsyncMock(return_value=(2, 0)))
@@ -291,7 +292,7 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
     await click("chain:delay-input:9:10")
     fsm = dispatcher.fsm.get_context(client, chat_id=11, user_id=11)
     assert await fsm.get_state() == owner_bot.ChainDelayState.waiting_for_delay.state
-    assert await fsm.get_data() == {"version_id": 9, "step_id": 10}
+    assert await fsm.get_data() == {"version_id": 9, "step_id": 10, "expected_revision": 1}
     assert state()["preview_ids"] == []
     await send_text("not a delay")
     assert await fsm.get_state() == owner_bot.ChainDelayState.waiting_for_delay.state
@@ -495,6 +496,7 @@ async def test_subscription_menu_compact_buttons_keep_dynamic_prices_and_callbac
     database.__aenter__.return_value = database
     plan = Plan(id=2, slug="business", price_rub=Decimal(price), price_xtr=190)
     database.scalar.side_effect = [plan, None]
+    database.scalars.return_value = SimpleNamespace(all=lambda: [])
     database.get.return_value = None
     monkeypatch.setattr(owner_bot, "session_factory", lambda: database)
     monkeypatch.setattr(owner_bot, "access_for_owner", AsyncMock(return_value=SimpleNamespace(
@@ -519,8 +521,9 @@ async def test_subscription_menu_compact_buttons_keep_dynamic_prices_and_callbac
         assert str(business_quote(plan, months)["xtr"]) in row[0].text
         assert owner_bot._subscription_amount(business_quote(plan, months)["rub"]) in row[1].text
         assert all(button.text.startswith(f"{months} мес. · ") and len(button.text) <= 22 for button in row)
-    assert keyboard[4][0].callback_data == "pay:private"
-    assert keyboard[4][0].text == "Business+ · $15 / нед."
+    buttons = {button.callback_data: button for row in keyboard for button in row}
+    assert buttons["pay:private"].text == "Business+ · $15 / нед."
+    assert "wallet:quote:business:1" in buttons and "menu:wallet" in buttons
     database.commit.assert_not_awaited()
 
 

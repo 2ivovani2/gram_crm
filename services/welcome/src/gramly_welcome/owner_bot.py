@@ -69,8 +69,10 @@ from .config import Settings, get_settings
 from .content_compiler import AttachmentSpec, compile_step
 from .content_service import (
     ContentValidationError,
+    DraftConflictError,
     _flow_usage,
     add_draft_step,
+    check_draft_revision,
     clone_bot_configuration,
     copy_step,
     delete_step,
@@ -399,6 +401,7 @@ async def main_keyboard(*, show_view_offer: bool = False) -> InlineKeyboardMarku
                 )
             ],
         ]
+    rows.insert(-1, [inline_button("Баланс · USDT", callback_data="menu:wallet", theme=theme)])
     if settings.view_bot_username:
         rows.insert(-1, [inline_button(
             "GramlyView · аналитика каналов",
@@ -1656,7 +1659,7 @@ async def send_chain_editor(
             [
                 owner_button(
                     text="🚀 Опубликовать",
-                    callback_data=f"chain:publish:{version_id}",
+                    callback_data=f"chain:publish:{version_id}:{snapshot.version.edit_revision}",
                     style="primary",
                 )
             ],
@@ -1671,25 +1674,26 @@ async def send_chain_editor(
 @router.callback_query(F.data.startswith("chain-color:"))
 async def chain_color(callback: CallbackQuery, owner: Owner) -> None:
     parts = (callback.data or "").split(":")
-    if len(parts) not in {2, 3} or not parts[1].isdigit():
+    if len(parts) not in {2, 3, 4} or not parts[1].isdigit():
         await callback.answer("Некорректная цепочка", show_alert=True)
         return
     version_id = int(parts[1])
     try:
         async with session_factory() as session:
             snapshot = await draft_snapshot(session, owner.id, version_id)
-            if len(parts) == 3:
+            if len(parts) >= 3:
+                await check_draft_revision(session, owner.id, int(parts[3]) if len(parts) == 4 else None, version_id=version_id)
                 await set_chain_button_style(session, owner.id, version_id, parts[2])
     except ContentValidationError as exc:
         await callback.answer(str(exc), show_alert=True)
         return
-    if len(parts) == 3:
+    if len(parts) >= 3:
         await send_chain_editor(_callback_message(callback), owner, version_id)
         await callback.answer("Цвет сохранён в черновике")
         return
     labels = {"default": "Стандартный", "primary": "Синий", "success": "Зелёный", "danger": "Красный"}
     current = labels.get(snapshot.version.button_style or "", "Индивидуальные цвета кнопок")
-    rows = [[owner_button(text=label, callback_data=f"chain-color:{version_id}:{style}", style=style, emoji_key="settings")]
+    rows = [[owner_button(text=label, callback_data=f"chain-color:{version_id}:{style}:{snapshot.version.edit_revision}", style=style, emoji_key="settings")]
             for style, label in labels.items()]
     rows.append([owner_button(text="Назад к цепочке", callback_data=f"chain:editor:{version_id}", emoji_key="back")])
     await owner_answer(_callback_message(callback), f"<b>Цвет кнопок цепочки</b>\n\nСейчас: {current}.\nВыбранный цвет применяется ко всем кнопкам этой версии, включая добавленные позже. Другие цепочки не изменятся. Для реальных доставок опубликуйте черновик.", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
@@ -1720,6 +1724,7 @@ async def add_chain_step(callback: CallbackQuery, owner: Owner, state: FSMContex
         {
             "bot_id": snapshot.flow.bot_id,
             "version_id": version_id,
+            "expected_revision": snapshot.version.edit_revision,
             "composer_mode": "add",
             "composer_items": [],
             "composer_attachments": [],
@@ -2002,6 +2007,7 @@ async def confirm_composer(callback: CallbackQuery, owner: Owner, state: FSMCont
     orphaned_keys: list[str] = []
     try:
         async with session_factory() as session:
+            await check_draft_revision(session, owner.id, data.get("expected_revision"), version_id=version_id)
             if data.get("composer_mode") == "replace":
                 orphaned_keys = await replace_draft_step(
                     session,
@@ -2081,9 +2087,9 @@ async def chain_step(callback: CallbackQuery, owner: Owner) -> None:
     )
     action_rows: list[list[TelegramInlineKeyboardButton]] = [
             [
-                owner_button(text="Выше", callback_data=f"chain:move:{version_id}:{step_id}:-1", emoji_key="back"),
-                owner_button(text="Ниже", callback_data=f"chain:move:{version_id}:{step_id}:1", emoji_key="next"),
-                owner_button(text="Копия", callback_data=f"chain:copy:{version_id}:{step_id}", emoji_key="copy"),
+                owner_button(text="Выше", callback_data=f"chain:move:{version_id}:{step_id}:-1:{snapshot.version.edit_revision}", emoji_key="back"),
+                owner_button(text="Ниже", callback_data=f"chain:move:{version_id}:{step_id}:1:{snapshot.version.edit_revision}", emoji_key="next"),
+                owner_button(text="Копия", callback_data=f"chain:copy:{version_id}:{step_id}:{snapshot.version.edit_revision}", emoji_key="copy"),
             ],
     ]
     if not is_final_step:
@@ -2104,7 +2110,7 @@ async def chain_step(callback: CallbackQuery, owner: Owner) -> None:
                 )
             ],
             [owner_button(text="🔘 Клавиатура", callback_data=f"chain:buttons:{version_id}:{step_id}")],
-            [owner_button(text="🗑 Удалить", callback_data=f"chain:delete:{version_id}:{step_id}")],
+            [owner_button(text="🗑 Удалить", callback_data=f"chain:delete:{version_id}:{step_id}:{snapshot.version.edit_revision}")],
             [owner_button(text="← К цепочке", callback_data=f"chain:editor:{version_id}")],
         ]
     )
@@ -2114,7 +2120,7 @@ async def chain_step(callback: CallbackQuery, owner: Owner) -> None:
             -2,
             [owner_button(
                 text=f"Превью ссылок: {'включено' if enabled else 'выключено'}",
-                callback_data=f"chain:link-preview:{version_id}:{step_id}:{int(not enabled)}",
+                callback_data=f"chain:link-preview:{version_id}:{step_id}:{int(not enabled)}:{snapshot.version.edit_revision}",
                 emoji_key="settings",
             )],
         )
@@ -2153,10 +2159,12 @@ async def chain_step(callback: CallbackQuery, owner: Owner) -> None:
 
 @router.callback_query(F.data.startswith("chain:link-preview:"))
 async def toggle_step_link_preview(callback: CallbackQuery, owner: Owner) -> None:
-    _, _, raw_version, raw_step, raw_enabled = (callback.data or "").split(":")
+    parts = (callback.data or "").split(":")
+    _, _, raw_version, raw_step, raw_enabled = parts[:5]
     version_id, step_id = int(raw_version), int(raw_step)
     try:
         async with session_factory() as session:
+            await check_draft_revision(session, owner.id, int(parts[5]) if len(parts) == 6 else None, step_id=step_id)
             await set_step_link_preview(session, owner.id, step_id, raw_enabled == "1")
     except ContentValidationError:
         await callback.answer("Шаг изменился. Откройте цепочку заново.", show_alert=True)
@@ -2188,6 +2196,7 @@ async def replace_chain_step(callback: CallbackQuery, owner: Owner, state: FSMCo
         {
             "bot_id": snapshot.flow.bot_id,
             "version_id": version_id,
+            "expected_revision": snapshot.version.edit_revision,
             "step_id": step_id,
             "composer_mode": "replace",
             "composer_items": [],
@@ -2226,6 +2235,8 @@ async def mutate_chain(callback: CallbackQuery, owner: Owner) -> None:
     orphaned_keys: list[str] = []
     try:
         async with session_factory() as session:
+            revision_index = 5 if action == "move" else 4
+            await check_draft_revision(session, owner.id, int(parts[revision_index]) if len(parts) > revision_index else None, version_id=version_id)
             if action == "move":
                 await move_step(session, owner.id, int(parts[3]), int(parts[4]))
             elif action == "copy":
@@ -2268,7 +2279,7 @@ async def request_chain_delay(callback: CallbackQuery, owner: Owner, state: FSMC
         current = step.delay_after_seconds
         label = f"Задержка после шага {step.position + 1}"
     await state.set_state(ChainDelayState.waiting_for_delay)
-    await state.update_data(version_id=version_id, step_id=step_id)
+    await state.update_data(version_id=version_id, step_id=step_id, expected_revision=snapshot.version.edit_revision)
     await owner_answer(
         _callback_message(callback),
         _delay_prompt(label, current),
@@ -2292,10 +2303,14 @@ async def receive_chain_delay(message: Message, owner: Owner, state: FSMContext)
     step_id = data.get("step_id")
     try:
         async with session_factory() as session:
+            await check_draft_revision(session, owner.id, data.get("expected_revision"), version_id=version_id)
             if step_id is None:
                 await set_first_delay(session, owner.id, version_id, seconds)
             else:
                 await set_step_delay(session, owner.id, int(step_id), seconds)
+    except DraftConflictError as exc:
+        await owner_answer(message, html.escape(str(exc)), reply_markup=_one_button("Открыть цепочку", f"chain:editor:{version_id}"))
+        return
     except ContentValidationError:
         await state.clear()
         await owner_answer(message, "⚠️ Черновик уже недоступен. Откройте цепочку заново.")
@@ -2311,6 +2326,8 @@ async def publish_chain(callback: CallbackQuery, owner: Owner, state: FSMContext
     version_id = int((callback.data or "").split(":")[2])
     try:
         async with session_factory() as session:
+            parts = (callback.data or "").split(":")
+            await check_draft_revision(session, owner.id, int(parts[3]) if len(parts) == 4 else None, version_id=version_id)
             version = await publish_draft(session, owner.id, version_id)
             snapshot_flow_id = version.flow_id
             flow = await session.get(ContentFlow, snapshot_flow_id)
@@ -2567,7 +2584,7 @@ async def send_assignment_screen(message: Message, owner: Owner, version_id: int
             owner_button(
                 text=("Все каналы · выбрано" if snapshot.flow.assignment_mode == "all" else "Все каналы"),
                 emoji_key="success" if snapshot.flow.assignment_mode == "all" else "channel",
-                callback_data=f"chain:assign-all:{version_id}:{page}",
+                callback_data=f"chain:assign-all:{version_id}:{page}:{snapshot.version.edit_revision}",
             )
         ]
     ]
@@ -2577,7 +2594,7 @@ async def send_assignment_screen(message: Message, owner: Owner, version_id: int
                 owner_button(
                     text=f"{channel.title}{' · выбран' if channel.id in selected else ''}",
                     emoji_key="success" if channel.id in selected else "channel",
-                    callback_data=f"chain:assign-toggle:{version_id}:{channel.id}:{page}",
+                    callback_data=f"chain:assign-toggle:{version_id}:{channel.id}:{page}:{snapshot.version.edit_revision}",
                 )
             ]
             for channel in visible_channels
@@ -2643,6 +2660,7 @@ async def chain_assign_all(callback: CallbackQuery, owner: Owner) -> None:
     try:
         async with session_factory() as session:
             snapshot = await draft_snapshot(session, owner.id, version_id)
+            await check_draft_revision(session, owner.id, int(parts[4]) if len(parts) == 5 else None, version_id=version_id)
             await set_flow_assignments(session, owner.id, snapshot.flow.id, None)
     except ContentValidationError:
         await callback.answer("Черновик уже недоступен.", show_alert=True)
@@ -2660,6 +2678,7 @@ async def chain_assign_toggle(callback: CallbackQuery, owner: Owner) -> None:
     try:
         async with session_factory() as session:
             snapshot = await draft_snapshot(session, owner.id, version_id)
+            await check_draft_revision(session, owner.id, int(parts[5]) if len(parts) == 6 else None, version_id=version_id)
             selected = set(
                 await session.scalars(
                     select(FlowChannelAssignment.channel_id).where(
@@ -2695,7 +2714,7 @@ async def configure_chain_buttons(callback: CallbackQuery, owner: Owner, state: 
         await callback.answer("Шаг не найден.", show_alert=True)
         return
     await state.set_state(WelcomeButtonState.waiting_for_buttons)
-    await state.update_data(version_id=version_id, step_id=step_id)
+    await state.update_data(version_id=version_id, step_id=step_id, expected_revision=snapshot.version.edit_revision)
     await owner_answer(
         message,
         "🔘 <b>Кнопки-ссылки</b>\n\n"
@@ -2919,6 +2938,7 @@ async def save_button_colors(callback: CallbackQuery, owner: Owner, state: FSMCo
     else:
         try:
             async with session_factory() as session:
+                await check_draft_revision(session, owner.id, data.get("expected_revision"), version_id=version_id)
                 await replace_step_keyboard(session, owner.id, step_id, keyboard)
         except ContentValidationError as exc:
             await callback.answer(str(exc), show_alert=True)
@@ -2971,6 +2991,7 @@ async def receive_chain_buttons(message: Message, owner: Owner, state: FSMContex
             await state.update_data(composer_keyboard=None, return_to_composer=False)
         else:
             async with session_factory() as session:
+                await check_draft_revision(session, owner.id, data.get("expected_revision"), version_id=version_id)
                 await replace_step_keyboard(session, owner.id, step_id, None)
     except ContentValidationError as exc:
         await owner_answer(message, f"⚠️ {exc}")
@@ -3519,9 +3540,20 @@ async def subscription_menu(message: Message, owner: Owner) -> None:
                 period_rows.append(owner_button(text=f"{label} · {quote['xtr']} ⭐", callback_data=f"pay:stars:{months}"))
             if crypto_enabled and payment_method_ready(plan, "crypto_pay"):
                 period_rows.append(owner_button(text=f"{label} · {_subscription_amount(quote['rub'])} ₽", callback_data=f"pay:crypto:{months}"))
+
             if period_rows:
                 rows.append(period_rows)
+    if plan is not None and payment_method_ready(plan, "crypto_pay"):
+        for months in BUSINESS_DISCOUNTS:
+            rows.append([owner_button(text=f"{months} мес. · с баланса USDT", callback_data=f"wallet:quote:business:{months}")])
+    rows.append([owner_button(text="Баланс · USDT и автопродление", callback_data="menu:wallet")])
+    from .models import WalletRenewal
+    async with session_factory() as session:
+        wallet_renewals = list((await session.scalars(select(WalletRenewal).where(WalletRenewal.owner_id == owner.id))).all())
+    for renewal in wallet_renewals:
+        rows.append([owner_button(text=f"{renewal.offer} · автопродление {'Вкл.' if renewal.enabled else 'Выкл.'}", callback_data=f"wallet:renew:{renewal.offer}:{int(not renewal.enabled)}")])
     if private_enabled and crypto_enabled:
+        rows.append([owner_button(text="Business+ · с баланса USDT", callback_data="wallet:quote:private_weekly:1")])
         rows.append([owner_button(text="Business+ · $15 / нед.", callback_data="pay:private")])
     if private:
         action = "cancel" if private["renewal_enabled"] else "resume"
@@ -3685,7 +3717,7 @@ async def pay_stars(callback: CallbackQuery, owner: Owner) -> None:
 async def private_renewal_callback(callback: CallbackQuery, owner: Owner) -> None:
     async with session_factory() as session:
         try:
-            await set_private_renewal(session, owner.id, callback.data == "private:resume")
+            await set_private_renewal(session, owner.id, callback.data == "private:resume", source=f"bot-private:{callback.id}")
             await session.commit()
         except ValueError:
             await callback.answer("Подписка не найдена", show_alert=True)
@@ -3883,6 +3915,8 @@ def interface_dispatcher() -> Dispatcher:
         dispatcher.message.outer_middleware(middleware)
         dispatcher.callback_query.outer_middleware(middleware)
         dispatcher.pre_checkout_query.outer_middleware(middleware)
+        from .wallet_bot import router as wallet_router
+        dispatcher.include_router(wallet_router)
         dispatcher.include_router(router)
         _dispatcher = dispatcher
     return _dispatcher

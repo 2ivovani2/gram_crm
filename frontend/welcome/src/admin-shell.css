@@ -44,3 +44,16 @@
 @media(prefers-reduced-motion:reduce){.admin-refresh *, .admin-refresh *:before,.admin-refresh *:after{animation:none!important;transition:none!important}.admin-refresh .admin-network-progress.visible{transform:none}}
 
 .admin-refresh .eyebrow{font-family:Onest,system-ui,sans-serif}
+
+.admin-refresh .wallet-panel{display:grid;gap:20px;min-width:0;padding:24px}
+.admin-refresh .wallet-panel :is(h3,h4,p){margin:0}
+.admin-refresh .wallet-panel label{display:grid;gap:8px;min-width:0;font-size:14px}
+.admin-refresh .wallet-panel>label{max-width:28rem}
+.admin-refresh .wallet-panel :is(input,select,textarea){width:100%;min-width:0;min-height:44px;box-sizing:border-box}
+.admin-refresh .wallet-panel textarea{min-height:100px;resize:vertical}
+.admin-refresh .wallet-panel form{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;border-top:1px solid var(--control-line);padding-top:24px}
+.admin-refresh .wallet-panel form>:is(h4,p,button),.admin-refresh .wallet-panel form>label:last-of-type{grid-column:1/-1}
+.admin-refresh .wallet-panel .audit-row{display:grid;gap:6px;overflow-wrap:anywhere;padding-bottom:16px;border-bottom:1px solid var(--control-line)}
+.admin-refresh .wallet-panel .audit-row small{font-size:12px;line-height:1.5}
+.admin-refresh .wallet-panel .button{min-height:44px;white-space:normal;overflow-wrap:anywhere}
+@media(max-width:600px){.admin-refresh .wallet-panel{padding:20px 16px}.admin-refresh .wallet-panel form{grid-template-columns:minmax(0,1fr)}}

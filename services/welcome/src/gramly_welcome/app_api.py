@@ -36,7 +36,9 @@ from .commercial import access_for_owner, list_sellable_plans
 from .config import Settings, get_settings
 from .content_service import (
     ContentValidationError,
+    DraftConflictError,
     add_draft_step,
+    check_draft_revision,
     copy_step,
     delete_step,
     draft_snapshot,
@@ -351,6 +353,29 @@ async def csrf_protected_user(
 
 CsrfUserDep = Annotated[CurrentWebUser, Depends(csrf_protected_user)]
 
+async def require_editor_revision(request: Request, user: CsrfUserDep, session: SessionDep) -> None:
+    raw = request.headers.get("If-Match", "").strip('"')
+    if not raw and request.method != "DELETE":
+        try:
+            body = await request.json()
+        except ValueError:
+            body = {}
+        value = body.get("expected_revision") if isinstance(body, dict) else None
+        raw = str(value) if isinstance(value, int) and not isinstance(value, bool) else ""
+    expected = int(raw) if raw.isascii() and raw.isdigit() and int(raw) > 0 else None
+    try:
+        resource = {name: int(request.path_params[name]) for name in ("version_id", "step_id", "flow_id")
+                    if name in request.path_params}
+    except ValueError as exc:
+        raise HTTPException(422, "Некорректный идентификатор цепочки") from exc
+    try:
+        await check_draft_revision(session, user.auth.owner.id, expected, **resource)
+    except DraftConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ContentValidationError as exc:
+        raise HTTPException(404, str(exc)) from exc
+
+
 
 @router.post("/news-subscription/check")
 async def news_subscription_check(
@@ -423,9 +448,12 @@ async def me(user: CurrentUserDep, session: SessionDep) -> dict[str, object]:
     owner = user.auth.owner
     access = await access_for_owner(session, owner.id)
     private = await session.get(PrivateSubscription, owner.id)
+    from .models import WalletRenewal
+    wallet_renewals = list((await session.scalars(select(WalletRenewal).where(WalletRenewal.owner_id == owner.id))).all())
     cancellation = await session.scalar(select(StarsRenewalCancellation.status).where(StarsRenewalCancellation.owner_id == owner.id, StarsRenewalCancellation.status != "sent").order_by(StarsRenewalCancellation.due_at.desc()).limit(1))
     return {
         "private_subscription": private_payload(private),
+        "wallet_renewals": [{"offer": row.offer, "enabled": row.enabled, "period_end": row.period_end.isoformat()} for row in wallet_renewals],
         "stars_cancellation_status": cancellation,
         "owner": {
             "id": owner.id,
@@ -768,7 +796,7 @@ async def bot_flows(bot_id: int, user: CurrentUserDep, session: SessionDep) -> d
     return {"flows": result}
 
 
-@router.post("/drafts/{version_id}/button-style")
+@router.post("/drafts/{version_id}/button-style", dependencies=[Depends(require_editor_revision)])
 async def draft_button_style(version_id: int, payload: DraftButtonStyleRequest, user: CsrfUserDep, session: SessionDep) -> dict[str, str]:
     try:
         await set_chain_button_style(session, user.auth.owner.id, version_id, payload.style)
@@ -1217,6 +1245,7 @@ async def flow_draft(flow_id: int, user: CurrentUserDep, session: SessionDep) ->
             "button_style": snapshot.version.button_style,
             "id": snapshot.version.id,
             "number": snapshot.version.version,
+            "edit_revision": snapshot.version.edit_revision,
             "first_delay_seconds": snapshot.version.first_delay_seconds,
             "timeline_seconds": timeline_seconds,
             "join_request_compatible": timeline_seconds <= JOIN_REQUEST_MAX_TIMELINE_SECONDS,
@@ -1245,7 +1274,7 @@ async def flow_draft(flow_id: int, user: CurrentUserDep, session: SessionDep) ->
     }
 
 
-@router.post("/drafts/{version_id}/reorder")
+@router.post("/drafts/{version_id}/reorder", dependencies=[Depends(require_editor_revision)])
 async def reorder_draft(
     version_id: int,
     payload: DraftReorderRequest,
@@ -1281,7 +1310,7 @@ async def reorder_draft(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
 
-@router.post("/drafts/{version_id}/steps", status_code=status.HTTP_201_CREATED)
+@router.post("/drafts/{version_id}/steps", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_editor_revision)])
 async def create_draft_step(
     version_id: int,
     payload: DraftStepRequest,
@@ -1315,7 +1344,7 @@ async def create_draft_step(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
 
-@router.post("/drafts/{version_id}/first-delay")
+@router.post("/drafts/{version_id}/first-delay", dependencies=[Depends(require_editor_revision)])
 async def update_first_delay(
     version_id: int,
     payload: DraftDelayRequest,
@@ -1330,7 +1359,7 @@ async def update_first_delay(
     return {"version_id": version_id, "delay_seconds": payload.delay_seconds}
 
 
-@router.post("/steps/{step_id}/delay")
+@router.post("/steps/{step_id}/delay", dependencies=[Depends(require_editor_revision)])
 async def update_step_delay(
     step_id: int,
     payload: DraftDelayRequest,
@@ -1345,7 +1374,7 @@ async def update_step_delay(
     return {"step_id": step_id, "delay_seconds": payload.delay_seconds}
 
 
-@router.post("/steps/{step_id}/content")
+@router.post("/steps/{step_id}/content", dependencies=[Depends(require_editor_revision)])
 async def update_step_content(
     step_id: int,
     payload: DraftStepContentRequest,
@@ -1404,7 +1433,7 @@ async def update_step_content(
     return {"step_id": step_id, "updated": True}
 
 
-@router.post("/steps/{step_id}/copy", status_code=status.HTTP_201_CREATED)
+@router.post("/steps/{step_id}/copy", status_code=status.HTTP_201_CREATED, dependencies=[Depends(require_editor_revision)])
 async def copy_draft_step(
     step_id: int,
     user: CsrfUserDep,
@@ -1432,7 +1461,7 @@ async def copy_draft_step(
     return body
 
 
-@router.delete("/steps/{step_id}", status_code=status.HTTP_204_NO_CONTENT)
+@router.delete("/steps/{step_id}", status_code=status.HTTP_204_NO_CONTENT, dependencies=[Depends(require_editor_revision)])
 async def delete_draft_step(
     step_id: int,
     user: CsrfUserDep,
@@ -1463,7 +1492,7 @@ async def delete_draft_step(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.post("/drafts/{version_id}/publish")
+@router.post("/drafts/{version_id}/publish", dependencies=[Depends(require_editor_revision)])
 async def publish_flow_draft(
     version_id: int,
     user: CsrfUserDep,
@@ -1487,7 +1516,7 @@ async def publish_flow_draft(
         raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, str(exc)) from exc
 
 
-@router.post("/flows/{flow_id}/assignments")
+@router.post("/flows/{flow_id}/assignments", dependencies=[Depends(require_editor_revision)])
 async def update_flow_assignments(
     flow_id: int,
     payload: FlowAssignmentRequest,
@@ -1670,7 +1699,7 @@ async def private_renewal(action: Literal["cancel", "resume"], user: CsrfUserDep
         stored = await claim_request(session, owner_id=user.auth.owner.id, key=idempotency_key, payload=payload)
         if stored is not None:
             return stored.body
-        body = await set_private_renewal(session, user.auth.owner.id, action == "resume")
+        body = await set_private_renewal(session, user.auth.owner.id, action == "resume", source=f"mini-app-private:{idempotency_key}")
         await store_response(session, owner_id=user.auth.owner.id, key=idempotency_key, status=200, body=body)
         return body
     except IdempotencyConflictError as exc:
@@ -1835,3 +1864,27 @@ async def logout(
     response.delete_cookie("gramly_hello_csrf", path="/")
     response.status_code = status.HTTP_204_NO_CONTENT
     return response
+
+
+class WalletRenewalInput(BaseModel):
+    enabled: bool = Field(strict=True)
+
+
+@router.post("/subscriptions/wallet/{offer}")
+async def wallet_renewal_setting(offer: Literal["business", "private_weekly"], payload: WalletRenewalInput,
+    user: CsrfUserDep, session: SessionDep, idempotency_key: Annotated[str, Header(alias="Idempotency-Key")]) -> dict[str, object]:
+    from .wallet import toggle_renewal
+    try:
+        stored = await claim_request(session, owner_id=user.auth.owner.id, key=idempotency_key,
+                                     payload={"offer": offer, "wallet_renewal": payload.enabled})
+        if stored is not None:
+            return stored.body
+        row = await toggle_renewal(session, user.auth.owner.id, offer, payload.enabled,
+                                   f"mini-app:{idempotency_key}", commit=False)
+        body: dict[str, object] = {"enabled": row.enabled}
+        await store_response(session, owner_id=user.auth.owner.id, key=idempotency_key, status=200, body=body)
+        return body
+    except IdempotencyConflictError as exc:
+        raise HTTPException(409, str(exc)) from exc
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from exc

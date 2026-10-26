@@ -250,6 +250,37 @@ async def process_one_expired_subscription() -> bool:
     return expired
 
 
+async def process_wallet() -> bool:
+    from ..models import WalletOperation
+    from ..wallet import activate, pay, process_renewal, reconcile_top_up
+    settings = get_settings()
+    async with session_factory() as session:
+        op_id = await session.scalar(select(WalletOperation.id).where(
+            WalletOperation.status == "succeeded", WalletOperation.activation == "pending"
+        ).order_by(WalletOperation.created_at).limit(1))
+        if op_id is not None:
+            await activate(session, op_id)
+            return True
+        pending = await session.scalar(select(WalletOperation).where(
+            WalletOperation.status == "pending", WalletOperation.kind == "subscription_charge",
+            or_(WalletOperation.snapshot["renewal"].astext == "true",
+                WalletOperation.expires_at <= datetime.now(UTC)),
+        ).order_by(WalletOperation.created_at).limit(1))
+        if pending is not None:
+            await pay(session, pending.owner_id, pending.id)
+            return True
+        if not settings.crypto_pay_api_token:
+            return False
+        client = CryptoPayClient(settings.crypto_pay_api_token, settings.crypto_pay_api_base_url)
+        try:
+            renewed = await process_renewal(session, client)
+            checked = await reconcile_top_up(session, client)
+            return renewed or checked
+        except (CryptoPayError, FinanceError) as exc:
+            logger.warning("Wallet provider check unavailable class=%s", type(exc).__name__)
+            return False
+
+
 async def worker_loop() -> None:
     logging.basicConfig(level=logging.INFO)
     logger.info("Starting Gramly Welcome billing worker")
@@ -268,8 +299,9 @@ async def worker_loop() -> None:
             reminded = await process_one_reminder()
             expired = await process_one_expired_payment()
             purged = await purge_one_expired_payment()
+            wallet = await process_wallet()
             downgraded = await process_one_expired_subscription()
-            if payment_event or private_notice or canceled or handled or reminded or expired or purged or downgraded:
+            if payment_event or private_notice or canceled or handled or reminded or expired or purged or wallet or downgraded:
                 continue
             try:
                 await asyncio.wait_for(stopping.wait(), timeout=1)

@@ -531,7 +531,7 @@ def _iso(value: datetime | None) -> str | None:
 
 
 PAYMENT_STATUSES = {"created", "paid", "expired", "refunded", "failed"}
-PAYMENT_PROVIDERS = {"crypto_pay", "telegram_stars", "manual"}
+PAYMENT_PROVIDERS = {"crypto_pay", "telegram_stars", "manual", "wallet"}
 
 
 def _payment_filters(
@@ -1510,6 +1510,11 @@ async def manage_owner_subscription(
     owner = await session.get(Owner, owner_id)
     if owner is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Owner not found")
+    from .models import WalletRenewal
+    renewal = await session.get(WalletRenewal, (owner_id, "business"))
+    if renewal is not None:
+        from .wallet import toggle_renewal
+        await toggle_renewal(session, owner_id, "business", False, f"admin-subscription:{uuid.uuid4().hex}", commit=False)
     existing = await session.scalar(
         select(Subscription).where(Subscription.owner_id == owner_id).with_for_update()
     )
@@ -1926,3 +1931,66 @@ async def set_resource_active(
     )
     await session.commit()
     return {"id": resource_id, "is_active": payload.is_active}
+
+
+class WalletAdjustmentInput(BaseModel):
+    amount: Decimal = Field(max_digits=18, decimal_places=2)
+    expected_balance: Decimal = Field(ge=0, max_digits=18, decimal_places=2)
+    reason: str = Field(min_length=1, max_length=500)
+    idempotency_key: uuid.UUID
+    confirmed: bool
+    kind: str = "admin_adjustment"
+    original_id: uuid.UUID | None = None
+
+
+def _wallet_row(row: Any) -> dict[str, object]:
+    return {"id": str(row.id), "owner_id": row.owner_id, "kind": row.kind, "status": row.status,
+        "amount": str(row.amount), "description": row.description, "created_at": row.created_at,
+        "activation": row.activation, "error": row.error, "invoice_id": row.invoice_id,
+        "payment_id": row.payment_id}
+
+
+@router.get("/wallet/incidents")
+async def wallet_incidents(_admin: AdminDep, session: SessionDep) -> dict[str, object]:
+    from .models import WalletOperation
+    rows = list((await session.scalars(select(WalletOperation).where(or_(
+        WalletOperation.activation == "review", WalletOperation.error.in_(["invoice_creation_unconfirmed", "invoice_creation_mismatch", "invoice_verification_mismatch"])
+    )).order_by(WalletOperation.created_at.desc()).limit(100))).all())
+    return {"items": [_wallet_row(row) for row in rows]}
+
+
+@router.get("/owners/{owner_id}/wallet")
+async def owner_wallet(owner_id: int, admin: AdminDep, session: SessionDep, page: int = 0, filter_by: str = "all") -> dict[str, object]:
+    from . import wallet
+    from .models import WalletAccount, WalletEntry
+    if await session.get(Owner, owner_id) is None:
+        raise HTTPException(404, "Пользователь не найден")
+    row = await session.get(WalletAccount, owner_id)
+    try:
+        items = await wallet.history(session, owner_id, filter_by, page)
+    except FinanceError as exc:
+        raise HTTPException(422, str(exc)) from exc
+    journal = await session.scalar(select(func.coalesce(func.sum(WalletEntry.amount), 0)).where(WalletEntry.owner_id == owner_id))
+    return {"balance": format(row.balance if row else Decimal(0), ".2f"), "journal_balance": format(journal, ".2f"),
+        "can_adjust": bool(admin.groups.intersection(VIEW_OPERATOR_GROUPS)), "items": [_wallet_row(item) for item in items[:10]], "has_more": len(items) > 10}
+
+
+@router.post("/owners/{owner_id}/wallet/adjust")
+async def adjust_owner_wallet(owner_id: int, payload: WalletAdjustmentInput, admin: MutationAdminDep, session: SessionDep) -> dict[str, object]:
+    from . import wallet
+    if not admin.groups.intersection(VIEW_OPERATOR_GROUPS):
+        raise HTTPException(403, "Корректировка баланса доступна только финансовому администратору")
+    if not payload.confirmed:
+        raise HTTPException(422, "Подтвердите корректировку после проверки суммы и причины")
+    if await session.get(Owner, owner_id) is None:
+        raise HTTPException(404, "Пользователь не найден")
+    try:
+        row = await wallet.account(session, owner_id)
+        old = await wallet.operation(session, owner_id, f"admin:{payload.idempotency_key}")
+        if old is None and row.balance != payload.expected_balance:
+            raise HTTPException(409, "Баланс изменился. Обновите данные и подтвердите новую сумму")
+        op = await wallet.adjust(session, owner_id, payload.amount, f"admin:{payload.idempotency_key}", admin.username,
+            payload.reason, kind=payload.kind, original_id=payload.original_id)
+        return _wallet_row(op)
+    except FinanceError as exc:
+        raise HTTPException(422, str(exc)) from exc

@@ -57,7 +57,7 @@ from .owner_repository import owner_from_telegram
 from .required_channel import check_required_membership, required_channel_config
 from .view_metrics import ViewWindows, measured_windows
 from .view_pool import analytics_available, lease_account
-from .view_private import PrivateChannelError, connect_private, parse_invites
+from .view_private import JoinApprovalRequired, PrivateChannelError, connect_private, parse_invites
 from .view_reports import (
     NetworkMetric,
     ReportPoint,
@@ -1014,6 +1014,26 @@ async def _global_top_posts(chat_id: int, owner_id: int, metric: str, page: int 
     ]), icon="top")
 
 
+PRIVATE_LINK_HELP = (
+    'В канале откройте: «Управление каналом» → «Пригласительные ссылки» → «Создать ссылку» '
+    'и отключите «Заявка на вступление» / «Одобрение администратором».\n\n'
+    'Затем отправьте новую ссылку сюда — аналитика запустится в обычном режиме.\n'
+    'Если вы не администратор, попросите владельца канала создать такую ссылку и отправить её вам.'
+)
+
+
+async def _private_approval_card(chat_id: int, label: str = "Закрытый канал") -> None:
+    await _send(chat_id,
+        f'<b>{html.escape(label)}</b>\n'
+        'Не удалось получить доступ: эта ссылка требует одобрения заявки администратором.\n\n'
+        'Чтобы подготовить аналитику, создайте новую ссылку-приглашение с автоматическим вступлением '
+        '— без запроса на одобрение администратора.\n\n' + PRIVATE_LINK_HELP,
+        keyboard=InlineKeyboardMarkup(inline_keyboard=[
+            [InlineKeyboardButton(text="Как создать ссылку", callback_data="view:private-link:help")],
+            [InlineKeyboardButton(text="Отправить новую ссылку", callback_data="view:private-link:replace")],
+        ]), icon="warning")
+
+
 async def _analyze(chat_id: int, owner_id: int, query: str) -> list[int]:
     count = min(MAX_CHANNELS, len(parse_targets(query)))
     view_analysis.prepare(count)
@@ -1095,6 +1115,10 @@ async def _analyze_impl(chat_id: int, owner_id: int, query: str) -> list[int]:
                 seen_channel_ids.add(channel_id)
                 successful_ids.append(channel_id)
                 succeeded += 1
+        except JoinApprovalRequired:
+            failed += 1
+            failures.append(target_label)
+            await _private_approval_card(chat_id, target_label)
         except ValueError as exc:
             failed += 1
             failures.append(target_label)
@@ -1508,6 +1532,9 @@ async def _handle_collection_text(chat_id: int, owner_id: int, text: str) -> boo
                     connect_private(owner_id, invites[0]), timeout=180
                 )
                 username = ""
+            except JoinApprovalRequired:
+                await _private_approval_card(chat_id)
+                return True
             except PrivateChannelError as exc:
                 await _send(chat_id, html.escape(str(exc)))
                 return True
@@ -1669,7 +1696,12 @@ async def _process_view_update(payload: dict[str, Any]) -> None:
         except TelegramAPIError:
             pass
         # Every navigation action leaves the previous text-entry screen.
-        await _clear_pending_action(owner_id)
+        if data not in {"view:private-link:help", "view:private-link:replace"}:
+            await _clear_pending_action(owner_id)
+    if data in {"view:private-link:help", "view:private-link:replace"}:
+        await _send(chat_id, PRIVATE_LINK_HELP if data.endswith(":help")
+                    else "Вставьте новую ссылку-приглашение сюда. Нужна ссылка без одобрения заявки.")
+        return
     if data == "view:check":
         if not await _gate(chat_id, owner_id):
             return

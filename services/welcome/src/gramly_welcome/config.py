@@ -66,6 +66,7 @@ class Settings(BaseSettings):
     mini_app_url: str = "https://hello.gramly.tech/app/"
     activation_base_url: str = "https://hello.gramly.tech/activate"
     public_service_base_url: str = "https://gramly.tech/welcome"
+    wallet_quick_amounts: str = "3,5,10,25"
     crypto_pay_api_token: str = ""
     crypto_pay_api_base_url: str = "https://pay.crypt.bot"
     crypto_pay_webhook_secret: str = ""

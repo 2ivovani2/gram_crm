@@ -16,6 +16,9 @@
 
 ## Compatibility
 
+- Chain content has one shared draft per welcome/farewell flow. Both bot and Mini App compare its revision before applying staged edits. Legacy mutation APIs require `If-Match` or `expected_revision`; stale writes return 409.
+- Returning to the Mini App refreshes a clean editor. If local edits exist, a server revision change shows the existing conflict/reload state and preserves input. Publication checks the revision shown in its confirmation.
+
 - Existing Telegram entities, media, keyboards and unknown payload fields survive read-edit-save cycles.
 - Legacy help, tips and Telegraph onboarding are hidden and no longer scheduled. Their stored rows remain untouched during the compatibility release.
 - Video learning and support remain available in owner bot, Mini App, admin and the public landing.
@@ -86,3 +89,12 @@
 - Channel membership events never grant connection permission. Disconnect preserves history and cannot be undone by participant updates.
 - Existing active connections are retained during migration; existing inactive connections stay disconnected. Customers can review and disconnect individual connections from the bot card.
 - Source: `channel_connections.py`, migration `0057_explicit_channels`, and `test_explicit_channel_connections.py`. Native Telegram selection uses the existing durable owner action/reply workflow; confirmation and cancellation keep current screen signing and actor isolation.
+
+## USDT balance and renewals
+
+- Owner bot exposes **Баланс · USDT**, separate from the referral balance in RUB. Top-ups start at 3 USDT, use exact two-decimal amounts and the existing Crypto Pay integration.
+- History preserves pending, succeeded and failed operations with type filters and pagination. Confirmed journal entries and consent records are permanent; corrections append compensating entries.
+- A purchase displays a server quote valid for 15 minutes and the renewal terms before confirmation. Debit and order are atomic; activation is idempotent. An accepted debit whose activation fails becomes an administrator review task and is never charged again.
+- Wallet subscriptions default to renewal enabled on explicit purchase confirmation. First attempt is due at period end, retries are hourly, and the original deadline is period end plus 72 hours. Disabling preserves paid access and stops future attempts. An old consent replay cannot undo a later cancellation.
+- Bot and Mini App show the same renewal setting. Other payment methods and administrator subscription changes cancel the previous wallet schedule. Business+ keeps its existing manager workflow.
+- Elevated owner/Authentik administrators may adjust the wallet only after entering a reason and confirming the amount. A changed balance requires renewed confirmation. Internal compensation also reverses the original paid payment and referral commission; it does not send an external transfer or silently change paid access.

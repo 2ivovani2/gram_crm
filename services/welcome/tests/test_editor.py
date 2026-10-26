@@ -7,14 +7,16 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fastapi import HTTPException
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select, update
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from gramly_welcome.app_api import CurrentWebUser
 from gramly_welcome.config import Settings
 from gramly_welcome.content_service import publish_draft, replace_step_keyboard
 from gramly_welcome.db import ApplicationSession
@@ -36,6 +38,36 @@ from gramly_welcome.models import (
 from gramly_welcome.rich_text import validate_rich_text
 
 PG = pytest.mark.skipif(not os.getenv("WELCOME_TEST_DATABASE_URL"), reason="PostgreSQL required")
+
+
+@PG
+@pytest.mark.asyncio
+@pytest.mark.parametrize("kind", ["welcome", "farewell"])
+async def test_staged_bot_change_cannot_overwrite_a_new_mini_app_revision(kind: str) -> None:
+    from gramly_welcome.content_service import DraftConflictError, check_draft_revision, set_first_delay
+
+    async with fixture() as (sessions, user, other, ids):
+        async with sessions() as session:
+            await session.execute(update(ContentFlow).where(ContentFlow.id == ids.flow).values(kind=kind))
+            await session.commit()
+            original = await read_editor(ids.flow, user, session)
+        async with sessions() as session:
+            data = body(original)
+            data.steps[0].payload["text"] = "Изменено в Mini App"
+            data.first_delay_seconds = 42
+            saved = await save_editor(ids.version, data, user, session, "sync-newer")
+        async with sessions() as session:
+            with pytest.raises(DraftConflictError):
+                await check_draft_revision(session, ids.owner, original["version"]["edit_revision"], version_id=ids.version)
+                await set_first_delay(session, ids.owner, ids.version, 99)
+            await session.rollback()
+            fresh = await read_editor(ids.flow, user, session)
+            assert fresh["steps"] == saved["steps"]
+            assert fresh["version"]["first_delay_seconds"] == 42
+            await check_draft_revision(session, ids.owner, fresh["version"]["edit_revision"], step_id=ids.step)
+            await set_first_delay(session, ids.owner, ids.version, 7)
+        async with sessions() as session:
+            assert (await read_editor(ids.flow, user, session))["version"]["first_delay_seconds"] == 7
 
 
 @asynccontextmanager
@@ -604,3 +636,28 @@ async def test_admin_template_to_owner_launch_keeps_catalog_and_second_copy_immu
                 )
                 await session.execute(delete(MessageTemplate).where(MessageTemplate.slug == slug))
                 await session.commit()
+
+
+@pytest.mark.asyncio
+async def test_legacy_mutations_require_a_revision_before_running_the_writer(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import AsyncMock
+
+    from starlette.requests import Request
+
+    from gramly_welcome import app_api
+    from gramly_welcome.content_service import DraftConflictError
+
+    guard = AsyncMock(side_effect=DraftConflictError("newer draft"))
+    monkeypatch.setattr(app_api, "check_draft_revision", guard)
+    request = Request({"type": "http", "method": "DELETE", "path": "/api/v1/steps/25", "headers": [(b"if-match", b'"10"')], "path_params": {"step_id": "25"}})
+    user = SimpleNamespace(auth=SimpleNamespace(owner=SimpleNamespace(id=2)))
+    with pytest.raises(HTTPException) as error:
+        await app_api.require_editor_revision(request, cast(CurrentWebUser, user), cast(AsyncSession, object()))
+    assert error.value.status_code == 409
+    assert guard.await_args is not None
+    assert guard.await_args.args[1:] == (2, 10)
+    assert guard.await_args.kwargs == {"step_id": 25}
+    # Dependency is registered for every old endpoint that writes the shared draft.
+    paths = [route.path for route in app_api.router.routes if isinstance(route, APIRoute) and route.path.startswith("/api/v1/") and
+             any(dependency.call is app_api.require_editor_revision for dependency in getattr(route, "dependant", SimpleNamespace(dependencies=[])).dependencies)]
+    assert len(paths) == 10
