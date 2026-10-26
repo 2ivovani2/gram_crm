@@ -22,7 +22,12 @@ def test_control_center_dashboard_links_to_filtered_owners_and_invoices() -> Non
     assert 'openOwners("high_activity")' in dashboard
     assert 'openOwners("with_audience")' in dashboard
     assert 'openInvoices("settled")' in dashboard
-    assert 'aria-pressed={days === value}' in dashboard
+    segmented = (REPO_ROOT / "frontend/welcome/src/admin-ui.tsx").read_text(encoding="utf-8")
+    assert '<AdminSegmented className="period-control" label="Период аналитики" value={String(days)}' in dashboard
+    assert 'onChange={value=>setDays(Number(value))}' in dashboard
+    assert 'items={[7,30,90].map(value=>({value:String(value),label:`${value} дней`}))}' in dashboard
+    assert 'aria-pressed={item.value===value}' in segmented
+    assert 'onClick={()=>onChange(item.value)}' in segmented
 
 
 def test_mini_app_bootstrap_has_timeout_uuid_fallback_and_error_boundary() -> None:
