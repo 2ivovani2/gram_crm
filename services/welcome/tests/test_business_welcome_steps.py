@@ -42,9 +42,9 @@ from gramly_welcome.models import (
     ("kind", "plan", "limit"),
     [
         ("welcome", "free", 5),
-        ("welcome", "business", 10),
+        ("welcome", "business", 20),
         ("farewell", "free", 5),
-        ("farewell", "business", 5),
+        ("farewell", "business", 20),
     ],
 )
 def test_step_limit_only_expands_business_welcome(kind: str, plan: str, limit: int) -> None:
@@ -58,34 +58,35 @@ def test_step_limit_only_expands_business_welcome(kind: str, plan: str, limit: i
         _validate_flow_limits(1, max_files + 1, max_steps=limit, max_attachments=max_files)
 
 
-def test_editor_schema_allows_ten_but_not_eleven_steps() -> None:
+def test_editor_schema_allows_twenty_but_not_twenty_one_steps() -> None:
     payload: dict[str, Any] = {
         "expected_revision": 1,
         "first_delay_seconds": 0,
-        "steps": [{"payload": {"text": "Привет"}}] * 10,
+        "steps": [{"payload": {"text": "Привет"}}] * 20,
     }
-    assert len(SaveDraft.model_validate(payload).steps) == 10
+    assert len(SaveDraft.model_validate(payload).steps) == 20
     with pytest.raises(ValidationError):
         SaveDraft.model_validate({**payload, "steps": payload["steps"] + payload["steps"][:1]})
 
 
-@pytest.mark.parametrize("count", [6, 10])
-def test_long_catalog_template_requires_business_welcome(count: int) -> None:
+@pytest.mark.parametrize("count", [6, 20])
+@pytest.mark.parametrize("kind", ["welcome", "farewell"])
+def test_long_catalog_template_requires_business(count: int, kind: str) -> None:
     base = starter_entries()[0]
     spec = {"steps": [{"payload": {"text": "Привет"}}] * count}
     entry = CatalogEntry.model_validate(
-        {**base, "kind": "welcome", "requires_business": True, "spec": spec}
+        {**base, "kind": kind, "requires_business": True, "spec": spec}
     )
     assert len(entry.spec.steps) == count
-    for kind, business in (("welcome", False), ("farewell", True)):
-        with pytest.raises(ValidationError, match="Business-приветствия"):
+    for kind, business in (("welcome", False), ("farewell", False)):
+        with pytest.raises(ValidationError, match="Business"):
             CatalogEntry.model_validate(
                 {**base, "kind": kind, "requires_business": business, "spec": spec}
             )
     with pytest.raises(ValidationError):
         CatalogEntry.model_validate(
             {**base, "kind": "welcome", "requires_business": True,
-             "spec": {"steps": [{"payload": {"text": "Привет"}}] * 11}}
+             "spec": {"steps": [{"payload": {"text": "Привет"}}] * 21}}
         )
 
 

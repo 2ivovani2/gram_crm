@@ -350,6 +350,19 @@ async def _create_and_notify_withdrawal(message: Message, db_user: User, wallet:
 
     await state.clear()
 
+    # create() has exited its atomic block. Confirm independently of admin delivery.
+    confirmation_error = None
+    try:
+        await message.answer(
+            f"✅ <b>Заявка на вывод создана</b>\n\n"
+            f"Сумма: <b>{withdrawal.amount:.2f} ₽</b>\n"
+            f"Кошелёк: <code>{html.escape(wallet)}</code>\n\n"
+            "Вывод производится в течение 2–3 дней с момента заказа вывода.",
+            reply_markup=worker_back_to_menu(),
+        )
+    except Exception as exc:
+        confirmation_error = exc
+
     processor_ids = await sync_to_async(ControlWithdrawalService.get_processor_ids)()
     processor_ids = await permitted_recipient_ids(processor_ids, "withdrawals.manage")
 
@@ -379,13 +392,8 @@ async def _create_and_notify_withdrawal(message: Message, db_user: User, wallet:
             lambda: WithdrawalRequest.objects.filter(pk=withdrawal.pk).update(admin_notifications=notifications)
         )()
 
-    await message.answer(
-        f"✅ <b>Заявка на вывод создана</b>\n\n"
-        f"Сумма: <b>{withdrawal.amount:.2f} ₽</b>\n"
-        f"Кошелёк: <code>{html.escape(wallet)}</code>\n\n"
-        f"Бухгалтер обработает заявку в ближайшее время.",
-        reply_markup=worker_back_to_menu(),
-    )
+    if confirmation_error is not None:
+        raise confirmation_error
 
 
 # ── Crypto addresses ───────────────────────────────────────────────────────────

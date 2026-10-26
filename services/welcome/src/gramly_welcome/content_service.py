@@ -72,13 +72,13 @@ MAX_KEYBOARD_BUTTONS_PER_ROW = 3
 MAX_KEYBOARD_BUTTON_TEXT_LENGTH = 128
 MAX_KEYBOARD_URL_LENGTH = 1024
 MAX_FLOW_STEPS = 5
-MAX_BUSINESS_WELCOME_STEPS = 10
+MAX_BUSINESS_FLOW_STEPS = 20
 MAX_FLOW_ATTACHMENTS = 5
 MAX_BUSINESS_FLOW_ATTACHMENTS = 10
 
 
 def flow_step_limit(kind: str, plan_slug: str | None) -> int:
-    return MAX_BUSINESS_WELCOME_STEPS if kind == "welcome" and plan_slug == "business" else MAX_FLOW_STEPS
+    return MAX_BUSINESS_FLOW_STEPS if plan_slug == "business" else MAX_FLOW_STEPS
 
 
 async def owner_flow_step_limit(session: AsyncSession, owner_id: int, kind: str) -> int:
@@ -101,7 +101,7 @@ async def has_long_published_welcome(session: AsyncSession, owner_id: int) -> bo
         .join(ManagedBot, ManagedBot.id == ContentFlow.bot_id)
         .join(ContentFlowVersion, ContentFlowVersion.flow_id == ContentFlow.id)
         .join(ContentStep, ContentStep.version_id == ContentFlowVersion.id)
-        .where(ManagedBot.owner_id == owner_id, ContentFlow.kind == "welcome",
+        .where(ManagedBot.owner_id == owner_id,
                ContentFlowVersion.status == "published", ContentFlow.is_active.is_(True))
         .group_by(ContentFlow.id)
         .having(func.count(ContentStep.id) > MAX_FLOW_STEPS)
@@ -135,7 +135,7 @@ def _validate_flow_limits(
     if step_count > max_steps:
         raise ContentValidationError(
             f"В одной цепочке можно сохранить не более {max_steps} сообщений"
-            + (". Для 6–10 сообщений требуется Business" if max_steps == MAX_FLOW_STEPS else "")
+            + (". Для 6–20 сообщений требуется Business" if max_steps == MAX_FLOW_STEPS else "")
         )
     if attachment_count > max_attachments:
         raise ContentValidationError(
@@ -319,14 +319,14 @@ async def clone_bot_configuration(
             select(ContentFlowVersion.id)
             .join(ContentFlow, ContentFlow.id == ContentFlowVersion.flow_id)
             .join(ContentStep, ContentStep.version_id == ContentFlowVersion.id)
-            .where(ContentFlow.bot_id == source.id, ContentFlow.kind == "welcome")
+            .where(ContentFlow.bot_id == source.id)
             .group_by(ContentFlowVersion.id)
             .having(func.count(ContentStep.id) > MAX_FLOW_STEPS)
             .limit(1)
         )
         if long_version is not None:
             raise ContentValidationError(
-                "Для копирования приветствия с 6–10 сообщениями требуется Business"
+                "Для копирования приветствия с 6–20 сообщениями требуется Business"
             )
 
     destination.welcome_delay_seconds = source.welcome_delay_seconds
@@ -972,9 +972,9 @@ async def set_first_delay(session: AsyncSession, owner_id: int, version_id: int,
 BUTTON_STYLES = {"default", "primary", "success", "danger"}
 
 
-async def set_chain_button_style(session: AsyncSession, owner_id: int, version_id: int, style: str) -> None:
+async def set_chain_button_style(session: AsyncSession, owner_id: int, version_id: int, style: str | None) -> None:
     await lock_content_bot(session, owner_id, version_id=version_id)
-    if style not in BUTTON_STYLES:
+    if style is not None and style not in BUTTON_STYLES:
         raise ContentValidationError("Неизвестный цвет кнопок")
     version = await session.scalar(
         select(ContentFlowVersion).where(
@@ -986,18 +986,7 @@ async def set_chain_button_style(session: AsyncSession, owner_id: int, version_i
     )
     if version is None:
         raise ContentValidationError("Editable draft was not found")
-    await session.execute(
-        update(ContentKeyboardButton)
-        .where(
-            ContentKeyboardButton.keyboard_id.in_(
-                select(ContentKeyboard.id)
-                .join(ContentStep, ContentStep.id == ContentKeyboard.step_id)
-                .where(ContentStep.version_id == version_id)
-            )
-        )
-        .values(style=style)
-    )
-    version.button_style = None
+    version.button_style = style
     await session.commit()
 
 

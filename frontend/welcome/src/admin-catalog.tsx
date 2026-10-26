@@ -306,7 +306,7 @@ function TemplateWizard({
                 <option value="all">Free и Business</option>
                 <option value="business">Только Business</option>
               </select>
-              <small>Для приветственного шаблона на 6–10 сообщений выберите «Только Business».</small>
+              <small>Для шаблона на 6–20 сообщений выберите «Только Business».</small>
             </label>
             <details className="editor-settings">
               <summary>Автор и дополнительные сведения</summary>

@@ -63,6 +63,16 @@ async def test_chain_color_is_versioned_owned_and_preserves_legacy() -> None:
                 assert actual and actual["rows"][0][0]["style"] == style
                 original = await keyboard_payload(session, step.id)
                 assert original == legacy
+            # A button added later inherits the version setting at compile time.
+            session.add(ContentKeyboardButton(keyboard_id=(await session.scalar(select(ContentKeyboard.id).where(ContentKeyboard.step_id == draft_step.id))),
+                row=1, position=0, text="Later", action_type="url", value="https://gramly.tech", style="primary"))
+            await session.commit()
+            actual = await keyboard_payload(session, draft_step.id)
+            assert actual and actual["rows"][1][0]["style"] == "danger"
+            await set_chain_button_style(session, owner.id, draft.id, None)
+            actual = await keyboard_payload(session, draft_step.id)
+            assert actual and actual["rows"][0][0]["style"] == "danger"
+            assert actual and actual["rows"][1][0]["style"] == "primary"
             for target_owner, version, style in [(owner.id+1000,draft.id,"success"), (owner.id,published.id,"success"), (owner.id,draft.id,"purple")]:
                 with pytest.raises(ContentValidationError):
                     await set_chain_button_style(session,target_owner,version,style)

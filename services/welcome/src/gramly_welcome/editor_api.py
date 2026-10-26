@@ -54,7 +54,7 @@ class SaveDraft(BaseModel):
     expected_revision: int = Field(ge=1)
     first_delay_seconds: int = Field(ge=0, le=MAX_DELAY_SECONDS)
     button_style: str | None = None
-    steps: list[EditorStep] = Field(min_length=1, max_length=10)
+    steps: list[EditorStep] = Field(min_length=1, max_length=20)
 
 
 class LaunchDraft(BaseModel):
@@ -243,7 +243,7 @@ async def save_editor(
             raise ValueError("Цепочка недоступна")
         max_steps = await owner_flow_step_limit(session, owner_id, flow.kind)
         if len(payload.steps) > max_steps:
-            raise ValueError(f"Для этой цепочки доступно до {max_steps} сообщений. Для 6–10 требуется Business")
+            raise ValueError(f"Для этой цепочки доступно до {max_steps} сообщений. Для 6–20 требуется Business")
         if payload.button_style not in {None, "default", "primary", "success", "danger"}:
             raise ValueError("Неизвестный цвет кнопок")
         max_files = await owner_flow_attachment_limit(session, owner_id)

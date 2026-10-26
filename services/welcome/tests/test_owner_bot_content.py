@@ -237,7 +237,7 @@ async def test_button_handler_opens_color_wizard_before_saving(
 
     class FakeSessionContext:
         async def __aenter__(self) -> object:
-            return object()
+            return SimpleNamespace(scalar=AsyncMock(return_value=None))
 
         async def __aexit__(self, *_args: object) -> None:
             return None

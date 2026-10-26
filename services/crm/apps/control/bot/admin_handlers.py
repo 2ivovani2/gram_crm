@@ -3,6 +3,7 @@ Admin-facing handlers for the Gramly Control bot.
 Report review (with rejection comment FSM), penalty management, broadcasts.
 """
 import html
+
 from aiogram import Router, F
 from aiogram.fsm.context import FSMContext
 from aiogram.types import CallbackQuery, Message
@@ -659,6 +660,19 @@ async def _admin_create_and_notify(message: Message, db_user: User, wallet: str,
 
     await state.clear()
 
+    # create() has committed before any Telegram confirmation is sent.
+    confirmation_error = None
+    try:
+        await message.answer(
+            f"✅ <b>Заявка на вывод создана</b>\n\n"
+            f"Сумма: <b>{withdrawal.amount:.2f} ₽</b>\n"
+            f"Кошелёк: <code>{html.escape(wallet)}</code>\n\n"
+            "Вывод производится в течение 2–3 дней с момента заказа вывода.",
+            reply_markup=admin_back(),
+        )
+    except Exception as exc:
+        confirmation_error = exc
+
     processor_ids = await sync_to_async(ControlWithdrawalService.get_processor_ids)()
     processor_ids = await permitted_recipient_ids(processor_ids, "withdrawals.manage")
 
@@ -690,13 +704,8 @@ async def _admin_create_and_notify(message: Message, db_user: User, wallet: str,
             lambda: WithdrawalRequest.objects.filter(pk=withdrawal.pk).update(admin_notifications=notifications)
         )()
 
-    await message.answer(
-        f"✅ <b>Заявка на вывод создана</b>\n\n"
-        f"Сумма: <b>{withdrawal.amount:.2f} ₽</b>\n"
-        f"Кошелёк: <code>{html.escape(wallet)}</code>\n\n"
-        f"Заявка будет обработана бухгалтером.",
-        reply_markup=admin_back(),
-    )
+    if confirmation_error is not None:
+        raise confirmation_error
 
 
 # ── Admin crypto addresses ─────────────────────────────────────────────────────

@@ -112,6 +112,7 @@ from .models import (
     Channel,
     ContentAttachment,
     ContentFlow,
+    ContentFlowVersion,
     FlowChannelAssignment,
     ManagedBot,
     MessageTemplate,
@@ -386,7 +387,7 @@ async def main_keyboard(*, show_view_offer: bool = False) -> InlineKeyboardMarku
                     theme=theme,
                 ),
                 inline_button(
-                    "Поддержка",
+                    "Поддержка и Обратная связь",
                     callback_data="menu:support",
                     emoji_key="help",
                     theme=theme,
@@ -756,8 +757,8 @@ async def show_main_menu(message: Message, owner: Owner) -> None:
 @router.callback_query(F.data == "menu:support")
 async def support_menu(callback: CallbackQuery) -> None:
     await owner_answer(_callback_message(callback),
-        "<b>Поддержка GramlyHello</b>\n\nЕсли что-то не работает или есть идея, напишите менеджеру. "
-        "Так мы быстрее разберёмся:\n<b>Что нажал → что ожидал → что произошло.</b>\n\n"
+        "<b>Поддержка GramlyHello</b>\n\nЗдесь можно сообщить об ошибке, предложить улучшение или задать вопрос менеджеру. "
+        "Так мы быстрее разберёмся:\n<b>Что нажал → что ожидал увидеть → что фактически произошло.</b>\n\n"
         "Приложите скриншот или короткое видео, укажите username бота и примерное время ошибки. "
         "Не отправляйте токены, пароли и коды входа.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
@@ -1646,6 +1647,12 @@ async def send_chain_editor(
             ),
             [
                 owner_button(
+                    text="🎨 Цвет кнопок цепочки",
+                    callback_data=f"chain-color:{version_id}",
+                ),
+            ],
+            [
+                owner_button(
                     text="⏱ Задержка первого сообщения",
                     callback_data=f"chain:delay-input:{version_id}:first",
                 ),
@@ -1683,7 +1690,7 @@ async def chain_color(callback: CallbackQuery, owner: Owner) -> None:
             snapshot = await draft_snapshot(session, owner.id, version_id)
             if len(parts) >= 3:
                 await check_draft_revision(session, owner.id, int(parts[3]) if len(parts) == 4 else None, version_id=version_id)
-                await set_chain_button_style(session, owner.id, version_id, parts[2])
+                await set_chain_button_style(session, owner.id, version_id, None if parts[2] == "individual" else parts[2])
     except ContentValidationError as exc:
         await callback.answer(str(exc), show_alert=True)
         return
@@ -1695,6 +1702,7 @@ async def chain_color(callback: CallbackQuery, owner: Owner) -> None:
     current = labels.get(snapshot.version.button_style or "", "Индивидуальные цвета кнопок")
     rows = [[owner_button(text=label, callback_data=f"chain-color:{version_id}:{style}:{snapshot.version.edit_revision}", style=style, emoji_key="settings")]
             for style, label in labels.items()]
+    rows.append([owner_button(text="Индивидуальные цвета", callback_data=f"chain-color:{version_id}:individual:{snapshot.version.edit_revision}")])
     rows.append([owner_button(text="Назад к цепочке", callback_data=f"chain:editor:{version_id}", emoji_key="back")])
     await owner_answer(_callback_message(callback), f"<b>Цвет кнопок цепочки</b>\n\nСейчас: {current}.\nВыбранный цвет применяется ко всем кнопкам этой версии, включая добавленные позже. Другие цепочки не изменятся. Для реальных доставок опубликуйте черновик.", reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
     await callback.answer()
@@ -1715,7 +1723,7 @@ async def add_chain_step(callback: CallbackQuery, owner: Owner, state: FSMContex
         return
     if len(snapshot.steps) >= max_steps:
         await callback.answer(
-            f"Доступно до {max_steps} сообщений. Для 6–10 сообщений требуется Business.",
+            f"Доступно до {max_steps} сообщений. Для 6–20 сообщений требуется Business.",
             show_alert=True,
         )
         return
@@ -2435,6 +2443,7 @@ async def preview_chain(callback: CallbackQuery, owner: Owner) -> None:
         "✨ Premium Emoji здесь отправляет @gramlyHelloBot, а в рабочей цепочке — ваш "
         "клиентский бот. Для Premium Emoji владелец каждого отправляющего бота должен "
         "иметь Telegram Premium.",
+        reply_markup=_one_button("Закрыть предпросмотр", f"chain:editor:{version_id}"),
     )
     legacy_sticker = any(
         operation.operation_type == "sticker"
@@ -2864,6 +2873,14 @@ async def _show_button_color_picker(message: Message, state: FSMContext, *, edit
     if not locations:
         await owner_answer(message, "⚠️ Кнопки не найдены. Введите их ещё раз.")
         await state.set_state(WelcomeButtonState.waiting_for_buttons)
+        return
+    async with session_factory() as session:
+        common_style = await session.scalar(select(ContentFlowVersion.button_style).where(
+            ContentFlowVersion.id == int(data.get("version_id") or 0)))
+    if common_style is not None:
+        await owner_answer(message, "У цепочки выбран общий цвет. Он применяется ко всем кнопкам. "
+            "Индивидуальные цвета доступны после отключения общего цвета в редакторе цепочки.",
+            reply_markup=_one_button("Сохранить кнопки", "chain:button-style-save"))
         return
     index = min(max(int(data.get("button_color_index") or 0), 0), len(locations) - 1)
     await state.update_data(button_color_index=index)

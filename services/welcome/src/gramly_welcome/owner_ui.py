@@ -143,7 +143,7 @@ class OwnerUiSession:
         for key in ("actions",):
             if not isinstance(self.data.get(key, {}), dict):
                 self.data.pop(key, None)
-        for key in ("history", "pages", "preview_ids", "retired_control_ids", "input_ids"):
+        for key in ("history", "pages", "preview_ids", "retired_preview_ids", "retired_control_ids", "input_ids"):
             if not isinstance(self.data.get(key, []), list):
                 self.data.pop(key, None)
         if not isinstance(self.data.get("message_id", 0), int):
@@ -171,11 +171,13 @@ class OwnerUiSession:
         if _navigation(route):
             self.data.update(route=route, history=history)
 
-    async def cleanup_preview(self) -> None:
+    async def cleanup_preview(self, *, include_current: bool = True) -> None:
         remaining = []
         deadline = asyncio.get_running_loop().time() + 3
         retired = self.data.get("retired_control_ids", [])
-        for message_id in [*self.data.get("preview_ids", []), *retired]:
+        previews = [*self.data.get("retired_preview_ids", []),
+                    *(self.data.get("preview_ids", []) if include_current else [])]
+        for message_id in dict.fromkeys([*previews, *retired]):
             if not isinstance(message_id, int):
                 continue
             if message_id == self.data.get("message_id"):
@@ -192,7 +194,9 @@ class OwnerUiSession:
             except Exception:
                 remaining.append(message_id)
                 logger.warning("Temporary owner preview cleanup deferred")
-        self.data["preview_ids"] = [item for item in remaining if item not in retired]
+        if include_current:
+            self.data["preview_ids"] = []
+        self.data["retired_preview_ids"] = [item for item in remaining if item not in retired]
         self.data["retired_control_ids"] = [item for item in remaining if item in retired]
         await self.save()
 
@@ -299,7 +303,7 @@ class OwnerUiSession:
             self.replace_anchor = None
         await self.save()
         if self.data.get("retired_control_ids"):
-            await self.cleanup_preview()
+            await self.cleanup_preview(include_current=False)
 
     async def _send(self, text: str, markup: InlineKeyboardMarkup) -> int:
         try:
@@ -416,8 +420,14 @@ class OwnerUiMiddleware(BaseMiddleware):
             }.get(command if command.startswith("/") else (event.text or ""), "input")
             session.navigate(route)
             data["owner_ui_leave_form"] = route != "input"
+        # Only a new accepted user action retires the preceding preview.
+        session.data["retired_preview_ids"] = list(dict.fromkeys([
+            *session.data.get("retired_preview_ids", []), *session.data.get("preview_ids", []),
+        ]))
+        session.data["preview_ids"] = []
+        await session.save()
         if current_action.get() is None:
-            await session.cleanup_preview()
+            await session.cleanup_preview(include_current=False)
             pending_inputs = [
                 item for item in session.data.get("input_ids", [])
                 if isinstance(item, int) and item != session.data.get("message_id")
