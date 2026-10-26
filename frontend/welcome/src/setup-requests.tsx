@@ -504,6 +504,8 @@ export function SetupRequestsPage({
     setError("");
     setSettings(null);
     setNewScenario(false);
+    setReviewHash("");
+    setComparison(null);
     try {
       const next = await api<SetupRequest>(`/setup/requests/${id}`);
       if (!active.current) return;
