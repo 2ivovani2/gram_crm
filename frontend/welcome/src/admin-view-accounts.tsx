@@ -1,5 +1,6 @@
 import React, {useEffect, useRef, useState} from "react";
 import {adminApi} from "./api";
+import {adminFormError} from "./admin-form";
 
 type Account = {id:number;telegram_id:number;label:string;status:string;last_error:string;checked_at:string|null;assigned_channels:number};
 type Recipient = {owner_id:number;username:string;telegram_id:number};
@@ -51,7 +52,7 @@ export function AdminViewAccounts(){
   const check=async()=>{setBusy("check");setError("");try{await adminApi("/view/accounts/check",{method:"POST"});await load()}catch(exc){setError((exc as Error).message)}finally{setBusy("")}};
   const toggle=async(account:Account)=>{setBusy("account");setError("");try{await adminApi(`/view/accounts/${account.id}/state`,{method:"POST",body:JSON.stringify({disabled:account.status!=="disabled"})});await load()}catch(exc){setError((exc as Error).message)}finally{setBusy("")}};
   const remove=async(account:Account)=>{setBusy("account");setError("");try{await adminApi(`/view/accounts/${account.id}`,{method:"DELETE"});setConfirmDelete(null);await load()}catch(exc){setError((exc as Error).message)}finally{setBusy("")}};
-  const addRecipient=async(event:React.FormEvent<HTMLFormElement>)=>{event.preventDefault();setBusy("recipient");setError("");try{await adminApi("/view/alert-recipients",{method:"POST",body:JSON.stringify({username:recipient})});setRecipient("");await load()}catch(exc){setError((exc as Error).message)}finally{setBusy("")}};
+  const addRecipient=async(event:React.FormEvent<HTMLFormElement>)=>{event.preventDefault();const invalid=adminFormError(event.currentTarget);if(invalid){setError(invalid);return}setBusy("recipient");setError("");try{await adminApi("/view/alert-recipients",{method:"POST",body:JSON.stringify({username:recipient})});setRecipient("");await load()}catch(exc){setError((exc as Error).message)}finally{setBusy("")}};
   const removeRecipient=async(ownerId:number)=>{setBusy("recipient");setError("");try{await adminApi(`/view/alert-recipients/${ownerId}`,{method:"DELETE"});setConfirmRecipient(null);await load()}catch(exc){setError((exc as Error).message)}finally{setBusy("")}};
   const completed=files.filter(item=>item.status==="done").length;
   const failed=files.filter(item=>item.status==="error").length;
@@ -79,7 +80,7 @@ export function AdminViewAccounts(){
       </section>}
       <section className="view-pool-form" aria-labelledby="view-recipients-title">
         <div><span className="eyebrow">02 · ОПОВЕЩЕНИЯ</span><h3 id="view-recipients-title">Получатели алертов</h3><p>Каждый должен сначала открыть @gramly_view_bot. Перед добавлением бот отправит проверочное сообщение.</p></div>
-        {pool?.can_manage&&<form onSubmit={addRecipient} className="view-pool-recipient-form"><label>Telegram username<input value={recipient} onChange={event=>setRecipient(event.target.value)} placeholder="@username" required/></label><button className="button ghost" disabled={!!busy}>{busy==="recipient"?"Проверяем…":"Добавить"}</button></form>}
+        {pool?.can_manage&&<form noValidate onSubmit={addRecipient} className="view-pool-recipient-form"><label>Telegram username<input value={recipient} onChange={event=>setRecipient(event.target.value)} placeholder="@username" required/></label><button className="button ghost" disabled={!!busy}>{busy==="recipient"?"Проверяем…":"Добавить"}</button></form>}
         <div className="view-pool-recipient-list">{pool?.alert_recipients.length?pool.alert_recipients.map(person=><div className="view-pool-recipient" key={person.owner_id}><div><strong>{person.username?`@${person.username}`:`ID ${person.telegram_id}`}</strong><small>Telegram ID {person.telegram_id}</small></div>{pool?.can_manage&&(confirmRecipient===person.owner_id?<div className="view-pool-actions"><button type="button" className="button ghost" onClick={()=>setConfirmRecipient(null)}>Отмена</button><button type="button" className="button ghost" disabled={!!busy} onClick={()=>void removeRecipient(person.owner_id)}>Подтвердить удаление</button></div>:<button type="button" className="button ghost" disabled={!!busy} onClick={()=>setConfirmRecipient(person.owner_id)}>Удалить</button>)}</div>):<p className="view-pool-empty">Получателей пока нет. Добавьте человека, которому придёт сигнал о приостановке аналитики.</p>}</div>
       </section>
     </div>

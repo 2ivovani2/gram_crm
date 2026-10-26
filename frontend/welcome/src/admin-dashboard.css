@@ -1,19 +1,19 @@
 /* Dashboard surfaces share the admin shell's theme aliases. */
-.product-pulse{display:grid;gap:20px;min-width:0}
-.pulse-toolbar{display:flex;align-items:center;gap:16px;flex-wrap:wrap}
-.pulse-products{display:flex;gap:4px;margin-right:auto;padding:4px;background:var(--control-panel);border-radius:12px}
-.pulse-products button{border:0;border-radius:9px;background:transparent;color:var(--control-muted);padding:11px 16px;min-height:44px;cursor:pointer;font-size:14px;font-weight:600}
-.pulse-products button[aria-pressed=true]{background:var(--control-panel-2);color:var(--text);box-shadow:inset 0 0 0 1px var(--control-line)}
+.product-pulse{display:grid;gap:24px;min-width:0}
+.pulse-toolbar{display:flex;align-items:center;gap:14px;flex-wrap:wrap;padding-bottom:2px}
+.pulse-products{position:relative;isolation:isolate;display:flex;gap:4px;margin-right:auto;padding:5px;background:var(--control-panel);border-radius:var(--gramly-radius-control,12px)}
+.pulse-products button{position:relative;flex:1;white-space:nowrap;border:0;border-radius:9px;background:transparent;color:var(--control-muted);padding:11px 18px;min-height:44px;cursor:pointer;font-size:14px;font-weight:600}
+.pulse-products button[aria-pressed=true]{color:var(--text)}
 .pulse-products button[aria-pressed=true]:before{content:"";display:inline-block;width:6px;height:6px;border-radius:50%;background:var(--control-acid);margin-right:8px;vertical-align:2px}
 .pulse-toolbar .period-control{margin:0}.pulse-range{margin:0;color:var(--control-muted);font-size:12px;line-height:1.5}
-.pulse-panel{padding:24px;background:var(--control-panel);border:1px solid var(--control-line);border-radius:16px;min-width:0}
-.pulse-panel>header{display:flex;align-items:baseline;justify-content:space-between;gap:16px;margin-bottom:24px}
-.pulse-panel h2{font-size:22px;font-weight:600;letter-spacing:-.025em}.pulse-panel header small{color:var(--control-muted);font-size:11px;text-align:right}
-.pulse-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:24px;margin-bottom:26px}
+.pulse-panel{padding:28px;background:var(--control-panel);border:1px solid var(--control-line);border-radius:var(--gramly-radius-card,20px);min-width:0}
+.pulse-panel>header{display:flex;align-items:baseline;justify-content:space-between;gap:16px;margin-bottom:26px}
+.pulse-panel h2{font-size:21px;font-weight:600;letter-spacing:-.025em}.pulse-panel header small{color:var(--control-muted);font-size:11px;text-align:right;font-variant-numeric:tabular-nums}
+.pulse-kpis{display:grid;grid-template-columns:repeat(auto-fit,minmax(135px,1fr));gap:28px;margin-bottom:28px}
 .pulse-kpi{display:grid;align-content:start;gap:9px;min-width:0}.pulse-kpi>span{font-size:12px;color:var(--control-muted);line-height:1.5}
-.pulse-kpi strong{font:600 30px/1.15 Manrope,Onest,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:-.025em}
+.pulse-kpi strong{font:500 32px/1.15 Manrope,Onest,sans-serif;font-variant-numeric:tabular-nums;letter-spacing:-.025em}
 .pulse-kpi small{min-height:16px;line-height:1.5;color:var(--control-muted);font-size:11px}.pulse-note,.pulse-empty{color:var(--control-muted);font-size:12px;line-height:1.6;margin:12px 0}
-.pulse-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:20px}
+.pulse-columns{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:24px}
 .pulse-chart{min-width:0;margin-top:24px}.pulse-chart h3{font:500 14px/1.5 Onest,sans-serif;margin-bottom:12px;letter-spacing:0}.pulse-chart h3 small{color:var(--control-muted)}
 .pulse-chart-frame{position:relative}.pulse-chart svg{display:block;width:100%;overflow:visible}.pulse-chart svg text{font:11px Onest,sans-serif;fill:var(--control-muted)}
 .pulse-grid{stroke:var(--control-line);stroke-width:1;vector-effect:non-scaling-stroke}.pulse-line{fill:none;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;vector-effect:non-scaling-stroke}
@@ -30,20 +30,35 @@
 .pulse-chart details{font-size:12px;color:var(--control-muted);border-top:1px solid var(--control-line)}.pulse-chart summary{cursor:pointer;min-height:44px;padding:13px 0;width:fit-content}
 .pulse-table-scroll{max-height:260px;overflow:auto;scrollbar-gutter:stable}.pulse-chart table{width:100%;border-collapse:collapse;font-variant-numeric:tabular-nums}
 .pulse-chart th,.pulse-chart td{padding:10px 8px;text-align:right;border-bottom:1px solid var(--control-line);font-size:12px;white-space:nowrap}.pulse-chart th:first-child{text-align:left;font-weight:400}
-.pulse-health-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.pulse-health{padding:18px;border-radius:12px;background:var(--control-panel-2);min-width:0}
+.pulse-health-grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px}.pulse-health{padding:22px;border-radius:16px;background:var(--control-panel-2);border:1px solid var(--control-line);min-width:0}
 .pulse-health>h3{font:500 13px/1.5 Onest,sans-serif;letter-spacing:0}.pulse-health>strong{display:block;font:600 26px/1.3 Manrope,sans-serif;margin:10px 0}.pulse-health>strong small{font:500 12px Onest,system-ui,sans-serif;color:var(--control-muted)}
 .pulse-health-status{display:block;min-height:17px;color:var(--control-muted);font-size:11px}.pulse-health.bad>strong,.pulse-health.bad>.pulse-health-status{color:var(--coral)}.pulse-health.unknown>strong{color:var(--control-muted)}
 .pulse-health .pulse-chart{margin-top:16px}.pulse-health .pulse-chart>h3{display:none}.pulse-health .pulse-chart svg text{font-size:18px}
-.pulse-links{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.pulse-jump{border:1px solid var(--control-line);border-radius:16px;background:var(--control-panel);color:var(--text);text-align:left;padding:20px;cursor:pointer;min-height:158px;transition:background 180ms,border-color 180ms}
-.pulse-jump>span{display:flex;justify-content:space-between;gap:12px}.pulse-jump i{font-style:normal;color:var(--control-muted);font-size:18px}.pulse-jump:hover{background:var(--control-panel-2);border-color:var(--control-muted)}.pulse-jump:hover i{color:var(--control-acid)}
-.pulse-contacts{display:grid;grid-template-columns:1fr 1.5fr;align-items:center;gap:32px}.pulse-contacts>.pulse-kpi strong{font-size:clamp(42px,4vw,62px);color:var(--control-acid);letter-spacing:-.04em;line-height:1.1}
-.pulse-contact-detail{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px}.pulse-contact-detail strong{font-size:25px}
+.pulse-links{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}.pulse-jump{border:1px solid var(--control-line);border-radius:var(--gramly-radius-card,20px);background:var(--control-panel);color:var(--text);text-align:left;padding:24px;cursor:pointer;min-height:158px;transition:background var(--gramly-motion,200ms),border-color var(--gramly-motion,200ms),transform var(--gramly-motion,200ms),box-shadow var(--gramly-motion,200ms)}
+.pulse-jump>span{display:flex;justify-content:space-between;gap:12px}.pulse-jump i{font-style:normal;color:var(--control-muted);font-size:18px}.pulse-jump:hover{background:var(--control-panel-2);border-color:color-mix(in srgb,var(--control-acid) 40%,var(--control-line));transform:translateY(-2px);box-shadow:0 8px 20px #0002}.pulse-jump:hover i{color:var(--control-acid);transform:translate(2px,-2px)}.pulse-jump i{transition:transform var(--gramly-motion,200ms),color var(--gramly-motion,200ms)}.pulse-jump:active{transform:translateY(0)}
+.pulse-contacts{display:grid;grid-template-columns:1fr 1.5fr;align-items:center;gap:36px;padding:6px 0}.pulse-contacts>.pulse-kpi strong{font-size:clamp(44px,4.4vw,68px);color:var(--control-acid);letter-spacing:-.04em;line-height:1.1}
+.pulse-contact-detail{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px}.pulse-contact-detail strong{font-size:27px}
 .pulse-activation{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:16px;list-style:none;padding:0;margin:24px 0 0}
 .pulse-activation li{position:relative;display:grid;align-content:start;gap:10px;min-width:0}.pulse-activation li:not(:last-child):after{content:"";position:absolute;left:42px;right:-8px;top:15px;height:1px;background:var(--control-line)}
 .pulse-activation-node{display:grid;place-items:center;width:30px;height:30px;border-radius:50%;background:var(--control-panel-2);border:1px solid var(--control-line);color:var(--cyan);font-size:11px}
 .pulse-activation strong{font:600 26px Manrope,Onest,sans-serif;font-variant-numeric:tabular-nums}.pulse-activation li>span:last-child{font-size:12px;line-height:1.5;color:var(--control-muted)}
-.pulse-loading{min-height:300px;display:flex;align-items:center;justify-content:center;gap:12px;border-radius:16px;background:var(--control-panel);color:var(--control-muted);font-size:14px}
+.pulse-loading{min-height:300px;display:flex;align-items:center;justify-content:center;gap:12px;border-radius:var(--gramly-radius-card,20px);background:var(--control-panel);color:var(--control-muted);font-size:14px;border:1px solid var(--control-line)}
 .product-pulse button:focus-visible,.pulse-chart summary:focus-visible{outline:2px solid var(--cyan);outline-offset:4px}
-@media(max-width:1200px){.pulse-columns{grid-template-columns:1fr}.pulse-contacts{grid-template-columns:1fr}.pulse-contact-detail{gap:20px}}
+@media(max-width:1200px){.pulse-columns{grid-template-columns:1fr}.pulse-contacts{grid-template-columns:1fr}.pulse-contact-detail{gap:24px}}
 @media(max-width:680px){.pulse-toolbar{gap:12px}.pulse-panel{padding:18px}.pulse-panel>header{align-items:start;flex-direction:column;gap:8px}.pulse-panel header small{text-align:left}.pulse-panel h2{font-size:20px}.pulse-kpis{grid-template-columns:1fr 1fr;gap:22px}.pulse-health-grid{grid-template-columns:1fr}.pulse-links{grid-template-columns:1fr;gap:12px}.pulse-jump{grid-template-columns:1fr auto;min-height:108px;gap:10px 16px}.pulse-jump strong{grid-column:2;grid-row:1/3;align-self:center;font-size:28px}.pulse-jump i{display:none}.pulse-contact-detail{grid-template-columns:1fr 1fr}.pulse-contacts{gap:26px}.pulse-activation{grid-template-columns:1fr;gap:18px}.pulse-activation li{grid-template-columns:30px 1fr auto;align-items:center;gap:12px}.pulse-activation li strong{grid-column:3;grid-row:1}.pulse-activation li>span:last-child{grid-column:2;grid-row:1}.pulse-activation li:not(:last-child):after{left:14px;top:32px;bottom:-18px;width:1px;height:auto;right:auto}.pulse-chart svg text,.pulse-health .pulse-chart svg text{font-size:26px}}
 @media(prefers-reduced-motion:reduce){.pulse-jump{transition:none}}
+
+.pulse-products button{transition:background var(--gramly-motion,200ms),color var(--gramly-motion,200ms),box-shadow var(--gramly-motion,200ms)}
+.pulse-products button:hover:not([aria-pressed=true]){color:var(--text);background:var(--control-panel-2)}
+.pulse-products button:nth-child(2)[aria-pressed=true]:before{background:var(--cyan)}
+.pulse-contact-detail{border-left:1px solid var(--control-line);padding-left:32px}
+.pulse-panel>header h2{display:flex;align-items:center;gap:10px}
+.pulse-panel>header h2:before{content:"";width:4px;height:16px;border-radius:4px;background:color-mix(in srgb,var(--control-acid) 65%,var(--control-panel));flex-shrink:0}
+@media(max-width:1200px){.pulse-contact-detail{border-left:0;border-top:1px solid var(--control-line);padding:24px 0 0}}
+@media(max-width:680px){.product-pulse{gap:18px}.pulse-products{width:100%;justify-content:stretch;margin-right:0}.pulse-products button{flex:1;padding-inline:14px}.pulse-toolbar>.button{margin-left:auto}.pulse-panel{padding:20px}.pulse-panel h2{font-size:20px}.pulse-kpi strong{font-size:30px}.pulse-contact-detail strong{font-size:25px}.pulse-contacts>.pulse-kpi strong{font-size:48px}.pulse-jump{padding:20px}.pulse-contact-detail{padding-top:20px}}
+@media(prefers-reduced-motion:reduce){.pulse-jump:hover{transform:none}.pulse-jump:hover i{transform:none}.pulse-jump i,.pulse-products button{transition:none}}
+
+/* 21st.dev ruixen.ui Badge Tabs active-pill, adapted to existing CSS and controls. */
+.pulse-products:before{content:"";position:absolute;z-index:-1;inset:5px auto 5px 5px;width:calc((100% - 14px)/2);border-radius:9px;background:var(--control-panel-2);box-shadow:0 2px 8px #0002,inset 0 0 0 1px var(--control-line);transition:transform 240ms cubic-bezier(.2,.8,.2,1)}
+.pulse-products.is-view:before{transform:translateX(calc(100% + 4px))}
+@media(prefers-reduced-motion:reduce){.pulse-products:before{transition:none}}

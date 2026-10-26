@@ -20,21 +20,23 @@
   <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Gramly","applicationCategory":"BusinessApplication","operatingSystem":"Telegram","url":"https://gramly.tech/","description":"Приветствия и аналитика Telegram-каналов через Gramly Hello и Gramly View."}</script>
 </head>
 <body class="landing-page gramly-home">
+  <a class="landing-skip" href="#main-content">Перейти к содержимому</a>
   <header class="landing-header" data-landing-nav>
     <nav class="g-container landing-header__inner" aria-label="Основная навигация">
       <a class="landing-brand" href="#top" aria-label="Gramly, на главную"><span aria-hidden="true">G/</span><strong>gramly</strong><small>telegram tools</small></a>
-      <div class="landing-header__links" data-nav-links>
+      <div class="landing-header__links" id="landing-menu" data-nav-links>
         <a href="#hello">Hello</a><a href="#view">View</a><a href="#how">Как работает</a><a href="#prices">Цены</a><a href="#learn">Обучение</a><a href="#faq">FAQ</a>
         <a class="landing-button landing-button--lime landing-header__mobile-cta" href="#choose">Выбрать продукт</a>
       </div>
       <div class="landing-header__actions">
         <a class="landing-button landing-button--lime" href="#choose">Открыть Gramly <span aria-hidden="true">↘</span></a>
-        <button class="landing-header__toggle" data-nav-toggle type="button" aria-label="Открыть меню" aria-expanded="false"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
+        <button class="landing-header__toggle" data-nav-toggle type="button" aria-label="Открыть меню" aria-expanded="false" aria-controls="landing-menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
       </div>
     </nav>
   </header>
 
   <main id="top">
+    <span id="main-content" tabindex="-1"></span>
     <section class="gramly-hero" aria-labelledby="hero-title">
       <div class="g-container hero-composition">
         <div class="gramly-hero__copy">
@@ -47,13 +49,15 @@
           </div>
         </div>
         <div class="mascot-stage" data-brand-stage>
+          <div class="hero-scene__heading" aria-hidden="true"><span>Ваш канал в Telegram</span><span><i></i> Hello подключён</span></div>
+          <svg class="hero-signal" data-hero-signal aria-hidden="true" fill="none"><path class="hero-signal__track"/><path class="hero-signal__beam"/></svg>
+          <div class="hero-join" data-signal-from aria-hidden="true"><span class="hero-avatar">М</span><span><strong>Мария хочет вступить</strong><small>Новый читатель вашего канала</small></span><span class="hero-join__arrow">↘</span></div>
           <div class="mascot-art" data-mascot-art data-animation-src="{% static 'brand/crocosaurus-wave.json' %}" role="img" aria-label="Крокодил Crocosaurus — маскот Gramly">
             <img class="mascot-poster" data-mascot-poster src="{% static 'brand/crocosaurus-wave.png' %}" width="512" height="512" alt="" fetchpriority="high">
             <div class="mascot-animation" data-mascot-animation aria-hidden="true" hidden></div>
           </div>
-          <div class="mascot-caption mascot-caption--hello" aria-hidden="true"><i></i> HELLO <span>личное сообщение</span></div>
-          <div class="mascot-caption mascot-caption--view" aria-hidden="true"><i></i> VIEW <span>ясная картина</span></div>
-          <p class="mascot-stage__label" aria-hidden="true">ВАШ КАНАЛ В ХОРОШИХ ЛАПАХ</p>
+          <div class="hero-message" data-signal-to aria-hidden="true"><div class="hero-message__heading"><span class="hero-avatar hero-avatar--hello">G/</span><span><strong>Ваш канал</strong><small>Личное сообщение от бота</small></span><span class="hero-message__check">✓✓</span></div><p>Привет, Мария!<br>Рады, что вы теперь с нами <span>✦</span></p><span class="hero-message__action">Заглянуть в канал <i>↗</i></span></div>
+          <p class="mascot-stage__label" aria-hidden="true">ОТ ЗАЯВКИ — К ПЕРВОМУ ЗНАКОМСТВУ</p>
         </div>
       </div>
       <div class="capability-strip"><div class="g-container"><span>Внутри Telegram</span><span>Ваш бот. Ваш канал.</span><span>Настройка без кода</span><a href="#prices">Начать бесплатно ↘</a></div></div>
@@ -81,9 +85,9 @@
         </div>
       </div>
       <div class="g-container product-facts" aria-label="Возможности Gramly Hello">
-        <article><b>01</b><h3>Приветствие в вашем ритме</h3><p>В приветствии — до 5 сообщений на Free и до 10 на Business. Задержки считаются по общей временной линии.</p></article>
-        <article><b>02</b><h3>Медиа и кнопки как в Telegram</h3><p>Форматирование, альбомы, Premium-эмодзи, link preview и отдельный цвет каждой кнопки.</p></article>
-        <article><b>03</b><h3>Аудитория вашего бота</h3><p>Личные запуски собираются в базу. Проверку новых подписчиков можно включить в настройках бота.</p></article>
+        <article><b>HELLO · ЦЕПОЧКА</b><h3>Приветствие в вашем ритме</h3><p>В приветствии — до 5 сообщений на Free и до 10 на Business. Задержки считаются по общей временной линии.</p></article>
+        <article><b>HELLO · РЕДАКТОР</b><h3>Медиа и кнопки как в Telegram</h3><p>Форматирование, альбомы, Premium-эмодзи, link preview и отдельный цвет каждой кнопки.</p></article>
+        <article><b>HELLO · БАЗА</b><h3>Аудитория вашего бота</h3><p>Личные запуски собираются в базу. Проверку новых подписчиков можно включить в настройках бота.</p></article>
       </div>
     </section>
 
@@ -101,9 +105,9 @@
         </div>
       </div>
       <div class="g-container product-facts product-facts--dark" aria-label="Возможности Gramly View">
-        <article><b>01</b><h3>Один канал или сеть</h3><p>До 20 ссылок за запрос, удаление повторов и частичный результат, если один канал недоступен.</p></article>
-        <article><b>02</b><h3>Понятная методика</h3><p>Максимальный охват поста за 24, 48 и 72 часа, ER и покрытие без выдуманных данных.</p></article>
-        <article><b>03</b><h3>Отчёт, который можно отправить</h3><p>Карточка канала, PNG сетки, топ публикаций, коллекции и ежедневный мониторинг.</p></article>
+        <article><b>VIEW · МАСШТАБ</b><h3>Один канал или сеть</h3><p>До 20 ссылок за запрос, удаление повторов и частичный результат, если один канал недоступен.</p></article>
+        <article><b>VIEW · МЕТОДИКА</b><h3>Понятная методика</h3><p>Максимальный охват поста за 24, 48 и 72 часа, ER и покрытие без выдуманных данных.</p></article>
+        <article><b>VIEW · РЕЗУЛЬТАТ</b><h3>Отчёт, который можно отправить</h3><p>Карточка канала, PNG сетки, топ публикаций, коллекции и ежедневный мониторинг.</p></article>
       </div>
     </section>
 
@@ -130,7 +134,7 @@
     <section class="learning-section" id="learn">
       <div class="g-container">
         <div class="section-heading section-heading--split"><div><p class="eyebrow">GRAMLY ACADEMY</p><h2 data-reveal>Одно действие.<br>Один короткий урок.</h2></div><p>От подключения бота до первого приветствия. 14 коротких уроков на реальных экранах Hello.</p></div>
-        {% with first=learning_videos.0 %}<div class="lesson-library" aria-label="Видеообучение Gramly" data-learning-library><article class="lesson-stage"><video controls playsinline preload="metadata" poster="{% static 'learning/'|add:first.slug|add:'.jpg' %}" aria-label="{{ first.title }}" data-learning-player><source src="{% static 'learning/'|add:first.slug|add:'.mp4' %}" type="video/mp4">Ваш браузер не поддерживает встроенное видео.</video><div><b data-learning-number>{{ first.number }} · УРОК</b><h3 data-learning-title>{{ first.title }}</h3><em data-learning-duration>{{ first.duration_seconds }} сек.</em><p>Показываем реальные экраны и один законченный сценарий за ролик.</p></div></article><aside class="lesson-route" aria-label="Список уроков">{% for chapter in learning_chapters %}<section><h3>{{ chapter.title }}</h3>{% for lesson in chapter.videos %}<button type="button" class="{% if lesson.number == first.number %}is-active{% endif %}" data-learning-lesson data-src="{% static 'learning/'|add:lesson.slug|add:'.mp4' %}" data-poster="{% static 'learning/'|add:lesson.slug|add:'.jpg' %}" data-number="{{ lesson.number }}" data-title="{{ lesson.title }}" data-duration="{{ lesson.duration_seconds }}"><i>{{ lesson.number }}</i><span><b>{{ lesson.title }}</b><small>{{ lesson.duration_seconds }} сек.</small></span></button>{% endfor %}</section>{% endfor %}</aside></div>{% endwith %}
+        {% with first=learning_videos.0 %}<div class="lesson-library" aria-label="Видеообучение Gramly" data-learning-library><article class="lesson-stage"><video controls playsinline preload="metadata" poster="{% static 'learning/'|add:first.slug|add:'.jpg' %}" aria-label="{{ first.title }}" data-learning-player><source src="{% static 'learning/'|add:first.slug|add:'.mp4' %}" type="video/mp4">Ваш браузер не поддерживает встроенное видео.</video><div><b data-learning-number>{{ first.number }} · УРОК</b><h3 data-learning-title>{{ first.title }}</h3><em data-learning-duration>{{ first.duration_seconds }} сек.</em><p data-learning-feedback role="status">Показываем реальные экраны и один законченный сценарий за ролик.</p><button type="button" class="lesson-retry landing-button landing-button--outline" data-learning-retry hidden>Повторить загрузку</button></div></article><aside class="lesson-route" aria-label="Список уроков">{% for chapter in learning_chapters %}<section><h3>{{ chapter.title }}</h3>{% for lesson in chapter.videos %}<button type="button" class="{% if lesson.number == first.number %}is-active{% endif %}" data-learning-lesson data-src="{% static 'learning/'|add:lesson.slug|add:'.mp4' %}" data-poster="{% static 'learning/'|add:lesson.slug|add:'.jpg' %}" data-number="{{ lesson.number }}" data-title="{{ lesson.title }}" data-duration="{{ lesson.duration_seconds }}"><i>{{ lesson.number }}</i><span><b>{{ lesson.title }}</b><small>{{ lesson.duration_seconds }} сек.</small></span></button>{% endfor %}</section>{% endfor %}</aside></div>{% endwith %}
       </div>
     </section>
 

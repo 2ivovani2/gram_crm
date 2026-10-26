@@ -183,8 +183,12 @@ for (const width of [390, 430, 1440])
         animations: "disabled",
       });
     await page.getByRole("button", { name: "К каталогу", exact: true }).click();
-    page.on("dialog", (dialog) => dialog.accept());
     await page.getByRole("button", { name: "Убрать из каталога" }).click();
+    const confirmation = page.getByRole("dialog", {name:"Убрать шаблон из каталога?"});
+    await expect(confirmation).toBeVisible();
+    expect(items[0].is_active).toBe(true);
+    await expect(confirmation.getByRole("button", {name:"Отмена",exact:true})).toBeFocused();
+    await confirmation.getByRole("button", {name:"Убрать из каталога",exact:true}).click();
     await expect(page.getByRole("status").filter({ hasText: "Шаблон скрыт" })).toContainText(
       "Клиентские копии сохранены",
     );

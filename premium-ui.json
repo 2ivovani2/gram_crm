@@ -1,0 +1,34 @@
+{
+  "profile": "product-admin",
+  "sourceRoots": [
+    "frontend/welcome/src"
+  ],
+  "locale": "ru-RU",
+  "canonicalMap": "UX-CONTRACT.md",
+  "requiredCapabilities": [
+    "Select/Listbox",
+    "Date",
+    "Form",
+    "Scrollbar",
+    "Toast",
+    "CRUD"
+  ],
+  "ownership": {
+    "Select/Listbox": "native",
+    "Date": "native"
+  },
+  "requiredCommands": [
+    "typecheck",
+    "build",
+    "browser"
+  ],
+  "commands": {
+    "typecheck": "npx tsc --noEmit -p frontend/welcome/tsconfig.json",
+    "build": "npm run build",
+    "browser": "WELCOME_CATALOG_TEST_URL=http://127.0.0.1:5191 npx playwright test frontend/tests/welcome-editor.spec.js frontend/tests/welcome-admin-catalog.spec.js frontend/tests/welcome-admin-dashboard.spec.js frontend/tests/welcome-audience.spec.js --project=chromium --workers=2"
+  },
+  "evidence": {
+    "crudFullFlow": "frontend/tests/welcome-editor.spec.js",
+    "failurePaths": "frontend/tests/welcome-audience.spec.js"
+  }
+}

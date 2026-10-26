@@ -58,6 +58,9 @@
 | Form | `ChainComposer`, `RichEditor`, `DelayField` and shared media/keyboard controls | Existing template editor | chain / advertising (one logical message with up to three files, delay after welcome) | welcome-admin-advertising.spec.js, welcome-admin-catalog.spec.js |
 | Select/Listbox | Native HTML select | Existing template and keyboard editors | statistics period / keyboard action | browser keyboard and editor tests |
 | CRUD | `adminApi`, revision checks and `ExitDialog` | Admin template workflow and API contracts | create / edit / conflict / leave | welcome-admin-advertising.spec.js and PostgreSQL conflict tests |
+| Date | Native date/datetime-local input | Current scheduling API timezone contract | Platform calendar and geometry | Audience/admin keyboard and narrow tests |
+| Scrollbar | Application styles.css and scoped marketing baseline | DESIGN.md runtime tokens | Global inherited base and stable table overflow | Computed-style browser checks |
+| Toast | Existing app status and inline live regions | Current request state owners | success / error / stale / retry | Editor/audience/admin failure-path tests |
 
 ## Product overview
 
@@ -98,3 +101,16 @@
 - Wallet subscriptions default to renewal enabled on explicit purchase confirmation. First attempt is due at period end, retries are hourly, and the original deadline is period end plus 72 hours. Disabling preserves paid access and stops future attempts. An old consent replay cannot undo a later cancellation.
 - Bot and Mini App show the same renewal setting. Other payment methods and administrator subscription changes cancel the previous wallet schedule. Business+ keeps its existing manager workflow.
 - Elevated owner/Authentik administrators may adjust the wallet only after entering a reason and confirming the amount. A changed balance requires renewed confirmation. Internal compensation also reverses the original paid payment and referral commission; it does not send an external transfer or silently change paid access.
+
+## Canonical UI Map — refreshed product surfaces
+
+| Capability | Canonical owner | Source of truth | Allowed variants | Verification |
+|---|---|---|---|---|
+| Select/Listbox | Native HTML select | Existing editor and billing controls | OS-owned popup; labels and selected values follow Russian product copy | Welcome browser regression suites and open-popup keyboard checks |
+| Date | Native HTML date/datetime-local input | Existing scheduling and admin filters | Platform-owned calendar and geometry; serialized values retain current API timezone contract | Audience/admin narrow and keyboard checks |
+| Form | Lumen fields and existing submit handlers | API validation and inline messages | save / filter / financial review, all preserving entered data | Catalog, wallet and channel-approval tests |
+| Scrollbar | Application styles.css / scoped marketing baseline | DESIGN.md runtime tokens | inherited base, stable table overflow | Desktop/mobile computed-style checks |
+| Toast | Existing app status and inline live regions | Existing request state owners | success / error / stale / retry | Editor, audience and admin failure-path tests |
+| CRUD | Existing API clients, revisions and ExitDialog | Domain contracts and shared draft revision checks | save / cancel / confirm / conflict / retry | Welcome browser regression suite |
+
+The shared ExitDialog has a two-action confirmation variant as well as the existing unsaved-edit variant. Both focus the safe action first, contain keyboard focus, respect pending state and restore the trigger on close. Financial confirmation retains server validation, reason, amount and balance-revision checks. The native select/calendar choice preserves the established product behavior; the application does not claim to style the platform popup.

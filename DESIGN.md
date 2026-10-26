@@ -1,3 +1,24 @@
+---
+version: alpha
+colors:
+  ink: "#070908"
+  surface: "#111411"
+  paper: "#F0EEE4"
+  primary: "#DDF45B"
+  info: "#55CFE8"
+typography:
+  body:
+    fontFamily: "Onest, sans-serif"
+  display:
+    fontFamily: "Manrope, sans-serif"
+rounded:
+  card: "20px"
+  control: "12px"
+spacing:
+  rhythm: "8px"
+  section: "32px"
+---
+
 # Gramly product design
 
 Gramly helps a channel owner welcome a new Telegram participant. Every screen should make the next useful action obvious and keep the actual Telegram message visible.
@@ -28,3 +49,9 @@ Gramly helps a channel owner welcome a new Telegram participant. Every screen sh
 The landing uses the approved animated Crocosaurus mascot, a strong typographic opening and distinct product accents: lime for Hello, cyan for View. Working interfaces use opaque surfaces and restrained 160–240 ms feedback. Admin and Mini App styles are scoped separately; shared palette tokens live in `frontend/welcome/src/gramly-theme.css`.
 
 The Mini App follows Telegram's theme, including theme changes while open. Graphs use bars for daily volume, stacked bars for outcomes and lines with thresholds for technical latency. Different units have separate scales. The five activation steps describe current owner status, not measured conversion.
+
+## Component and token ownership
+
+The runtime palette remains canonical in `frontend/welcome/src/gramly-theme.css`; product CSS aliases consume these variables. Marketing uses the existing public token stylesheet. Onest owns interface text and Manrope owns headings. The refresh changes composition and spacing rather than the palette. Admin uses a compact grouped rail and quieter workspace panels; Mini App uses an inset five-destination navigation dock and a connected activation rail. Public pages retain the illustrated join-to-greeting scene.
+
+21st supplies two inspected patterns: Klyv Animated Beam for measured landing connectors, and Badge Tabs (catalog item7885) for the moving active indicator. Their adaptations use existing GSAP/CSS/React; no animation dependency is added. Motion lasts160–240ms for interaction feedback, pauses off-screen for the public scene, and becomes static under reduced motion. Source provenance is retained with the adapted component.

@@ -1,5 +1,6 @@
 import React, {useEffect, useRef, useState} from "react";
 import {adminApi, requestId} from "./api";
+import {adminFormError} from "./admin-form";
 
 type Operation = {id:string;owner_id:number;kind:string;status:string;amount:string;description:string;activation:string;error:string;created_at:string};
 type Account = {balance:string;journal_balance:string;can_adjust:boolean;items:Operation[];has_more:boolean};
@@ -25,9 +26,10 @@ export function AdminWallet({ownerId}:{ownerId?:number}) {
   useEffect(()=>{void load();setReview(false)},[owner,page,filter]);
   useEffect(()=>{if (!ownerId) adminApi<{items:Operation[]}>("/wallet/incidents").then(r=>setIncidents(r.items)).catch(e=>setError(e.message))},[ownerId]);
   const reset = () => {setReview(false);key.current=requestId()};
-  const submit = async (event:React.FormEvent) => {
+  const submit = async (event:React.FormEvent<HTMLFormElement>) => {
     event.preventDefault();
-    if (!data) return;
+    if (!data||busy) return;
+    const invalid=adminFormError(event.currentTarget);if(invalid){setError(invalid);return;}
     if (!review) {setReview(true);return;}
     setBusy(true);setError("");
     try {
@@ -45,12 +47,12 @@ export function AdminWallet({ownerId}:{ownerId?:number}) {
       {data.items.map(op=><div className="audit-row" key={op.id}><b>{kinds[op.kind]} · {op.amount} USDT · {states[op.status]}</b><span>{new Date(op.created_at).toLocaleString()} · {op.description}</span><small>{op.id}{op.activation==="review"?" · передано на проверку":""}{op.error?` · ${op.error}`:""}</small></div>)}
       {!data.items.length && <p>Операций пока нет.</p>}
       <div className="pagination"><button disabled={!page} onClick={()=>setPage(page-1)}>Назад</button><span>{page+1}</span><button disabled={!data.has_more} onClick={()=>setPage(page+1)}>Дальше</button></div>
-      {data.can_adjust && <form onSubmit={submit}><h4>Корректировка с аудитом</h4>
+      {data.can_adjust && <form noValidate onSubmit={submit}><h4>Корректировка с аудитом</h4>
         <label>Тип<select value={kind} disabled={busy||review} onChange={e=>{setKind(e.target.value);reset()}}><option value="admin_adjustment">Корректировка</option><option value="refund">Возврат на баланс USDT</option><option value="reversal">Компенсация</option></select></label>
         {kind!=="admin_adjustment" && <p>Компенсация меняет внутренний баланс USDT и отключает автопродление оплаченной услуги. Доступ регулируется отдельно в разделе подписки. Внешний перевод не выполняется.</p>}
         {kind!=="admin_adjustment" && <label>UUID исходной операции<input required value={original} disabled={busy||review} onChange={e=>{setOriginal(e.target.value);reset()}}/></label>}
         <label>Изменение USDT (минус — уменьшить)<input required pattern="-?[0-9]+([.,][0-9]{1,2})?" value={amount} disabled={busy||review} onChange={e=>{setAmount(e.target.value.replace(",","."));reset()}}/></label>
-        <label>Причина<textarea required maxLength={500} value={reason} disabled={busy||review} onChange={e=>{setReason(e.target.value);reset()}}/></label>
+        <label>Причина<textarea className="resize-none" required maxLength={500} value={reason} disabled={busy||review} onChange={e=>{setReason(e.target.value);reset()}}/></label>
         {review && <p role="status">Подтвердите изменение <b>{amount} USDT</b> для пользователя №{owner}. Текущий баланс {data.balance} USDT. Причина: {reason}</p>}
         <button className="button acid" disabled={busy}>{busy?"Применяем…":review?"Подтвердить корректировку":"Проверить корректировку"}</button>
         {review && <button type="button" disabled={busy} onClick={reset}>Вернуться к редактированию</button>}
