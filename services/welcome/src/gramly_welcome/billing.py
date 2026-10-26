@@ -158,6 +158,7 @@ async def reconcile_one_expired_payment(
         select(Payment)
         .where(
             Payment.status == "created",
+            Payment.provider != "wallet",
             Payment.expires_at <= now,
             or_(Payment.reconcile_after.is_(None), Payment.reconcile_after <= now),
         )
@@ -227,6 +228,7 @@ async def purge_one_terminal_payment(session: AsyncSession) -> str | None:
         select(Payment)
         .where(
             Payment.status.in_(("expired", "failed")),
+            Payment.provider != "wallet",
             Payment.expires_at <= cutoff,
             ~exists(
                 select(FinancialLedgerEntry.id).where(
@@ -267,6 +269,12 @@ async def verify_and_settle_crypto_invoice(
     invoice: CryptoInvoice | None = None,
 ) -> SettlementResult:
     invoice = invoice or await client.get_invoice(invoice_id)
+    if invoice.invoice_id != invoice_id:
+        raise FinanceError("Invoice reference mismatch")
+    if invoice.payload.startswith("wallet:"):
+        from .wallet import settle_top_up
+        await settle_top_up(session, invoice)
+        return SettlementResult(0, False, Decimal("0.00"))
     if invoice.status != "paid" or invoice.currency_type != "fiat":
         raise FinanceError("Invoice is not a paid fiat invoice")
     token = payment_token_from_payload(invoice.payload)

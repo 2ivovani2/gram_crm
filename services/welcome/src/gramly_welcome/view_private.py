@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+import logging
 import re
 from datetime import UTC, datetime
 from hashlib import sha256
+from typing import Any
 
 from sqlalchemy import select
 from telethon import functions, types, utils
@@ -15,10 +17,11 @@ from telethon.errors import (
     InviteRequestSentError,
 )
 
+from . import view_analysis
 from .config import get_settings
 from .crypto import TokenKeyring
 from .db import session_factory
-from .models import ViewChannelSnapshot, ViewMtprotoAccount, ViewPrivateChannel
+from .models import EventLog, ViewChannelSnapshot, ViewMtprotoAccount, ViewPrivateChannel, ViewUserState
 from .view_collector import collect_one
 from .view_pool import ViewPoolError, lease_account
 
@@ -36,6 +39,57 @@ class PrivateChannelError(ValueError):
     pass
 
 
+class JoinApprovalRequired(PrivateChannelError):
+    code = "join_approval_required"
+
+
+async def _import_channel(client: Any, invite_hash: str) -> object | None:
+    try:
+        result = await client(functions.messages.ImportChatInviteRequest(hash=invite_hash))
+    except InviteRequestSentError as exc:
+        raise JoinApprovalRequired("Для этой ссылки требуется одобрение администратора") from exc
+    return _joined_channel(result)
+
+
+async def _link_event(owner_id: int, event: str, fingerprint: str) -> bool:
+    """Product receipts contain no invitation, submitted text or Telegram payload."""
+    from sqlalchemy.dialects.postgresql import insert
+
+    try:
+        async with session_factory() as session, session.begin():
+            await session.execute(insert(ViewUserState).values(owner_id=owner_id).on_conflict_do_nothing())
+            state = await session.get(ViewUserState, owner_id, with_for_update=True)
+            if state is None:
+                return False
+            now = datetime.now(UTC)
+            waiting = state.private_link_waiting_since
+            current = view_analysis.observation.get()
+            context: dict[str, Any] = {"target_key": fingerprint}
+            if current:
+                context["update_id"] = current.update_id
+                if await session.scalar(select(EventLog.id).where(
+                    EventLog.owner_id == owner_id, EventLog.event_type == event,
+                    EventLog.context["update_id"].astext == str(current.update_id),
+                    EventLog.context["target_key"].astext == fingerprint,
+                ).limit(1)):
+                    return waiting is not None
+            if event == "private_link_join_approval_required" and waiting is None:
+                state.private_link_waiting_since = now
+            if event == "private_link_analysis_started":
+                context["replacement"] = waiting is not None
+                if waiting:
+                    context["replacement_wait_seconds"] = max(0, (now - waiting).total_seconds())
+            if event == "private_link_analysis_completed":
+                context["replacement"] = waiting is not None
+                state.private_link_waiting_since = None
+            session.add(EventLog(owner_id=owner_id, event_type=event,
+                                 message=event, context=context))
+            return waiting is not None
+    except Exception as exc:
+        logging.getLogger(__name__).warning("Private link event failed event=%s class=%s", event, type(exc).__name__)
+        return False
+
+
 def _joined_channel(result: object) -> object | None:
     # Telethon 1.45 wraps Updates in ChatInviteJoinResultOk.
     updates = getattr(result, "updates", result)
@@ -46,6 +100,8 @@ async def connect_private(owner_id: int, invite_hash: str) -> tuple[int, str, in
     if not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", invite_hash):
         raise PrivateChannelError("Ссылка-приглашение не распознана")
     fingerprint = sha256(invite_hash.encode("ascii")).hexdigest()
+    if await _link_event(owner_id, "private_link_received", fingerprint):
+        await _link_event(owner_id, "private_link_replacement_received", fingerprint)
     async with session_factory() as session:
         assigned = await session.scalar(select(ViewPrivateChannel.account_id).join(
             ViewMtprotoAccount, ViewMtprotoAccount.id == ViewPrivateChannel.account_id,
@@ -76,12 +132,8 @@ async def connect_private(owner_id: int, invite_hash: str) -> tuple[int, str, in
                 if paid:
                     raise PrivateChannelError("Платное приглашение не поддерживается. Пришлите обычную ссылку")
                 if requires_approval:
-                    raise PrivateChannelError("Нужно одобрение администратора канала. После одобрения повторите запрос")
-                try:
-                    result = await client(functions.messages.ImportChatInviteRequest(hash=invite_hash))
-                except InviteRequestSentError as exc:
-                    raise PrivateChannelError("Заявка на вступление отправлена. После одобрения повторите запрос") from exc
-                channel = _joined_channel(result)
+                    raise JoinApprovalRequired("Для этой ссылки требуется одобрение администратора")
+                channel = await _import_channel(client, invite_hash)
             if channel is None or not getattr(channel, "broadcast", False):
                 raise PrivateChannelError("Ссылка ведёт не на канал")
             channel_id = utils.get_peer_id(channel)
@@ -89,6 +141,7 @@ async def connect_private(owner_id: int, invite_hash: str) -> tuple[int, str, in
             raw_members = getattr(full.full_chat, "participants_count", None)
             members = int(raw_members) if raw_members is not None else None
             title = str(getattr(channel, "title", "Закрытый канал"))[:255]
+            await _link_event(owner_id, "private_link_analysis_started", fingerprint)
             await collect_one(client, channel, channel_id)
             observed = datetime.now(UTC)
             async with session_factory() as session, session.begin():
@@ -121,7 +174,11 @@ async def connect_private(owner_id: int, invite_hash: str) -> tuple[int, str, in
                     subscriber_count=members,
                     observed_at=observed,
                 ))
+            await _link_event(owner_id, "private_link_analysis_completed", fingerprint)
             return channel_id, title, members, observed
+    except JoinApprovalRequired:
+        await _link_event(owner_id, "private_link_join_approval_required", fingerprint)
+        raise
     except (InviteHashExpiredError, InviteHashInvalidError) as exc:
         raise PrivateChannelError("Ссылка истекла или отозвана. Отправьте новое приглашение") from exc
     except ViewPoolError as exc:

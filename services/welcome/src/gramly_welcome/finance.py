@@ -22,6 +22,8 @@ from .models import (
     ReferralCode,
     Subscription,
     SubscriptionReminder,
+    WalletAccount,
+    WalletRenewal,
     Withdrawal,
 )
 
@@ -222,6 +224,9 @@ async def settle_payment(
     exchange_rate_rub: Decimal | None,
     verified_payload: dict[str, object] | None = None,
 ) -> SettlementResult:
+    # All methods serialize with wallet purchases before locking payment/subscription.
+    await session.execute(select(WalletAccount.owner_id).join(Payment, Payment.owner_id == WalletAccount.owner_id)
+                          .where(Payment.id == payment_id).with_for_update(of=WalletAccount))
     payment = await session.scalar(
         select(Payment).where(Payment.id == payment_id).with_for_update().execution_options(populate_existing=True)
     )
@@ -239,6 +244,12 @@ async def settle_payment(
     elif payment.status != "created":
         raise FinanceError("Payment is not payable")
 
+    if payment.provider != "wallet":
+        renewal = await session.get(WalletRenewal, (payment.owner_id, payment.offer))
+        if renewal is not None and renewal.enabled:
+            from .wallet import toggle_renewal
+            await toggle_renewal(session, payment.owner_id, payment.offer, False,
+                                 f"external-payment:{payment.id}", commit=False)
     plan = await session.get(Plan, payment.plan_id)
     if plan is None or plan.slug != "business":
         raise FinanceError("Business plan is unavailable")
@@ -261,7 +272,7 @@ async def settle_payment(
     subscription = await session.scalar(
         select(Subscription).where(Subscription.owner_id == payment.owner_id).with_for_update().execution_options(populate_existing=True)
     )
-    if payment.period_days > 30 and subscription is not None and subscription.source == "telegram_stars" and subscription.auto_renew and subscription.external_reference:
+    if (payment.period_days > 30 or payment.provider == "wallet") and subscription is not None and subscription.source == "telegram_stars" and subscription.auto_renew and subscription.external_reference:
         from .models import StarsRenewalCancellation
         previous_payment = await session.scalar(select(Payment).where(
             Payment.provider == "telegram_stars", Payment.provider_invoice_id == subscription.external_reference

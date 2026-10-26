@@ -206,6 +206,7 @@ class ViewUserState(Base):
     report_channel_ids: Mapped[list[int]] = mapped_column(JSONB, default=list)
     report_key: Mapped[str] = mapped_column(String(16), default="")
     last_analysis_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    private_link_waiting_since: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
 
 
@@ -351,7 +352,7 @@ class Subscription(Base):
             name="ck_subscription_status",
         ),
         CheckConstraint(
-            "source IN ('free','crypto_pay','telegram_stars','manual')",
+            "source IN ('free','crypto_pay','telegram_stars','manual','wallet')",
             name="ck_subscription_source",
         ),
     )
@@ -662,7 +663,7 @@ class Payment(Base):
         UniqueConstraint("provider", "provider_invoice_id", name="uq_payment_provider_invoice"),
         UniqueConstraint("checkout_token", name="payment_checkout_token_key"),
         CheckConstraint(
-            "provider IN ('crypto_pay','telegram_stars','manual')", name="ck_payment_provider"
+            "provider IN ('crypto_pay','telegram_stars','manual','wallet')", name="ck_payment_provider"
         ),
         CheckConstraint(
             "status IN ('created','paid','expired','refunded','failed')", name="ck_payment_status"
@@ -1971,3 +1972,78 @@ class JobReceipt(Base):
     source_id: Mapped[int] = mapped_column(BigInteger)
     expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), index=True)
     __table_args__ = (Index("ix_job_receipt_source", "source_kind", "source_id", unique=True),)
+
+
+class WalletAccount(Base):
+    __tablename__ = "wallet_account"
+    __table_args__ = (CheckConstraint("balance >= 0", name="ck_wallet_nonnegative"),)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("owner.id", ondelete="RESTRICT"), primary_key=True)
+    balance: Mapped[Decimal] = mapped_column(Numeric(18, 2), default=Decimal("0.00"))
+
+
+class WalletOperation(Base):
+    __tablename__ = "wallet_operation"
+    __table_args__ = (
+        UniqueConstraint("owner_id", "idempotency_key", name="uq_wallet_operation_key"),
+        CheckConstraint("kind IN ('top_up','subscription_charge','service_charge','admin_adjustment','refund','reversal')", name="ck_wallet_operation_kind"),
+        CheckConstraint("status IN ('pending','succeeded','failed','reversed')", name="ck_wallet_operation_status"),
+        Index("ix_wallet_history", "owner_id", "created_at", "id"),
+        Index("ix_wallet_topup_pending", "checked_at", "created_at", postgresql_where=text("kind = 'top_up' AND status = 'pending'")),
+        Index("ix_wallet_activation_pending", "created_at", postgresql_where=text("activation = 'pending' AND status = 'succeeded'")),
+        Index("ix_wallet_charge_pending", "expires_at", postgresql_where=text("kind = 'subscription_charge' AND status = 'pending'")),
+    )
+    id: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("wallet_account.owner_id", ondelete="RESTRICT"))
+    idempotency_key: Mapped[str] = mapped_column(String(128))
+    kind: Mapped[str] = mapped_column(String(24))
+    amount: Mapped[Decimal] = mapped_column(Numeric(18, 2))
+    status: Mapped[str] = mapped_column(String(16), default="pending")
+    description: Mapped[str] = mapped_column(String(255), default="")
+    invoice_id: Mapped[str | None] = mapped_column(String(128), unique=True)
+    invoice_url: Mapped[str] = mapped_column(String(1024), default="")
+    payment_id: Mapped[int | None] = mapped_column(ForeignKey("payment.id", ondelete="RESTRICT"), unique=True)
+    snapshot: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    activation: Mapped[str] = mapped_column(String(16), default="")
+    error: Mapped[str] = mapped_column(String(128), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+
+
+class WalletEntry(Base):
+    __tablename__ = "wallet_entry"
+    __table_args__ = (
+        CheckConstraint("after_balance = before_balance + amount AND after_balance >= 0 AND amount <> 0", name="ck_wallet_entry_balance"),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    operation_id: Mapped[uuid.UUID] = mapped_column(ForeignKey("wallet_operation.id", ondelete="RESTRICT"), unique=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("wallet_account.owner_id", ondelete="RESTRICT"), index=True)
+    amount: Mapped[Decimal] = mapped_column(Numeric(18, 2))
+    before_balance: Mapped[Decimal] = mapped_column(Numeric(18, 2))
+    after_balance: Mapped[Decimal] = mapped_column(Numeric(18, 2))
+    actor: Mapped[str] = mapped_column(String(150), default="")
+    reason: Mapped[str] = mapped_column(String(500), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class WalletRenewal(Base):
+    __tablename__ = "wallet_renewal"
+    owner_id: Mapped[int] = mapped_column(ForeignKey("wallet_account.owner_id", ondelete="RESTRICT"), primary_key=True)
+    offer: Mapped[str] = mapped_column(String(24), primary_key=True)
+    months: Mapped[int] = mapped_column(Integer)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=True)
+    period_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    deadline: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    next_attempt: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    last_state: Mapped[str] = mapped_column(String(24), default="scheduled")
+
+
+class WalletConsent(Base):
+    __tablename__ = "wallet_consent"
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("wallet_account.owner_id", ondelete="RESTRICT"), index=True)
+    offer: Mapped[str] = mapped_column(String(24))
+    enabled: Mapped[bool] = mapped_column(Boolean)
+    source: Mapped[str] = mapped_column(String(128))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())

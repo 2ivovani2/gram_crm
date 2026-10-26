@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import uuid
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
@@ -7,7 +8,16 @@ from sqlalchemy import exists, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .models import FeatureFlag, Owner, OwnerNotification, Payment, Plan, PrivateSubscription, Subscription
+from .models import (
+    FeatureFlag,
+    Owner,
+    OwnerNotification,
+    Payment,
+    Plan,
+    PrivateSubscription,
+    Subscription,
+    WalletRenewal,
+)
 
 
 def business_access_condition(owner_id: Any, now: datetime) -> Any:
@@ -73,6 +83,9 @@ async def private_notices(session: AsyncSession, row: PrivateSubscription, event
         "canceled": "Продление Business+ отменено. Оплаченный доступ сохранится до конца срока.",
         "resumed": "Напоминания о продлении Business+ включены. Продление оплачивается вручную.",
     }[event]
+    renewal = await session.get(WalletRenewal, (row.owner_id, "private_weekly"))
+    if event == "resumed" and renewal is not None:
+        customer = "Автопродление Business+ с баланса USDT включено. При нехватке средств повторы идут раз в час до исходной границы 72 часа."
     from .config import get_settings
     bot_name = get_settings().interface_bot_username
     reminder_url = f"https://t.me/{bot_name}?start=private" if bot_name else get_settings().mini_app_url
@@ -115,7 +128,14 @@ async def grant_private(session: AsyncSession, payment: Payment, paid_at: dateti
     await private_notices(session, row, "paid", f"private-paid:{payment.id}", payment_id=payment.id)
 
 
-async def set_private_renewal(session: AsyncSession, owner_id: int, enabled: bool) -> dict[str, object]:
+async def set_private_renewal(session: AsyncSession, owner_id: int, enabled: bool, *, source: str | None = None) -> dict[str, object]:
+    renewal = await session.get(WalletRenewal, (owner_id, "private_weekly"))
+    if renewal is not None:
+        from .wallet import toggle_renewal
+        await toggle_renewal(session, owner_id, "private_weekly", enabled,
+                            source or f"private:{owner_id}:{uuid.uuid4().hex}", commit=False)
+        await session.flush()
+        return private_payload(await session.get(PrivateSubscription, owner_id)) or {}
     await session.execute(select(Owner.id).where(Owner.id == owner_id).with_for_update())
     row = await session.get(PrivateSubscription, owner_id, with_for_update=True, populate_existing=True)
     if row is None:

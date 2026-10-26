@@ -317,3 +317,16 @@ def test_business_access_summary_requires_active_unexpired_business() -> None:
     subscription.ends_at = now + timedelta(days=30)
     subscription.status = "canceled"
     assert not _subscription_is_business(subscription, plan)
+
+
+def test_wallet_adjustment_requires_elevated_role_confirmation_and_request_header(client: TestClient) -> None:
+    import uuid
+    body = {"amount": "3.00", "expected_balance": "0.00", "reason": "Correction", "idempotency_key": str(uuid.uuid4()), "confirmed": True}
+    path = "/api/admin/v1/owners/1/wallet/adjust"
+    assert client.post(path, json=body).status_code == 403
+    ordinary = {"X-authentik-username": "editor", "X-authentik-groups": "gramly-hello-admin", "X-Gramly-Admin-Request": "1"}
+    assert client.post(path, json=body, headers=ordinary).status_code == 403
+    elevated = {**ordinary, "X-authentik-groups": "gramly-owners"}
+    assert client.post(path, json={**body, "confirmed": False}, headers=elevated).status_code == 422
+    elevated.pop("X-Gramly-Admin-Request")
+    assert client.post(path, json=body, headers=elevated).status_code == 403

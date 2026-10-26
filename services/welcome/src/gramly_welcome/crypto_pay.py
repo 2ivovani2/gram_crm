@@ -73,6 +73,16 @@ class CryptoPayClient:
             raise CryptoPayError("Crypto Pay returned an invalid invoice")
         return parse_invoice(result)
 
+    async def create_usdt_invoice(self, *, amount: Decimal, payload: str) -> CryptoInvoice:
+        result = await self._call("createInvoice", {
+            "currency_type": "crypto", "asset": "USDT", "amount": format(amount, ".2f"),
+            "payload": payload, "description": "GramlyHello · пополнение баланса USDT",
+            "allow_anonymous": False, "expires_in": 900,
+        })
+        if not isinstance(result, dict):
+            raise CryptoPayError("Crypto Pay returned an invalid invoice")
+        return parse_invoice(result)
+
     async def get_invoice(self, invoice_id: str) -> CryptoInvoice:
         result = await self._call("getInvoices", {"invoice_ids": invoice_id, "count": 1})
         items = result.get("items") if isinstance(result, dict) else None

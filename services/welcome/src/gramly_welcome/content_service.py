@@ -40,6 +40,33 @@ class ContentValidationError(ValueError):
     pass
 
 
+class DraftConflictError(ContentValidationError):
+    pass
+
+
+async def check_draft_revision(
+    session: AsyncSession, owner_id: int, expected: int | None, *,
+    version_id: int | None = None, step_id: int | None = None, flow_id: int | None = None,
+) -> ContentFlowVersion:
+    await lock_content_bot(session, owner_id, version_id=version_id, step_id=step_id, flow_id=flow_id)
+    query = select(ContentFlowVersion).join(ContentFlow).join(ManagedBot).where(
+        ManagedBot.owner_id == owner_id, ContentFlowVersion.status == "draft",
+    )
+    if step_id is not None:
+        query = query.join(ContentStep).where(ContentStep.id == step_id)
+    elif version_id is not None:
+        query = query.where(ContentFlowVersion.id == version_id)
+    else:
+        query = query.where(ContentFlowVersion.flow_id == flow_id)
+    version = await session.scalar(query.with_for_update(of=ContentFlowVersion)
+                                   .execution_options(populate_existing=True))
+    if version is None:
+        raise ContentValidationError("Черновик уже недоступен. Откройте цепочку заново.")
+    if expected is None or version.edit_revision != expected:
+        raise DraftConflictError("Цепочка изменена в другом интерфейсе. Ваши правки не применены. Откройте актуальную цепочку и повторите изменение.")
+    return version
+
+
 MAX_KEYBOARD_ROWS = 15
 MAX_KEYBOARD_BUTTONS_PER_ROW = 3
 MAX_KEYBOARD_BUTTON_TEXT_LENGTH = 128

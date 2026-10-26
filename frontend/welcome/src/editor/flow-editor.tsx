@@ -60,6 +60,8 @@ export function FlowEditor({
     launchKey = useRef<{ body: string; key: string } | null>(null);
   const content = JSON.stringify({ chain });
   const dirty = !!doc && content !== saved.current;
+  const current = useRef({ doc, dirty, busy });
+  current.current = { doc, dirty, busy };
   const apply = (next: Document) => {
     setDoc(next);
     setChain(chainOf(next));
@@ -89,6 +91,37 @@ export function FlowEditor({
     return () => { active = false; };
   }, [flow.id]);
   useEffect(() => {
+    let active = true;
+    const refresh = async () => {
+      if (document.visibilityState !== "visible" || current.current.busy || !current.current.doc) return;
+      try {
+        const next = await api<Document>(`/editor/flows/${flow.id}`);
+        const latest = current.current;
+        if (!active || latest.busy || !latest.doc ||
+          (latest.doc.version.id === next.version.id && latest.doc.version.edit_revision === next.version.edit_revision)) return;
+        if (latest.dirty) {
+          setNotice("");
+          setConflict(true);
+          setError("Цепочка изменена в боте или другом окне. Ваши правки остались на экране; загрузите актуальную версию.");
+        } else {
+          apply(next);
+          setChannels(next.flow.channel_ids);
+          setPage("edit");
+          setNotice("Загружены актуальные настройки цепочки");
+        }
+      } catch (e) {
+        if (active) setError(`Не удалось проверить актуальные настройки: ${(e as Error).message}`);
+      }
+    };
+    window.addEventListener("focus", refresh);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      active = false;
+      window.removeEventListener("focus", refresh);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [flow.id]);
+  useEffect(() => {
     if (!dirty) return;
     const before = (e: BeforeUnloadEvent) => {
       e.preventDefault();
@@ -114,7 +147,7 @@ export function FlowEditor({
     setNotice("");
     const body = JSON.stringify({
       ...chain,
-      button_style: null,
+      button_style: doc.version.button_style,
       expected_revision: doc.version.edit_revision,
     });
     if (retry.current?.body !== body)
