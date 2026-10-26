@@ -146,14 +146,15 @@ def test_ten_media_items_compile_as_album_and_keep_keyboard() -> None:
 
 
 @pytest.mark.asyncio
-async def test_downgrade_truncates_only_new_welcome_snapshot(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("kind", ["welcome", "farewell", "scenario"])
+async def test_downgrade_truncates_only_new_snapshot(
+    monkeypatch: pytest.MonkeyPatch, kind: str,
 ) -> None:
     steps = [ContentStep(position=i, delay_after_seconds=10) for i in range(10)]
     access = AsyncMock(return_value=SimpleNamespace(plan_slug="free"))
     monkeypatch.setattr(flow_delivery, "access_for_owner", access)
     shortened = await flow_delivery.effective_delivery_steps(
-        SimpleNamespace(), owner_id=7, kind="welcome", steps=steps  # type: ignore[arg-type]
+        SimpleNamespace(), owner_id=7, kind=kind, steps=steps  # type: ignore[arg-type]
     )
     assert shortened == steps[:5]
     assert flow_timeline_seconds(ContentFlowVersion(first_delay_seconds=0), shortened) == 40
@@ -161,7 +162,7 @@ async def test_downgrade_truncates_only_new_welcome_snapshot(
 
     access.return_value = SimpleNamespace(plan_slug="business")
     restored = await flow_delivery.effective_delivery_steps(
-        SimpleNamespace(), owner_id=7, kind="welcome", steps=steps  # type: ignore[arg-type]
+        SimpleNamespace(), owner_id=7, kind=kind, steps=steps  # type: ignore[arg-type]
     )
     assert restored == steps
     assert flow_timeline_seconds(ContentFlowVersion(first_delay_seconds=0), restored) == 90

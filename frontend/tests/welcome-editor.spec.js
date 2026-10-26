@@ -57,7 +57,7 @@ test("Business editor keeps ten files and rejects the eleventh", async ({ page }
 
 test("Free owner sees all saved steps but cannot republish a long version", async ({ page }) => {
   await ownerSetup(page, { maxSteps: 5, initialSteps: 10 });
-  await expect(page.getByText(/Business закончился: новые приветствия/)).toBeVisible();
+  await expect(page.getByText(/Business закончился: новые доставки/)).toBeVisible();
   await expect(page.getByRole("button", { name: "Добавить сообщение · 10/5" })).toBeDisabled();
   await page.getByRole("button", { name: "Далее: предпросмотр" }).click();
   await expect(page.getByRole("alert")).toContainText("от 1 до 5 сообщений");

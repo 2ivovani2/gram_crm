@@ -60,7 +60,7 @@ async def effective_delivery_steps(
     session: AsyncSession, *, owner_id: int, kind: str, steps: list[ContentStep]
 ) -> list[ContentStep]:
     """Freeze the current entitlement when a new delivery is scheduled."""
-    if kind != "welcome" or len(steps) <= 5:
+    if len(steps) <= 5:
         return steps
     access = await access_for_owner(session, owner_id)
     return steps[:flow_step_limit(kind, access.plan_slug)]
