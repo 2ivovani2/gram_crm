@@ -1,3 +1,4 @@
+from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from unittest.mock import AsyncMock
@@ -6,18 +7,19 @@ import pytest
 from telethon import types
 from telethon.errors import InviteHashExpiredError, InviteRequestSentError
 
-from gramly_welcome import view_bot, view_private
+import gramly_welcome.view_bot as view_bot
+import gramly_welcome.view_private as view_private
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("signal", ["request_needed", "request_sent"])
-async def test_approval_signals_never_collect_or_save_a_channel(monkeypatch, signal):
+async def test_approval_signals_never_collect_or_save_a_channel(monkeypatch: pytest.MonkeyPatch, signal: str) -> None:
     class Session:
-        async def scalar(self, query):
+        async def scalar(self, query: object) -> None:
             return None
 
     @asynccontextmanager
-    async def sessions():
+    async def sessions() -> AsyncIterator[Session]:
         yield Session()
 
     invite = types.ChatInvite(title="Private", color=0, photo=types.PhotoEmpty(id=1), participants_count=10,
@@ -25,7 +27,7 @@ async def test_approval_signals_never_collect_or_save_a_channel(monkeypatch, sig
     client = AsyncMock(side_effect=[invite, InviteRequestSentError(request=None)])
 
     @asynccontextmanager
-    async def lease(*args, **kwargs):
+    async def lease(*args: object, **kwargs: object) -> AsyncIterator[tuple[int, AsyncMock]]:
         yield 1, client
 
     event = AsyncMock(return_value=False)
@@ -39,18 +41,19 @@ async def test_approval_signals_never_collect_or_save_a_channel(monkeypatch, sig
     assert error.value.code == "join_approval_required"
     collect.assert_not_awaited()
     assert client.await_count == (1 if signal == "request_needed" else 2)
+    assert event.await_args is not None
     assert event.await_args.args[1] == "private_link_join_approval_required"
 
 
 @pytest.mark.asyncio
-async def test_expired_invitation_is_not_approval():
+async def test_expired_invitation_is_not_approval() -> None:
     client = AsyncMock(side_effect=InviteHashExpiredError(request=None))
     with pytest.raises(InviteHashExpiredError):
         await view_private._import_channel(client, "testInvite123")
 
 
 @pytest.mark.asyncio
-async def test_mixed_batch_shows_instruction_and_keeps_normal_report(monkeypatch):
+async def test_mixed_batch_shows_instruction_and_keeps_normal_report(monkeypatch: pytest.MonkeyPatch) -> None:
     send = AsyncMock()
     detail = AsyncMock()
     monkeypatch.setattr(view_bot, "analytics_available", AsyncMock(return_value=True))
@@ -71,7 +74,7 @@ async def test_mixed_batch_shows_instruction_and_keeps_normal_report(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_single_approval_never_sends_a_report(monkeypatch):
+async def test_single_approval_never_sends_a_report(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(view_bot, "analytics_available", AsyncMock(return_value=True))
     monkeypatch.setattr(view_bot, "_admit_analysis", AsyncMock(return_value=True))
     monkeypatch.setattr(view_bot, "connect_private", AsyncMock(side_effect=view_private.JoinApprovalRequired()))
@@ -80,12 +83,13 @@ async def test_single_approval_never_sends_a_report(monkeypatch):
     monkeypatch.setattr(view_bot, "_send", send)
     assert await view_bot._analyze(42, 7, "t.me/+testInvite123") == []
     detail.assert_not_awaited()
+    assert send.await_args is not None
     assert "новую ссылку" in send.await_args.args[1]
 
 
 @pytest.mark.skipif(not __import__("os").getenv("WELCOME_TEST_DATABASE_URL"), reason="PostgreSQL required")
 @pytest.mark.asyncio
-async def test_replacement_receipts_are_deduplicated_and_measure_first_instruction(monkeypatch):
+async def test_replacement_receipts_are_deduplicated_and_measure_first_instruction(monkeypatch: pytest.MonkeyPatch) -> None:
     import os
     import uuid
     from datetime import timedelta
@@ -93,7 +97,7 @@ async def test_replacement_receipts_are_deduplicated_and_measure_first_instructi
     from sqlalchemy import delete, select
     from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-    from gramly_welcome import view_analysis
+    import gramly_welcome.view_analysis as view_analysis
     from gramly_welcome.models import EventLog, Owner, ViewUserState
 
     engine = create_async_engine(os.environ["WELCOME_TEST_DATABASE_URL"])
@@ -110,6 +114,7 @@ async def test_replacement_receipts_are_deduplicated_and_measure_first_instructi
         await view_private._link_event(owner_id, "private_link_join_approval_required", "old-fingerprint")
         async with sessions() as session:
             state = await session.get(ViewUserState, owner_id)
+            assert state is not None
             state.private_link_waiting_since = datetime.now(UTC) - timedelta(seconds=12)
             await session.commit()
         assert await view_private._link_event(owner_id, "private_link_received", "new-fingerprint")
@@ -123,7 +128,8 @@ async def test_replacement_receipts_are_deduplicated_and_measure_first_instructi
             assert len(starts) == 1 and starts[0].context["replacement_wait_seconds"] >= 12
             completed = next(row for row in events if row.event_type == "private_link_analysis_completed")
             assert completed.context["replacement"] is True
-            assert (await session.get(ViewUserState, owner_id)).private_link_waiting_since is None
+            state = await session.get(ViewUserState, owner_id)
+            assert state is not None and state.private_link_waiting_since is None
             assert all("invite_hash" not in row.context and "url" not in row.context for row in events)
     finally:
         view_analysis.observation.reset(token)

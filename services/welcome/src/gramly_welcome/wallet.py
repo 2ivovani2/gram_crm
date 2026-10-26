@@ -5,6 +5,7 @@ import re
 import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal
+from typing import cast
 
 from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert
@@ -73,8 +74,8 @@ def post(session: AsyncSession, wallet: WalletAccount, op: WalletOperation, *, a
 
 
 async def operation(session: AsyncSession, owner_id: int, key: str) -> WalletOperation | None:
-    return await session.scalar(select(WalletOperation).where(WalletOperation.owner_id == owner_id,
-        WalletOperation.idempotency_key == key).with_for_update().execution_options(populate_existing=True))
+    return cast(WalletOperation | None, await session.scalar(select(WalletOperation).where(WalletOperation.owner_id == owner_id,
+        WalletOperation.idempotency_key == key).with_for_update().execution_options(populate_existing=True)))
 
 
 async def create_top_up(session: AsyncSession, owner_id: int, raw: str, key: str, client: CryptoPayClient) -> WalletOperation:

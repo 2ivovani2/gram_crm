@@ -1881,7 +1881,7 @@ async def wallet_renewal_setting(offer: Literal["business", "private_weekly"], p
             return stored.body
         row = await toggle_renewal(session, user.auth.owner.id, offer, payload.enabled,
                                    f"mini-app:{idempotency_key}", commit=False)
-        body = {"enabled": row.enabled}
+        body: dict[str, object] = {"enabled": row.enabled}
         await store_response(session, owner_id=user.auth.owner.id, key=idempotency_key, status=200, body=body)
         return body
     except IdempotencyConflictError as exc:

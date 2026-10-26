@@ -7,14 +7,16 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from copy import deepcopy
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fastapi import HTTPException
+from fastapi.routing import APIRoute
 from fastapi.testclient import TestClient
 from sqlalchemy import delete, select, update
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker, create_async_engine
 
+from gramly_welcome.app_api import CurrentWebUser
 from gramly_welcome.config import Settings
 from gramly_welcome.content_service import publish_draft, replace_step_keyboard
 from gramly_welcome.db import ApplicationSession
@@ -650,11 +652,12 @@ async def test_legacy_mutations_require_a_revision_before_running_the_writer(mon
     request = Request({"type": "http", "method": "DELETE", "path": "/api/v1/steps/25", "headers": [(b"if-match", b'"10"')], "path_params": {"step_id": "25"}})
     user = SimpleNamespace(auth=SimpleNamespace(owner=SimpleNamespace(id=2)))
     with pytest.raises(HTTPException) as error:
-        await app_api.require_editor_revision(request, user, object())
+        await app_api.require_editor_revision(request, cast(CurrentWebUser, user), cast(AsyncSession, object()))
     assert error.value.status_code == 409
+    assert guard.await_args is not None
     assert guard.await_args.args[1:] == (2, 10)
     assert guard.await_args.kwargs == {"step_id": 25}
     # Dependency is registered for every old endpoint that writes the shared draft.
-    paths = [route.path for route in app_api.router.routes if route.path.startswith("/api/v1/") and
+    paths = [route.path for route in app_api.router.routes if isinstance(route, APIRoute) and route.path.startswith("/api/v1/") and
              any(dependency.call is app_api.require_editor_revision for dependency in getattr(route, "dependant", SimpleNamespace(dependencies=[])).dependencies)]
     assert len(paths) == 10
