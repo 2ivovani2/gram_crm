@@ -175,7 +175,7 @@ class DraftDelayRequest(BaseModel):
 
 
 class DraftButtonStyleRequest(BaseModel):
-    style: str = Field(max_length=16)
+    style: str | None = Field(default=None, max_length=16)
 
 
 class DraftStepContentRequest(BaseModel):
@@ -797,7 +797,7 @@ async def bot_flows(bot_id: int, user: CurrentUserDep, session: SessionDep) -> d
 
 
 @router.post("/drafts/{version_id}/button-style", dependencies=[Depends(require_editor_revision)])
-async def draft_button_style(version_id: int, payload: DraftButtonStyleRequest, user: CsrfUserDep, session: SessionDep) -> dict[str, str]:
+async def draft_button_style(version_id: int, payload: DraftButtonStyleRequest, user: CsrfUserDep, session: SessionDep) -> dict[str, str | None]:
     try:
         await set_chain_button_style(session, user.auth.owner.id, version_id, payload.style)
     except ContentValidationError as exc:

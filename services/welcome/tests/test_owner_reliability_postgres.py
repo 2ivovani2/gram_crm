@@ -238,6 +238,7 @@ async def test_start_replacement_is_durable_before_cleanup_and_never_resends(
         state = await session.get(OwnerControlState, 333)
         reply = await session.get(OwnerReply, 333)
         assert state and reply
+        assert state is not None
         screen_state = json.loads(state.storage["ui"])
         if failure == "send_timeout":
             assert reply.status == "uncertain"
@@ -429,7 +430,7 @@ async def test_preview_cleanup_releases_actor_lock_and_preserves_new_navigation(
     async with store() as session, session.begin():
         state = await session.get(OwnerControlState, 333)
         assert state
-        state.storage = {"ui": json.dumps({"message_id": 44, "preview_ids": [70, 44]})}
+        state.storage = {"ui": json.dumps({"message_id": 44, "retired_preview_ids": [70, 44]})}
     bot = AsyncMock()
 
     async def newer_screen(*args: Any, **kwargs: Any) -> None:
@@ -507,3 +508,26 @@ async def test_claim_uses_open_index_with_history_and_preserves_legacy_order(
         async with store() as session, session.begin():
             await session.execute(delete(InboxEvent).where(InboxEvent.source_key == key))
             await session.execute(delete(InboxSource).where(InboxSource.source_key == key))
+
+
+@pytest.mark.asyncio
+async def test_delivered_screen_keeps_its_current_preview_and_replay_does_not_delete_it(
+    store: async_sessionmaker[db.ApplicationSession],
+) -> None:
+    await seed(store)
+    async with store() as session, session.begin():
+        state = await session.get(OwnerControlState, 333)
+        assert state is not None
+        state.storage = {"ui": json.dumps({"message_id": 44, "preview_ids": [70],
+            "retired_preview_ids": [69], "retired_control_ids": [68], "input_ids": [71]})}
+    bot = AsyncMock()
+    assert await owner_reply.deliver_next_reply(bot)
+    assert {call.args[1] for call in bot.delete_message.await_args_list} == {68, 69, 71}
+    async with store() as session:
+        state = await session.get(OwnerControlState, 333)
+        assert state is not None
+        screen_state = json.loads(state.storage["ui"])
+        assert screen_state["preview_ids"] == [70]
+        assert screen_state["retired_preview_ids"] == []
+    assert not await owner_reply.deliver_next_reply(bot)
+    assert bot.delete_message.await_count == 3

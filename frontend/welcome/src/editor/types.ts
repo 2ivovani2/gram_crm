@@ -34,7 +34,11 @@ export type Step = {
   keyboard: Keyboard | null;
   delay_after_seconds: number;
 };
-export type Chain = { first_delay_seconds: number; steps: Step[] };
+export type Chain = {
+  button_style?: string | null;
+  first_delay_seconds: number;
+  steps: Step[];
+};
 export type Scope = "admin" | "owner";
 export function mediaUrl(media: Media, scope: Scope) {
   return (

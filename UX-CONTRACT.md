@@ -118,3 +118,12 @@ The shared ExitDialog has a two-action confirmation variant as well as the exist
 ## Retired staging
 
 Staging is not an active product contour. Its workloads default to zero, schedules stay suspended, KEDA is paused, and no HPA or shared production S3 credentials remain. A production-only release verifies this live retirement state instead of provisioning a new staging subscription. Data and encrypted historical records remain preserved. Reactivation requires a deliberate operator decision and separate storage credentials.
+
+
+## Taskboard editor completion · 26 October 2026
+
+- Business and Business+ allow 20 messages in welcome and farewell chains; Free allows 5. File limits remain 10/5. Downgrade preserves saved content and limits only newly scheduled delivery snapshots.
+- A chain-wide Telegram button style is stored per version and overrides each button, including newly added buttons, in preview and delivery. Individual styles remain stored and become editable again when the common style is disabled.
+- A Telegram preview stays visible after its own control response. Only the next accepted user action retires its messages; cleanup runs after that next response and never removes the new current preview. The preview has an explicit close action.
+- Support is labelled «Поддержка и Обратная связь» and opens @gramlymanager from both owner bot and Mini App.
+- CRM confirms the 2–3 day withdrawal processing window immediately after successful request creation, independently of accountant notification delivery; failed creation never promises a withdrawal.

@@ -5,16 +5,16 @@ test.skip(
   "Local Welcome server required",
 );
 
-test("Business editor saves ten welcome messages and prevents an eleventh", async ({ page }) => {
-  const { saves } = await ownerSetup(page, { maxSteps: 10 });
-  for (let index = 2; index <= 10; index += 1) {
-    await page.getByRole("button", { name: new RegExp(`Добавить сообщение · ${index - 1}/10`) }).click();
+test("Business editor saves twenty messages and prevents a twenty-first", async ({ page }) => {
+  const { saves } = await ownerSetup(page, { maxSteps: 20 });
+  for (let index = 2; index <= 20; index += 1) {
+    await page.getByRole("button", { name: new RegExp(`Добавить сообщение · ${index - 1}/20`) }).click();
     await page.getByRole("textbox", { name: "Текст сообщения" }).fill(`Шаг ${index}`);
   }
-  await expect(page.getByRole("button", { name: "Добавить сообщение · 10/10" })).toBeDisabled();
+  await expect(page.getByRole("button", { name: "Добавить сообщение · 20/20" })).toBeDisabled();
   await page.getByRole("button", { name: "Сохранить черновик", exact: true }).click();
   expect(saves).toHaveLength(1);
-  expect(saves[0].data.steps).toHaveLength(10);
+  expect(saves[0].data.steps).toHaveLength(20);
 });
 
 test("a late initial document response preserves uploaded files", async ({ page }) => {
@@ -400,4 +400,21 @@ test("removing the last legacy photo keeps its caption and emoji as editable tex
     ],
   });
   expect(result.attachments).toEqual([]);
+});
+
+
+test("chain-wide color survives saving and applies to a newly added button", async ({ page }) => {
+  const { saves } = await ownerSetup(page);
+  await page.getByLabel("Цвет всех кнопок цепочки").selectOption("success");
+  await page.getByRole("button", { name: "Добавить ряд кнопок" }).click();
+  await page.getByLabel("Название кнопки", { exact: true }).fill("Наш канал");
+  await page.getByLabel("Ссылка", { exact: true }).fill("https://t.me/gramly");
+  await expect(page.getByRole("radio", { name: /Красная/ })).toBeDisabled();
+  await expect(page.locator('.desktop-preview [data-color="success"]')).toHaveText("Наш канал");
+  await page.getByRole("button", { name: "Сохранить черновик", exact: true }).click();
+  expect(saves[0].data.button_style).toBe("success");
+  await page.getByLabel("Цвет всех кнопок цепочки").selectOption("individual");
+  await expect(page.getByRole("radio", { name: /Красная/ })).toBeEnabled();
+  await page.getByRole("button", { name: "Сохранить черновик", exact: true }).click();
+  expect(saves[1].data.button_style).toBeNull();
 });

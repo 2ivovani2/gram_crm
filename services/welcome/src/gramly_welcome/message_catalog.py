@@ -85,7 +85,7 @@ class CatalogStep(BaseModel):
 class CatalogSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
     first_delay_seconds: int = Field(default=0, ge=0, le=MAX_DELAY_SECONDS)
-    steps: list[CatalogStep] = Field(min_length=1, max_length=10)
+    steps: list[CatalogStep] = Field(min_length=1, max_length=20)
 
     @model_validator(mode="after")
     def file_limit(self) -> CatalogSpec:
@@ -110,8 +110,8 @@ class CatalogEntry(BaseModel):
 
     @model_validator(mode="after")
     def business_step_limit(self) -> CatalogEntry:
-        if len(self.spec.steps) > 5 and (self.kind != "welcome" or not self.requires_business):
-            raise ValueError("Шаблон с 6–10 сообщениями доступен только для Business-приветствия")
+        if len(self.spec.steps) > 5 and not self.requires_business:
+            raise ValueError("Шаблон с 6–20 сообщениями доступен только для Business")
         if sum(len(step.attachments) for step in self.spec.steps) > 5 and not self.requires_business:
             raise ValueError("Шаблон с 6–10 файлами доступен только для Business")
         return self

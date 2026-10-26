@@ -63,7 +63,7 @@ async def cleanup_delivered_screen(bot: Bot, actor: int, key: str, anchor: int, 
         screen = json.loads(raw or "{}")
         if screen.get("message_id") != anchor:
             return
-        fields = ("input_ids", "preview_ids", "retired_control_ids")
+        fields = ("input_ids", "retired_preview_ids", "retired_control_ids")
         ids = list(dict.fromkeys(item for field in fields for item in screen.get(field, [])
                                  if isinstance(item, int) and item != anchor))
     remaining = set(await cleanup_owner_inputs(bot, chat_id, ids))

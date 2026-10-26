@@ -30,6 +30,7 @@ type Document = {
 function chainOf(doc: Document): Chain {
   return {
     first_delay_seconds: doc.version.first_delay_seconds,
+    button_style: doc.version.button_style,
     steps: doc.steps,
   };
 }
@@ -149,7 +150,7 @@ export function FlowEditor({
     setNotice("");
     const body = JSON.stringify({
       ...chain,
-      button_style: doc.version.button_style,
+      button_style: chain.button_style ?? null,
       expected_revision: doc.version.edit_revision,
     });
     if (retry.current?.body !== body)
@@ -309,6 +310,16 @@ export function FlowEditor({
             >
               <div className="composer-layout">
                 <div>
+                  <label className="chain-color-field">Цвет всех кнопок цепочки
+                    <select value={chain.button_style ?? "individual"} onChange={event => setChain({...chain, button_style: event.target.value === "individual" ? null : event.target.value})}>
+                      <option value="individual">Индивидуальные цвета</option>
+                      <option value="default">Стандартный</option>
+                      <option value="primary">Синий</option>
+                      <option value="success">Зелёный</option>
+                      <option value="danger">Красный</option>
+                    </select>
+                    <small>Общий цвет применяется ко всем кнопкам, включая добавленные позже.</small>
+                  </label>
                   <ChainComposer
                     problem={error}
                     key={loaded}

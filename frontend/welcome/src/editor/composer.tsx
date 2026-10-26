@@ -108,7 +108,9 @@ function KeyboardEditor({
   value,
   onChange,
   allowSubscribe,
+  buttonStyle,
 }: {
+  buttonStyle?: string | null;
   value: Keyboard | null;
   onChange: (v: Keyboard | null) => void;
   allowSubscribe: boolean;
@@ -172,7 +174,7 @@ function KeyboardEditor({
                 <input type="url" value={button.value} placeholder="https://example.com"
                   onChange={(e) => update(rows.map((a, i) => i === r ? a.map((b, j) => j === c ? {...b, value:e.target.value} : b) : a))}/>
               </label>}
-              <fieldset className="button-style-picker">
+              <fieldset className="button-style-picker" disabled={buttonStyle != null}>
                 <legend>Цвет кнопки</legend>
                 <div role="radiogroup" aria-label={`Цвет кнопки ${button.text || c + 1}`}>
                   {[
@@ -204,7 +206,7 @@ function KeyboardEditor({
                     </button>
                   ))}
                 </div>
-                <small className="button-style-help">Telegram адаптирует оттенок к светлой или тёмной теме.</small>
+                <small className="button-style-help">{buttonStyle != null ? "Применяется общий цвет цепочки. Отключите его, чтобы выбрать индивидуальный." : "Telegram адаптирует оттенок к светлой или тёмной теме."}</small>
               </fieldset>
               <button
                 type="button"
@@ -244,7 +246,7 @@ function KeyboardEditor({
 }
 export function validateChain(chain: Chain, maxSteps = 5, maxFiles = 5): string | null {
   if (!chain.steps.length || chain.steps.length > maxSteps)
-    return `Добавьте от 1 до ${maxSteps} сообщений.${maxSteps === 5 ? " Для 6–10 сообщений требуется Business." : ""}`;
+    return `Добавьте от 1 до ${maxSteps} сообщений.${maxSteps === 5 ? " Для 6–20 сообщений требуется Business." : ""}`;
   if (chain.steps.reduce((n, s) => n + s.attachments.length, 0) > maxFiles)
     return `Допускается до ${maxFiles} файлов на цепочку.`;
   for (let i = 0; i < chain.steps.length; i++) {
@@ -367,7 +369,7 @@ export function ChainPreview({
             {step.keyboard?.rows.map((row, r) => (
               <div className="preview-buttons" key={r}>
                 {row.map((b, c) => (
-                  <span key={c} data-color={buttonStyle || b.style}>
+                  <span key={c} data-color={buttonStyle ?? chain.button_style ?? b.style}>
                     {b.text || "Название кнопки"}
                   </span>
                 ))}
@@ -396,7 +398,9 @@ export function ChainComposer({
   maxFiles = 5,
   allowSubscribe = true,
   variant = "chain",
+  buttonStyle,
 }: {
+  buttonStyle?: string | null;
   problem?: string;
   maxSteps?: number;
   maxFiles?: number;
@@ -665,6 +669,7 @@ export function ChainComposer({
                       {uploadingStep === index && uploadProgress && <p className="media-upload-progress" role="status"><span className="media-upload-spinner" aria-hidden="true"/>{uploadProgress}</p>}
                     </section>
                     <KeyboardEditor
+                      buttonStyle={buttonStyle ?? value.button_style}
                       value={step.keyboard}
                       allowSubscribe={allowSubscribe}
                       onChange={(keyboard) =>

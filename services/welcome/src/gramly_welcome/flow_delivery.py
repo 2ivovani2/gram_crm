@@ -136,7 +136,7 @@ async def keyboard_payloads(
     if not step_ids:
         return {}
     records = await session.execute(select(
-        ContentKeyboard, ContentKeyboardButton, ManagedBot.username, ManagedBot.path_secret
+        ContentKeyboard, ContentKeyboardButton, ManagedBot.username, ManagedBot.path_secret, ContentFlowVersion.button_style
     )
         .join(ContentStep, ContentStep.id == ContentKeyboard.step_id)
         .join(ContentFlowVersion, ContentFlowVersion.id == ContentStep.version_id)
@@ -147,7 +147,7 @@ async def keyboard_payloads(
         .order_by(ContentKeyboard.step_id, ContentKeyboardButton.row,
                   ContentKeyboardButton.position, ContentKeyboardButton.id))
     result: dict[int, dict[str, Any]] = {}
-    for keyboard, button, bot_username, path_secret in records:
+    for keyboard, button, bot_username, path_secret, chain_style in records:
         payload = result.setdefault(keyboard.step_id, {
             "kind": keyboard.kind, "settings": keyboard.settings, "rows": [],
         })
@@ -164,7 +164,7 @@ async def keyboard_payloads(
                     f"https://t.me/{bot_username}?start={build_subscribe_token(keyboard.step_id, 0, path_secret)}"
                     if button.action_type == "subscribe" else button.value
                 ),
-                "style": button.style,
+                "style": chain_style or button.style,
             }
         )
     return result

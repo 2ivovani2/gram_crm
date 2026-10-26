@@ -436,6 +436,7 @@ async def test_durable_action_stages_screen_without_waiting_for_previous_cleanup
         current_action.reset(token)
     assert context.screen and context.screen["text"].endswith("Ready")
     saved = json.loads(redis.values[ui.key])
-    assert saved["preview_ids"] == [60] and saved["retired_control_ids"] == [61]
+    assert saved["preview_ids"] == [] and saved["retired_preview_ids"] == [60]
+    assert saved["retired_control_ids"] == [61]
     assert saved["input_ids"] == [62, 70]
     client.delete_message.assert_not_awaited()
