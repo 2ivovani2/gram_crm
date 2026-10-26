@@ -41,6 +41,19 @@ patches:
       - op: add
         path: /spec/template/spec/containers/0/env/-
         value: {name: WELCOME_WEBHOOK_IP_ADDRESS, value: "45.77.149.91"}
+  # Additive schema and all consumers must be upgraded before these are enabled.
+  - target:
+      group: apps
+      version: v1
+      kind: Deployment
+      name: gramly-welcome-api|gramly-welcome-worker-(owner|events|delivery|interactive|bulk)
+    patch: |-
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: {name: WELCOME_FLOW_SCENARIOS_ENABLED, value: "true"}
+      - op: add
+        path: /spec/template/spec/containers/0/env/-
+        value: {name: WELCOME_CONTENT_SETUP_ENABLED, value: "true"}
   # Release webhook jobs are cloned from maintenance, not from the API pod.
   # They must not restore an old edge IP from the shared runtime secret.
   - target:

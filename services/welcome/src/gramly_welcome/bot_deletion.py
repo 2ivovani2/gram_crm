@@ -48,6 +48,8 @@ async def request_bot_deletion(session: AsyncSession, bot_id: int, owner_id: int
     ).with_for_update())
     if bot is None:
         raise ValueError("Нет доступа к боту")
+    from .setup_access import assert_content_edit_allowed
+    await assert_content_edit_allowed(session, bot_id)
     existing = await session.scalar(select(BotDeletionJob).where(BotDeletionJob.bot_id == bot_id))
     if existing is not None:
         return existing

@@ -481,6 +481,24 @@ async def _process_activation(
 
 
 async def _process_operation(
+    operation_id: int, worker_id: str, settings: Settings, limiter: TelegramRateLimiter,
+    storage: ObjectStorage, keyring: TokenKeyring,
+) -> None:
+    if settings.flow_scenarios_enabled:
+        from ..scenarios import execution_lock
+        async with session_factory() as session:
+            row = (await session.execute(select(FlowDelivery.bot_id, Contact.telegram_id)
+                .join(DeliveryOperation, DeliveryOperation.flow_delivery_id == FlowDelivery.id)
+                .join(Contact, Contact.id == FlowDelivery.contact_id)
+                .where(DeliveryOperation.id == operation_id))).one_or_none()
+        if row is not None:
+            async with execution_lock(row[0], row[1]):
+                await _process_operation_unlocked(operation_id, worker_id, settings, limiter, storage, keyring)
+            return
+    await _process_operation_unlocked(operation_id, worker_id, settings, limiter, storage, keyring)
+
+
+async def _process_operation_unlocked(
     operation_id: int,
     worker_id: str,
     settings: Settings,
@@ -501,6 +519,31 @@ async def _process_operation(
             )
         DELIVERY_ATTEMPTS.labels("operation_failed").inc()
         return
+    is_scenario = context.delivery.event_key.startswith("scenario:")
+    stale = is_scenario and (not settings.flow_scenarios_enabled or not context.contact.bot_started or context.contact.delivery_status == "dead" or context.contact.consent_status in {"unsubscribed", "blocked"})
+    if settings.flow_scenarios_enabled:
+        from ..models import ContentFlowVersion, FlowExecutionState, FlowScenario
+        async with session_factory() as session:
+            state = await session.get(FlowExecutionState, (context.bot.id, context.contact.id))
+            stale = stale or (state is None and is_scenario) or (state is not None and (
+                state.phase == "stopped" or state.active_delivery_id != context.delivery.id))
+            if is_scenario and not stale:
+                assert state is not None
+                stale = context.delivery.event_key.rsplit(":", 1)[-1] != str(state.generation)
+                enabled = await session.scalar(select(FlowScenario.enabled)
+                    .join(ContentFlowVersion, ContentFlowVersion.flow_id == FlowScenario.flow_id)
+                    .where(ContentFlowVersion.id == context.delivery.version_id))
+                stale = stale or not enabled
+    if stale:
+        async with session_factory() as session:
+            await cancel_delivery_operations(session, context.delivery.id, reason="scenario_superseded_or_disabled", commit=False)
+            from ..models import FlowExecutionState
+            state = await session.get(FlowExecutionState, (context.bot.id, context.contact.id), with_for_update=True)
+            if state is not None and state.active_delivery_id == context.delivery.id:
+                state.active_delivery_id, state.idle_due_at = None, None
+                state.phase = "paused"
+            await session.commit()
+        return
     if context.operation.status != "processing" or context.operation.lease_owner != worker_id:
         DELIVERY_ATTEMPTS.labels("operation_cancelled").inc()
         return
@@ -516,7 +559,7 @@ async def _process_operation(
             await cancel_delivery_operations(session, context.delivery.id, reason="contact_unavailable")
         DELIVERY_ATTEMPTS.labels("operation_cancelled").inc()
         return
-    if not context.bot.is_active or not context.channel.is_active:
+    if not context.bot.is_active or (context.channel is not None and not context.channel.is_active):
         async with session_factory() as session:
             await finish_operation(
                 session,
@@ -1165,6 +1208,19 @@ def _reap_completed_delivery(in_flight: set[asyncio.Task[None]], health: WorkerH
             logger.warning("Delivery task retry class=%s category=%s", type(exc).__name__, database_failure_category(exc))
 
 
+async def scenario_timer_loop(stopping: asyncio.Event) -> None:
+    from ..scenarios import run_due_timers
+    while not stopping.is_set():
+        try:
+            await run_due_timers(limit=20)
+        except Exception as exc:
+            logger.warning("Scenario timers deferred class=%s", type(exc).__name__)
+        try:
+            await asyncio.wait_for(stopping.wait(), timeout=1)
+        except TimeoutError:
+            pass
+
+
 async def serve() -> None:
     settings = get_settings()
     worker_id = f"{socket.gethostname()}:{os.getpid()}:{uuid.uuid4().hex[:8]}"
@@ -1226,6 +1282,7 @@ async def serve() -> None:
     queues = [queue for queue in queues if queue[0] in enabled_lanes]
     in_flight: set[asyncio.Task[None]] = set()
     queue_cursors: dict[str, int] = {}
+    timers = asyncio.create_task(scenario_timer_loop(stopping)) if "urgent" in enabled_lanes and settings.flow_scenarios_enabled else None
     sampling = asyncio.create_task(delivery_metrics_loop(stopping)) if "urgent" in enabled_lanes else None
     albums = asyncio.create_task(album_notifications_loop(stopping, settings)) if "urgent" in enabled_lanes else None
     try:
@@ -1281,7 +1338,7 @@ async def serve() -> None:
                 except TimeoutError:
                     pass
     finally:
-        background = [task for task in (sampling, albums) if task is not None]
+        background = [task for task in (sampling, albums, timers) if task is not None]
         for task in background:
             task.cancel()
         await asyncio.gather(*background, return_exceptions=True)

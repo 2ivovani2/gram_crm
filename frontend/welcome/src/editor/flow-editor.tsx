@@ -1,12 +1,13 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api, ApiError, requestId } from "../api";
 import { ChainComposer, ChainPreview, validateChain } from "./composer";
+import { DraftConflictResolver } from "./draft-conflict";
 import { ExitDialog } from "./exit-dialog";
 import { delayLabel, hasPremium } from "./types";
 import {DetailStrip, EditorStageRail} from "../miniapp-workspace";
 import type { Chain, Step } from "./types";
 
-type Document = {
+export type Document = {
   flow: {
     id: number;
     name: string;
@@ -23,6 +24,7 @@ type Document = {
     first_delay_seconds: number;
     button_style: string | null;
     auto_approve: boolean;
+    publish_conflict?: boolean;
   };
   steps: Step[];
   channels: { id: number; title: string; can_invite_users: boolean; auto_approve?: boolean; approval_delay_seconds?: number }[];
@@ -37,10 +39,14 @@ function chainOf(doc: Document): Chain {
 export function FlowEditor({
   flow,
   onClose,
+  setupRequestId,
 }: {
   flow: { id: number; name: string; kind: string };
   onClose: () => void;
+  setupRequestId?: number;
 }) {
+  const readPath = setupRequestId ? `/setup/requests/${setupRequestId}/editor/${flow.id}` : `/editor/flows/${flow.id}`;
+  const isScenario = flow.kind === "scenario";
   const [launched, setLaunched] = useState(false);
   const workspace = useRef<HTMLElement>(null);
   const [doc, setDoc] = useState<Document | null>(null),
@@ -78,7 +84,7 @@ export function FlowEditor({
     setBusy(true);
     setError("");
     try {
-      const next = await api<Document>(`/editor/flows/${flow.id}`);
+      const next = await api<Document>(readPath);
       if (!isCurrent()) return;
       apply(next);
       setChannels(next.flow.channel_ids);
@@ -92,13 +98,13 @@ export function FlowEditor({
     let active = true;
     void load(() => active);
     return () => { active = false; };
-  }, [flow.id]);
+  }, [flow.id, setupRequestId]);
   useEffect(() => {
     let active = true;
     const refresh = async () => {
       if (document.visibilityState !== "visible" || current.current.busy || !current.current.doc) return;
       try {
-        const next = await api<Document>(`/editor/flows/${flow.id}`);
+        const next = await api<Document>(readPath);
         const latest = current.current;
         if (!active || latest.busy || !latest.doc ||
           (latest.doc.version.id === next.version.id && latest.doc.version.edit_revision === next.version.edit_revision)) return;
@@ -123,7 +129,7 @@ export function FlowEditor({
       window.removeEventListener("focus", refresh);
       document.removeEventListener("visibilitychange", refresh);
     };
-  }, [flow.id]);
+  }, [flow.id, setupRequestId]);
   useEffect(() => {
     if (!dirty) return;
     const before = (e: BeforeUnloadEvent) => {
@@ -156,7 +162,7 @@ export function FlowEditor({
     if (retry.current?.body !== body)
       retry.current = { body, key: requestId() };
     try {
-      const next = await api<Document>(`/editor/drafts/${doc.version.id}`, {
+      const next = await api<Document>(setupRequestId ? `/setup/requests/${setupRequestId}/drafts/${doc.version.id}` : `/editor/drafts/${doc.version.id}`, {
         method: "PUT",
         headers: { "Idempotency-Key": retry.current.key },
         body,
@@ -185,10 +191,10 @@ export function FlowEditor({
     }
     setPage("review");
     setNotice("");
-    window.scrollTo({ top: 0, behavior: "smooth" });
+    window.scrollTo({ top: 0, behavior: window.matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" });
   };
   const launch = async () => {
-    if (!doc || !channels.length) return;
+    if (!doc || setupRequestId || (!isScenario && !channels.length) || doc.version.publish_conflict) return;
     setBusy(true);
     setError("");
     const body = JSON.stringify({
@@ -221,8 +227,7 @@ export function FlowEditor({
       <section className="flow-workspace">
         <h2>Цепочка запущена</h2>
         <p role="status">
-          Новая версия опубликована. Бот @{doc?.flow.bot_username} будет
-          отправлять её участникам выбранных каналов.
+          {isScenario ? "Новая версия сценария опубликована и проверена. Она запустится по новым событиям у пользователей, уже запустивших бота." : `Новая версия опубликована. Бот @${doc?.flow.bot_username} будет отправлять её участникам выбранных каналов.`}
         </p>
         <ul>
           {doc?.channels
@@ -240,7 +245,7 @@ export function FlowEditor({
     <section className="flow-workspace" ref={workspace}>
       {doc && chain && (chain.steps.length > doc.flow.max_steps || chain.steps.reduce((n, step) => n + step.attachments.length, 0) > doc.flow.max_files) && (
         <p className="composer-error" role="status">
-          Business закончился: новые доставки отправляют первые 5 сообщений и первые 5 файлов цепочки. 
+          Business закончился: новые доставки отправляют первые 5 сообщений и первые 5 файлов цепочки.
           Сохранить новую версию можно после продления Business или сокращения содержимого до лимита Free.
           Уже начатые доставки завершатся полностью.
         </p>
@@ -251,7 +256,7 @@ export function FlowEditor({
             Черновик · {dirty ? "Есть несохранённые изменения" : "Сохранён"}
           </p>
           <h2>{flow.name}</h2>
-          <p>Настройте сообщения под свой канал.</p>
+          <p>{setupRequestId ? "Изолированный черновик заявки. Владелец проверит и опубликует весь пакет." : isScenario ? "Сообщения запускаются по настроенному событию." : "Настройте сообщения под свой канал."}</p>
         </div>
         <button
           type="button"
@@ -261,6 +266,7 @@ export function FlowEditor({
           Закрыть
         </button>
       </header>
+      {doc?.version.publish_conflict && !setupRequestId && (dirty ? <p className="composer-notice" role="status">Сохраните изменения черновика, затем сравните его с версией настройщика.</p> : <DraftConflictResolver flowId={flow.id} onResolved={next=>{apply(next);setPage("edit");setNotice("Конфликт разрешён. Публикация остаётся отдельным действием.");}}/>)}
       {error && (
         <div role="alert" className="composer-error">
           {error}
@@ -298,7 +304,7 @@ export function FlowEditor({
         </p>
       ) : (
         <>
-          <div className="workspace-editor-overview"><DetailStrip items={[{label:"Отправляющий бот",value:`@${doc.flow.bot_username}`},{label:"Сообщения",value:`${chain.steps.length} из ${doc.flow.max_steps}`},{label:"Каналы для запуска",value:channels.length||"Выберите при проверке"}]}/></div>
+          <div className="workspace-editor-overview"><DetailStrip items={[{label:"Отправляющий бот",value:`@${doc.flow.bot_username}`},{label:"Сообщения",value:`${chain.steps.length} из ${doc.flow.max_steps}`},{label:setupRequestId?"Режим":isScenario?"Запуск":"Каналы для запуска",value:setupRequestId?"Черновик заявки":isScenario?"По событию":channels.length||"Выберите при проверке"}]}/></div>
           <EditorStageRail page={page} busy={busy||uploading} onEdit={()=>setPage("edit")} onReview={()=>void review()}/>
           {page === "edit" ? (
             <fieldset
@@ -324,6 +330,8 @@ export function FlowEditor({
                     value={chain}
                     onChange={setChain}
                     scope="owner"
+                    uploadPath={setupRequestId ? `/setup/requests/${setupRequestId}/media` : undefined}
+                    allowSubscribe={doc.channels.length > 0}
                     maxSteps={doc.flow.max_steps}
                     maxFiles={doc.flow.max_files}
                     onBusyChange={setUploading}
@@ -341,11 +349,11 @@ export function FlowEditor({
           ) : (
             <div className="composer-layout">
               <div>
-                <h3>Проверка перед запуском</h3>
+                <h3>{setupRequestId ? "Проверка черновика заявки" : "Проверка перед запуском"}</h3>
                 <p>
                   Отправляющий бот: <strong>@{doc.flow.bot_username}</strong>
                 </p>
-                <fieldset className="channel-picker">
+                {!setupRequestId && !isScenario && <fieldset className="channel-picker">
                   <legend>Каналы для этой цепочки</legend>
                   {doc.channels.length ? (
                     doc.channels.map((c) => (
@@ -371,14 +379,14 @@ export function FlowEditor({
                       черновик уже сохранён.
                     </p>
                   )}
-                </fieldset>
-                {!channels.length && (
+                </fieldset>}
+                {!setupRequestId && !isScenario && !channels.length && (
                   <p className="composer-notice">
                     Выберите хотя бы один канал для запуска. Черновик можно
                     оставить на потом.
                   </p>
                 )}
-                {flow.kind === "welcome" && (
+                {!setupRequestId && flow.kind === "welcome" && (
                   <details className="editor-settings">
                     <summary>
                       {total <= 240
@@ -459,10 +467,10 @@ export function FlowEditor({
               ) : (
                 <button
                   className="button primary"
-                  disabled={busy || !channels.length || conflict}
-                  onClick={() => void launch()}
+                  disabled={busy || uploading || (!setupRequestId && !isScenario && !channels.length) || conflict || (!setupRequestId && !!doc.version.publish_conflict)}
+                  onClick={() => setupRequestId ? onClose() : void launch()}
                 >
-                  Запустить на выбранных каналах
+                  {setupRequestId ? "Готово: к заявке" : isScenario ? "Опубликовать и включить сценарий" : "Запустить на выбранных каналах"}
                 </button>
               )}
             </div>

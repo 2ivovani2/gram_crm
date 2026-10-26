@@ -364,7 +364,7 @@ async def send_delivery_operation(
         context.operation.payload,
         bot_username=context.bot.username,
         path_secret=context.bot.path_secret,
-        channel_id=context.channel.id,
+        channel_id=context.channel.id if context.channel is not None else 0,
     )
     async with bot_client(token, bot_factory=Bot) as bot:
         await send_compiled_operation(

@@ -42,7 +42,7 @@ class OperationContext:
     operation: DeliveryOperation
     delivery: FlowDelivery
     bot: ManagedBot
-    channel: Channel
+    channel: Channel | None
     contact: Contact
     is_ad: bool = False
 
@@ -202,7 +202,7 @@ async def compile_preview_operations(
 async def _legacy_welcome_flow(session: AsyncSession, bot: ManagedBot) -> tuple[ContentFlow, ContentFlowVersion] | None:
     """New legacy-only greetings enter the same operation queue; old jobs stay untouched."""
     if await session.scalar(select(ContentFlow.id).where(ContentFlow.bot_id == bot.id,
-            ContentFlow.kind == "welcome").limit(1)) is not None:
+            ContentFlow.kind == "welcome", ContentFlow.setup_request_id.is_(None)).limit(1)) is not None:
         return None
     legacy = await session.scalar(select(WelcomeMessageVersion).where(
         WelcomeMessageVersion.bot_id == bot.id, WelcomeMessageVersion.is_active.is_(True)))
@@ -216,7 +216,7 @@ async def _legacy_welcome_flow(session: AsyncSession, bot: ManagedBot) -> tuple[
     if existing is not None:
         return existing[0], existing[1]
     if await session.scalar(select(ContentFlow.id).where(ContentFlow.bot_id == bot.id,
-            ContentFlow.kind == "welcome").limit(1)) is not None:
+            ContentFlow.kind == "welcome", ContentFlow.setup_request_id.is_(None)).limit(1)) is not None:
         return None
     flow = ContentFlow(bot_id=bot.id, name="Приветствие", kind="welcome", assignment_mode="all", is_active=True)
     session.add(flow)
@@ -242,15 +242,19 @@ async def schedule_content_flow(
     session: AsyncSession,
     *,
     bot: ManagedBot,
-    channel_id: int,
+    channel_id: int | None,
     contact_id: int,
     event_key: str,
     kind: str = "welcome",
     target_chat_id: int | None = None,
     target_expires_at: datetime | None = None,
     max_timeline_seconds: int | None = None,
+    selected_version_id: int | None = None,
 ) -> int | None:
-    if not await session.scalar(select(Channel.id).where(
+    if channel_id is None:
+        if kind != "scenario" or selected_version_id is None:
+            return None
+    elif not await session.scalar(select(Channel.id).where(
         Channel.id == channel_id, Channel.bot_id == bot.id,
         Channel.is_active.is_(True), Channel.connection_enabled.is_(True),
     )):
@@ -295,6 +299,27 @@ async def schedule_content_flow(
             .limit(1)
         )
     ).one_or_none()
+    if selected_version_id is not None:
+        row = (await session.execute(select(ContentFlow, ContentFlowVersion)
+            .join(ContentFlowVersion, ContentFlowVersion.flow_id == ContentFlow.id)
+            .where(ContentFlow.bot_id == bot.id, ContentFlow.kind == "scenario",
+                ContentFlow.is_active.is_(True), ContentFlowVersion.id == selected_version_id,
+                ContentFlowVersion.status == "published"))).one_or_none()
+        if row is None:
+            return None
+    if kind == "welcome" and get_settings().flow_scenarios_enabled:
+        from .models import FlowExecutionState
+        current = await session.get(FlowExecutionState, (bot.id, contact_id))
+        if current is not None and current.phase == "running" and current.active_delivery_id is not None:
+            from .models import FlowScenario
+            enabled = await session.scalar(select(FlowScenario.id).join(ContentFlowVersion,
+                ContentFlowVersion.flow_id == FlowScenario.flow_id).join(FlowDelivery,
+                FlowDelivery.version_id == ContentFlowVersion.id).where(
+                FlowDelivery.id == current.active_delivery_id, FlowScenario.enabled.is_(True)))
+            active_kind = await session.scalar(select(ContentFlow.kind).join(ContentFlowVersion).join(
+                FlowDelivery, FlowDelivery.version_id == ContentFlowVersion.id).where(FlowDelivery.id == current.active_delivery_id))
+            if active_kind != "scenario" or enabled is not None:
+                return current.active_delivery_id
     if row is None:
         legacy_flow = await _legacy_welcome_flow(session, bot) if kind == "welcome" else None
         if legacy_flow is None:
@@ -402,7 +427,7 @@ async def schedule_content_flow(
             .where(FlowDelivery.id == delivery_id)
             .values(status="failed", completed_at=datetime.now(UTC))
         )
-    elif kind == "welcome":
+    elif kind == "welcome" and channel_id is not None:
         scheduled_ad = await choose_ad(
             session,
             owner_id=bot.owner_id,
@@ -432,6 +457,9 @@ async def schedule_content_flow(
                     scheduled_ad.impression.operation_id = operation.id
                 previous_operation_id = operation.id
                 operation_position += 1
+    if kind in {"welcome", "farewell"} and channel_id is not None and target_chat_id is None:
+        from .scenarios import bind_main_delivery
+        await bind_main_delivery(session, bot, channel_id, contact_id, int(delivery_id))
     return int(delivery_id)
 
 
@@ -564,7 +592,7 @@ async def load_operation_context(session: AsyncSession, operation_id: int) -> Op
     row = (await session.execute(select(DeliveryOperation, FlowDelivery, ManagedBot, Channel, Contact, AdImpression.id.is_not(None))
         .join(FlowDelivery, FlowDelivery.id == DeliveryOperation.flow_delivery_id)
         .join(ManagedBot, ManagedBot.id == FlowDelivery.bot_id)
-        .join(Channel, Channel.id == FlowDelivery.channel_id)
+        .outerjoin(Channel, Channel.id == FlowDelivery.channel_id)
         .join(Contact, Contact.id == FlowDelivery.contact_id)
         .outerjoin(AdImpression, ad_operation_condition())
         .where(DeliveryOperation.id == operation_id))).tuples().one_or_none()
@@ -700,6 +728,14 @@ async def finish_operation(
             else:
                 metric_result = "failed"
             JOIN_REQUEST_GREETINGS.labels(metric_result).inc()
+    if get_settings().flow_scenarios_enabled and not sum(
+        client_counts.get(item, 0) for item in ("scheduled", "retry", "processing")
+    ):
+        from .scenarios import chain_finished
+        finished_delivery = await session.get(FlowDelivery, operation.flow_delivery_id)
+        if finished_delivery is not None:
+            await chain_finished(session, finished_delivery,
+                outcome="partial" if client_counts.get("failed", 0) else "completed")
     await session.commit()
     if not success:
         count_delivery_failure(error)

@@ -397,6 +397,7 @@ export function ChainComposer({
   maxSteps = 5,
   maxFiles = 5,
   allowSubscribe = true,
+  uploadPath,
   variant = "chain",
   buttonStyle,
 }: {
@@ -405,6 +406,7 @@ export function ChainComposer({
   maxSteps?: number;
   maxFiles?: number;
   allowSubscribe?: boolean;
+  uploadPath?: string;
   variant?: "chain" | "advertising";
   value: Chain;
   onChange: (v: Chain) => void;
@@ -465,7 +467,7 @@ export function ChainComposer({
       for (const [position, file] of files.entries()) {
         setUploadProgress(`Загружаем файл ${position + 1} из ${files.length}: ${file.name}`);
         const result = await (scope === "admin" ? adminApi : api)<Media>(
-          scope === "admin" ? "/catalog-media" : "/editor/media",
+          scope === "admin" ? "/catalog-media" : uploadPath || "/editor/media",
           {
             method: "POST",
             headers: {

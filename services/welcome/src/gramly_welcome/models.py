@@ -526,7 +526,7 @@ class OwnerNotification(Base):
     __table_args__ = (
         UniqueConstraint("owner_id", "dedupe_key", name="uq_owner_notification_dedupe"),
         CheckConstraint(
-            "kind IN ('onboarding','announcement','subscription_change','delivery_incident','bot_transfer','bot_deletion')",
+            "kind IN ('onboarding','announcement','subscription_change','delivery_incident','bot_transfer','bot_deletion','content_setup')",
             name="ck_owner_notification_kind",
         ),
         CheckConstraint(
@@ -940,13 +940,14 @@ class ContentFlow(Base):
     __tablename__ = "content_flow"
     __table_args__ = (
         UniqueConstraint("bot_id", "kind", "name", name="uq_content_flow_bot_kind_name"),
-        CheckConstraint("kind IN ('welcome','farewell')", name="ck_content_flow_kind"),
+        CheckConstraint("kind IN ('welcome','farewell','scenario')", name="ck_content_flow_kind"),
         CheckConstraint(
             "assignment_mode IN ('all','selected')",
             name="ck_content_flow_assignment_mode",
         ),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    setup_request_id: Mapped[int | None] = mapped_column(ForeignKey("content_setup_request.id", ondelete="CASCADE"), index=True)
     bot_id: Mapped[int] = mapped_column(ForeignKey("managed_bot.id", ondelete="CASCADE"), index=True)
     name: Mapped[str] = mapped_column(String(128))
     kind: Mapped[str] = mapped_column(String(16), index=True)
@@ -985,6 +986,7 @@ class ContentFlowVersion(Base):
         ),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    publish_conflict: Mapped[bool] = mapped_column(Boolean, default=False, server_default=text("false"))
     flow_id: Mapped[int] = mapped_column(ForeignKey("content_flow.id", ondelete="CASCADE"), index=True)
     version: Mapped[int] = mapped_column(Integer)
     edit_revision: Mapped[int] = mapped_column(BigInteger, server_default=text("1"), default=1)
@@ -1109,7 +1111,7 @@ class FlowDelivery(Base):
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     bot_id: Mapped[int] = mapped_column(ForeignKey("managed_bot.id", ondelete="CASCADE"), index=True)
-    channel_id: Mapped[int] = mapped_column(ForeignKey("channel.id", ondelete="CASCADE"), index=True)
+    channel_id: Mapped[int | None] = mapped_column(ForeignKey("channel.id", ondelete="CASCADE"), index=True)
     contact_id: Mapped[int] = mapped_column(ForeignKey("contact.id", ondelete="CASCADE"), index=True)
     version_id: Mapped[int] = mapped_column(
         ForeignKey("content_flow_version.id", ondelete="RESTRICT"), index=True
@@ -2047,3 +2049,124 @@ class WalletConsent(Base):
     enabled: Mapped[bool] = mapped_column(Boolean)
     source: Mapped[str] = mapped_column(String(128))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class FlowScenario(Base):
+    __tablename__ = "flow_scenario"
+    __table_args__ = (
+        CheckConstraint("trigger IN ('idle','join_request','joined','text')", name="ck_flow_scenario_trigger"),
+        CheckConstraint("idle_seconds BETWEEN 60 AND 15552000", name="ck_flow_scenario_idle"),
+        CheckConstraint("trigger IN ('idle','text') OR channel_id IS NOT NULL OR NOT enabled", name="ck_flow_scenario_channel"),
+        Index("uq_flow_scenario_trigger", "bot_id", "trigger", text("(CASE WHEN trigger IN ('idle','text') THEN 0 ELSE coalesce(channel_id,-flow_id) END)"), unique=True),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    bot_id: Mapped[int] = mapped_column(ForeignKey("managed_bot.id", ondelete="CASCADE"), index=True)
+    flow_id: Mapped[int] = mapped_column(ForeignKey("content_flow.id", ondelete="CASCADE"), unique=True)
+    trigger: Mapped[str] = mapped_column(String(16))
+    channel_id: Mapped[int | None] = mapped_column(ForeignKey("channel.id", ondelete="CASCADE"), index=True)
+    enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    idle_seconds: Mapped[int] = mapped_column(Integer, default=3600)
+    repeat: Mapped[bool] = mapped_column(Boolean, default=True)
+    continue_after_subscription: Mapped[bool] = mapped_column(Boolean, default=False)
+    revision: Mapped[int] = mapped_column(BigInteger, default=1)
+    availability_error: Mapped[str] = mapped_column(String(128), default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
+class FlowExecutionState(Base):
+    __tablename__ = "flow_execution_state"
+    __table_args__ = (
+        CheckConstraint("phase IN ('running','idle','paused','stopped')", name="ck_flow_execution_phase"),
+        Index("ix_flow_execution_due", "idle_due_at", postgresql_where=text("idle_due_at IS NOT NULL")),
+        Index("ix_flow_execution_retire", "last_activity_at", postgresql_where=text(
+            "phase IN ('paused','stopped') AND active_delivery_id IS NULL AND idle_due_at IS NULL")),
+    )
+    bot_id: Mapped[int] = mapped_column(ForeignKey("managed_bot.id", ondelete="CASCADE"), primary_key=True)
+    contact_id: Mapped[int] = mapped_column(ForeignKey("contact.id", ondelete="CASCADE"), primary_key=True)
+    origin_channel_id: Mapped[int | None] = mapped_column(ForeignKey("channel.id", ondelete="SET NULL"))
+    active_delivery_id: Mapped[int | None] = mapped_column(ForeignKey("flow_delivery.id", ondelete="SET NULL"), index=True)
+    execution_epoch: Mapped[uuid.UUID] = mapped_column(UUID(as_uuid=True), default=uuid.uuid4)
+    generation: Mapped[int] = mapped_column(BigInteger, default=0)
+    last_update_id: Mapped[int] = mapped_column(BigInteger, default=-1)
+    phase: Mapped[str] = mapped_column(String(16), default="running")
+    trigger: Mapped[str] = mapped_column(String(16), default="main")
+    trigger_channel_id: Mapped[int | None] = mapped_column(BigInteger)
+    idle_used: Mapped[bool] = mapped_column(Boolean, default=False)
+    last_activity_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    idle_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ContentSetupRequest(Base):
+    __tablename__ = "content_setup_request"
+    __table_args__ = (
+        CheckConstraint("status IN ('sent','accepted','in_work','awaiting_owner','published','cancelled_by_owner','cancelled_by_configurer')", name="ck_content_setup_status"),
+        Index("uq_content_setup_open_owner", "owner_id", unique=True,
+            postgresql_where=text("status IN ('sent','accepted','in_work','awaiting_owner')")),
+    )
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    owner_id: Mapped[int] = mapped_column(ForeignKey("owner.id", ondelete="CASCADE"), index=True)
+    delegate_username: Mapped[str] = mapped_column(String(32), index=True)
+    delegate_owner_id: Mapped[int | None] = mapped_column(ForeignKey("owner.id", ondelete="SET NULL"), index=True)
+    delegate_telegram_id: Mapped[int | None] = mapped_column(BigInteger)
+    status: Mapped[str] = mapped_column(String(32), default="sent", index=True)
+    status_revision: Mapped[int] = mapped_column(BigInteger, default=1)
+    package_revision: Mapped[int] = mapped_column(BigInteger, default=1)
+    submitted_package_revision: Mapped[int | None] = mapped_column(BigInteger)
+    review_hash: Mapped[str | None] = mapped_column(String(64))
+    review_live_hash: Mapped[str | None] = mapped_column(String(64))
+    review_package_revision: Mapped[int | None] = mapped_column(BigInteger)
+    invite_hash: Mapped[str | None] = mapped_column(String(64), unique=True)
+    invite_expires_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    note: Mapped[str] = mapped_column(Text, default="")
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    submitted_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    closed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), index=True)
+    payload_purged_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+class ContentSetupBot(Base):
+    __tablename__ = "content_setup_bot"
+    __table_args__ = (UniqueConstraint("request_id", "bot_id", name="uq_content_setup_bot"),)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("content_setup_request.id", ondelete="CASCADE"), index=True)
+    bot_id: Mapped[int | None] = mapped_column(ForeignKey("managed_bot.id", ondelete="SET NULL"), index=True)
+    bot_name: Mapped[str] = mapped_column(String(128), default="")
+
+
+class ContentSetupFlow(Base):
+    __tablename__ = "content_setup_flow"
+    __table_args__ = (UniqueConstraint("request_bot_id", "target_flow_id", name="uq_content_setup_target"),)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    request_bot_id: Mapped[int] = mapped_column(ForeignKey("content_setup_bot.id", ondelete="CASCADE"), index=True)
+    target_flow_id: Mapped[int | None] = mapped_column(ForeignKey("content_flow.id", ondelete="SET NULL"))
+    editor_flow_id: Mapped[int | None] = mapped_column(ForeignKey("content_flow.id", ondelete="SET NULL"), unique=True)
+    name: Mapped[str] = mapped_column(String(128))
+    kind: Mapped[str] = mapped_column(String(16))
+    base_snapshot: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    proposed_settings: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    result_snapshot: Mapped[dict[str, Any] | None] = mapped_column(JSONB)
+    removed: Mapped[bool] = mapped_column(Boolean, default=False)
+
+
+class ContentSetupMedia(Base):
+    __tablename__ = "content_setup_media"
+    __table_args__ = (UniqueConstraint("request_id", "storage_key", name="uq_content_setup_media"),)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("content_setup_request.id", ondelete="CASCADE"), index=True)
+    editor_media_id: Mapped[uuid.UUID | None] = mapped_column(ForeignKey("editor_media.id", ondelete="SET NULL"), index=True)
+    storage_key: Mapped[str] = mapped_column(String(1024), index=True)
+    descriptor: Mapped[dict[str, Any]] = mapped_column(JSONB)
+
+
+class ContentSetupEvent(Base):
+    __tablename__ = "content_setup_event"
+    __table_args__ = (UniqueConstraint("request_id", "event_key", name="uq_content_setup_event"),)
+    id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    request_id: Mapped[int] = mapped_column(ForeignKey("content_setup_request.id", ondelete="CASCADE"), index=True)
+    actor_id: Mapped[int | None] = mapped_column(ForeignKey("owner.id", ondelete="SET NULL"))
+    actor_telegram_id: Mapped[int | None] = mapped_column(BigInteger)
+    event_key: Mapped[str] = mapped_column(String(128))
+    kind: Mapped[str] = mapped_column(String(32))
+    comment: Mapped[str] = mapped_column(Text, default="")
+    context: Mapped[dict[str, Any]] = mapped_column(JSONB, default=dict)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now(), index=True)

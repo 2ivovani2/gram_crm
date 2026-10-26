@@ -76,7 +76,7 @@ export async function api<T>(path: string, options: RequestInit = {}): Promise<T
   const send = () => fetchWithTimeout(
     `/api/v1${path}`,
     { ...options, headers, credentials: "same-origin" },
-    path === "/editor/media" && options.method === "POST" ? 120_000 : 12_000,
+    (path === "/editor/media" || /^\/setup\/requests\/\d+\/media$/.test(path)) && options.method === "POST" ? 120_000 : 12_000,
   );
   let response = await send();
   if (mutation && response.status === 403) {

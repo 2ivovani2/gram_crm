@@ -48,7 +48,7 @@ WITH scanned AS MATERIALIZED (
  AND (SELECT count(*) FROM marked)>=0
  RETURNING o.flow_delivery_id,o.status
 ), counts AS (
- SELECT f.bot_id,f.channel_id,f.version_id,timezone('Europe/Minsk',f.created_at)::date AS day,
+ SELECT f.bot_id,coalesce(f.channel_id,0) AS channel_id,f.version_id,timezone('Europe/Minsk',f.created_at)::date AS day,
         r.status,count(*) AS count FROM removed r JOIN flow_delivery f ON f.id=r.flow_delivery_id GROUP BY 1,2,3,4,5
 ), saved AS (
  INSERT INTO delivery_operation_history_daily(bot_id,channel_id,version_id,day,status,count)
@@ -96,7 +96,7 @@ WITH scanned AS MATERIALIZED (
  ON CONFLICT(bot_id,event_key) DO UPDATE SET expires_at=greatest(flow_receipt.expires_at,excluded.expires_at)
  RETURNING 1
 ), counts AS (
- SELECT r.bot_id,r.channel_id,r.version_id,timezone('Europe/Minsk',r.created_at)::date AS day,r.status,count(*) AS count,
+ SELECT r.bot_id,coalesce(r.channel_id,0) AS channel_id,r.version_id,timezone('Europe/Minsk',r.created_at)::date AS day,r.status,count(*) AS count,
  f.kind,count(*) FILTER(WHERE r.retention_expired_window) AS expired_window_count
  FROM removed r JOIN content_flow_version v ON v.id=r.version_id JOIN content_flow f ON f.id=v.flow_id GROUP BY 1,2,3,4,5,7
 ), saved AS (
@@ -424,3 +424,20 @@ async def detach_contact_ads(
         progress.update(after_id=row["last_id"] or 0, last_scanned=row["scanned"],
                         passes=int(progress.get("passes", 0)) + int(row["scanned"] == 0))
     return int(row["removed"])
+
+
+async def prune_execution_states(session: AsyncSession, now: datetime, *, limit: int = 250) -> int:
+    # Active timers/executions keep their contact FK; inactive state has no useful payload after 72h.
+    result = await session.scalar(text("""
+        WITH candidates AS MATERIALIZED (
+          SELECT s.bot_id,s.contact_id FROM flow_execution_state s JOIN contact c ON c.id=s.contact_id
+          WHERE s.phase IN ('paused','stopped') AND s.active_delivery_id IS NULL AND s.idle_due_at IS NULL
+          AND s.last_activity_at<:cutoff
+          AND pg_try_advisory_xact_lock(hashtextextended('flow-execution:'||s.bot_id::text||':'||c.telegram_id::text,0))
+          ORDER BY s.last_activity_at LIMIT :limit FOR UPDATE OF s SKIP LOCKED
+        ), removed AS (
+          DELETE FROM flow_execution_state s USING candidates c
+          WHERE s.bot_id=c.bot_id AND s.contact_id=c.contact_id RETURNING 1
+        ) SELECT count(*) FROM removed
+    """), {"cutoff": now-timedelta(days=HISTORY_DAYS), "limit": min(limit, 250)})
+    return int(result or 0)

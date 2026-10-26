@@ -44,6 +44,10 @@ class DraftConflictError(ContentValidationError):
     pass
 
 
+class ContentSetupLocked(ContentValidationError):
+    pass
+
+
 async def check_draft_revision(
     session: AsyncSession, owner_id: int, expected: int | None, *,
     version_id: int | None = None, step_id: int | None = None, flow_id: int | None = None,
@@ -291,9 +295,11 @@ async def clone_bot_configuration(
     destination = by_id.get(destination_bot_id)
     if source is None or destination is None:
         raise ContentValidationError("Исходный или новый бот не найден")
+    from .setup_access import assert_content_edit_allowed
+    await assert_content_edit_allowed(session, destination.id)
     existing_flows = int(
         await session.scalar(
-            select(func.count(ContentFlow.id)).where(ContentFlow.bot_id == destination.id)
+            select(func.count(ContentFlow.id)).where(ContentFlow.bot_id == destination.id, ContentFlow.setup_request_id.is_(None))
         )
         or 0
     )
@@ -319,7 +325,7 @@ async def clone_bot_configuration(
             select(ContentFlowVersion.id)
             .join(ContentFlow, ContentFlow.id == ContentFlowVersion.flow_id)
             .join(ContentStep, ContentStep.version_id == ContentFlowVersion.id)
-            .where(ContentFlow.bot_id == source.id)
+            .where(ContentFlow.bot_id == source.id, ContentFlow.setup_request_id.is_(None))
             .group_by(ContentFlowVersion.id)
             .having(func.count(ContentStep.id) > MAX_FLOW_STEPS)
             .limit(1)
@@ -337,7 +343,7 @@ async def clone_bot_configuration(
         (
             await session.scalars(
                 select(ContentFlow)
-                .where(ContentFlow.bot_id == source.id)
+                .where(ContentFlow.bot_id == source.id, ContentFlow.setup_request_id.is_(None))
                 .order_by(ContentFlow.id)
             )
         ).all()
@@ -363,6 +369,20 @@ async def clone_bot_configuration(
                 )
             ).all()
         )
+        if source_flow.kind == "scenario":
+            from .models import FlowScenario
+            config = await session.scalar(select(FlowScenario).where(FlowScenario.flow_id == source_flow.id))
+            if config is not None:
+                # Channel identities belong to one bot; a copied trigger needs explicit reconnection.
+                target_channel = None
+                if config.channel_id is not None:
+                    channel_chat = await session.scalar(select(Channel.telegram_id).where(Channel.id == config.channel_id))
+                    target_channel = await session.scalar(select(Channel.id).where(Channel.bot_id == destination.id,
+                        Channel.telegram_id == channel_chat, Channel.is_active.is_(True), Channel.connection_enabled.is_(True)))
+                session.add(FlowScenario(bot_id=destination.id, flow_id=target_flow.id, trigger=config.trigger,
+                    channel_id=target_channel, enabled=False, idle_seconds=config.idle_seconds,
+                    repeat=config.repeat, continue_after_subscription=config.continue_after_subscription,
+                    availability_error="Выберите подключённый канал этого бота" if config.trigger in {"joined", "join_request"} and target_channel is None else "Проверьте настройки и включите сценарий"))
         for source_version in versions:
             target_version = ContentFlowVersion(
                 flow_id=target_flow.id,
@@ -430,8 +450,12 @@ async def lock_content_bot(
                 statement = statement.where(ContentStep.id == step_id)
             else:
                 raise ValueError("A content resource is required")
-    if await session.scalar(statement.with_for_update(of=ManagedBot, key_share=True)) is None:
+    locked_bot_id = await session.scalar(statement.with_for_update(of=ManagedBot, key_share=True))
+    if locked_bot_id is None:
         raise ContentValidationError("Content bot was not found")
+    from .setup_access import assert_content_edit_allowed
+    await assert_content_edit_allowed(session, int(locked_bot_id), flow_id=flow_id,
+        version_id=version_id, step_id=step_id)
 
 
 async def _owned_flow(
@@ -1102,7 +1126,9 @@ async def delete_step(session: AsyncSession, owner_id: int, step_id: int) -> lis
     return sorted(set(candidate_keys) - referenced)
 
 
-async def publish_draft(session: AsyncSession, owner_id: int, version_id: int) -> ContentFlowVersion:
+async def publish_draft(session: AsyncSession, owner_id: int, version_id: int, *, activate_trigger: bool = True) -> ContentFlowVersion:
+    from .setup_access import assert_setup_publish_allowed
+    assert_setup_publish_allowed()
     await lock_content_bot(session, owner_id, version_id=version_id)
     version = await session.scalar(
         select(ContentFlowVersion)
@@ -1117,6 +1143,8 @@ async def publish_draft(session: AsyncSession, owner_id: int, version_id: int) -
     )
     if version is None:
         raise ContentValidationError("Editable draft was not found")
+    if version.publish_conflict:
+        raise DraftConflictError("Опубликованная версия обновлена настройщиком. Сначала сравните её с вашим черновиком и разрешите конфликт")
     steps = list(
         (
             await session.scalars(
@@ -1154,6 +1182,9 @@ async def publish_draft(session: AsyncSession, owner_id: int, version_id: int) -
         )
         .values(status="archived")
     )
+    if flow.kind == "scenario" and activate_trigger:
+        from .scenario_service import activate_scenario
+        await activate_scenario(session, owner_id, flow.id)
     version.status = "published"
     version.published_at = datetime.now(UTC)
     session.add(
@@ -1176,6 +1207,8 @@ async def set_flow_assignments(
     channel_ids: list[int] | None,
 ) -> None:
     flow = await _owned_flow(session, owner_id, flow_id, lock=True)
+    if flow.kind == "scenario":
+        raise ContentValidationError("Канал сценария выбирается в настройках триггера")
     await session.execute(delete(FlowChannelAssignment).where(FlowChannelAssignment.flow_id == flow.id))
     if channel_ids is None:
         flow.assignment_mode = "all"

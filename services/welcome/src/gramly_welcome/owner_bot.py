@@ -402,6 +402,8 @@ async def main_keyboard(*, show_view_offer: bool = False) -> InlineKeyboardMarku
                 )
             ],
         ]
+    if settings.content_setup_enabled:
+        rows.insert(-1, [inline_button("Настройка приветок", callback_data="setup:out:0", theme=theme)])
     rows.insert(-1, [inline_button("Баланс · USDT", callback_data="menu:wallet", theme=theme)])
     if settings.view_bot_username:
         rows.insert(-1, [inline_button(
@@ -647,6 +649,14 @@ async def remove_customer_webhook(managed: ManagedBot, settings: Settings) -> No
 async def start(message: Message, owner: Owner, state: FSMContext) -> None:
     await state.clear()
     command = (message.text or "").split(maxsplit=1)
+    if len(command) == 2 and command[1] == "setup_create":
+        from .setup_bot import show_bot_picker
+        await show_bot_picker(message, owner, [])
+        return
+    if len(command) == 2 and command[1].startswith("setup_"):
+        from .setup_bot import accept_invite
+        await accept_invite(message, owner, command[1][6:])
+        return
     if len(command) == 2 and command[1].startswith("connect_"):
         raw_id = command[1][8:]
         if raw_id.isdigit():
@@ -955,6 +965,12 @@ async def receive_token(message: Message, owner: Owner, state: FSMContext) -> No
             "⚠️ Telegram временно недоступен. Попробуйте чуть позже.",
             reply_markup=InlineKeyboardMarkup(inline_keyboard=[_home_row()]),
         )
+        return
+    if (await state.get_data()).get("setup_after_connect"):
+        await state.clear()
+        await state.update_data(setup_bots=[managed.id])
+        from .setup_bot import show_bot_picker
+        await show_bot_picker(message, owner, [managed.id])
         return
     catalog_id = (await state.get_data()).get("catalog_template_id")
     if catalog_id:
@@ -1286,6 +1302,7 @@ async def send_bot_card(message: Message, bot: ManagedBot, *, check_note: str = 
     keyboard = InlineKeyboardMarkup(
         inline_keyboard=[
             [owner_button(text="Открыть в Gramly", web_app=WebAppInfo(url=f"{get_settings().mini_app_url}?section=bots&bot={bot.id}"), style="primary", emoji_key="important")],
+            *([[owner_button(text="Сценарии", callback_data=f"scenario:list:{bot.id}")]] if get_settings().flow_scenarios_enabled else []),
             [
                 owner_button(text="Подключить канал", callback_data=f"connect:{bot.id}", emoji_key="channel"),
                 owner_button(text="Проверить каналы", callback_data=f"channels:{bot.id}"),
@@ -1549,7 +1566,9 @@ async def send_chain_editor(
         )
     is_farewell = snapshot.flow.kind == "farewell"
     lines = [
-        "👋 <b>Редактор прощальной цепочки</b>"
+        "⚡ <b>Редактор сценария</b>"
+        if snapshot.flow.kind == "scenario"
+        else "👋 <b>Редактор прощальной цепочки</b>"
         if is_farewell
         else "💬 <b>Редактор приветственной цепочки</b>",
         f"\nЧерновик версии <b>{snapshot.version.version}</b>",
@@ -1566,7 +1585,7 @@ async def send_chain_editor(
             "⚠️ Business закончился: новые доставки используют первые 5 файлов. "
             "Для отправки всех вложений продлите Business."
         )
-    if not is_farewell:
+    if snapshot.flow.kind == "welcome":
         timeline = flow_timeline_seconds(snapshot.version, snapshot.steps)
         if timeline <= JOIN_REQUEST_MAX_TIMELINE_SECONDS:
             lines.append(
@@ -1674,6 +1693,13 @@ async def send_chain_editor(
             _home_row(),
         ]
     )
+    if snapshot.flow.kind == "scenario":
+        from .models import FlowScenario
+        async with session_factory() as session:
+            scenario_id = await session.scalar(select(FlowScenario.id).where(FlowScenario.flow_id == snapshot.flow.id))
+        rows = [row for row in rows if not any((button.callback_data or "").startswith("chain:assign:") for button in row)]
+        if scenario_id is not None:
+            rows.insert(-1, [owner_button(text="Настройки сценария", callback_data=f"scenario:view:{scenario_id}")])
     sender = edit_with_ui_fallback if edit else owner_answer
     await sender(message, "\n".join(lines), reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
 
@@ -2346,7 +2372,7 @@ async def publish_chain(callback: CallbackQuery, owner: Owner, state: FSMContext
     await owner_answer(
         message,
         f"🚀 <b>Цепочка опубликована</b> · версия {version.version}\n\n"
-        f"Новые {'уходы' if flow and flow.kind == 'farewell' else 'вступления'} уже используют эту версию. "
+        f"Новые {'события сценария' if flow and flow.kind == 'scenario' else 'уходы' if flow and flow.kind == 'farewell' else 'вступления'} уже используют эту версию. "
         "Текущие доставки сохраняют свой snapshot.",
         reply_markup=_one_button("← К боту", f"bot:{flow.bot_id}" if flow else "bots:0"),
     )
@@ -3934,6 +3960,10 @@ def interface_dispatcher() -> Dispatcher:
         dispatcher.pre_checkout_query.outer_middleware(middleware)
         from .wallet_bot import router as wallet_router
         dispatcher.include_router(wallet_router)
+        from .scenario_bot import router as scenario_router
+        dispatcher.include_router(scenario_router)
+        from .setup_bot import router as setup_router
+        dispatcher.include_router(setup_router)
         dispatcher.include_router(router)
         _dispatcher = dispatcher
     return _dispatcher

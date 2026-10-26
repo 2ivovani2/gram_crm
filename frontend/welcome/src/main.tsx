@@ -4,7 +4,10 @@ import { Alert, Badge, Button, Card, Empty, Spinner } from "@santi020k/lumen-rea
 import "@santi020k/lumen-react/styles/critical.css";
 import { ApiError, api, setCsrfToken } from "./api";
 const AdminApp=lazy(()=>import("./admin").then(m=>({default:m.AdminApp})));
-const FlowEditor=lazy(()=>import("./editor/flow-editor").then(m=>({default:m.FlowEditor})));
+import {FlowDialog} from "./editor/flow-dialog";
+const ScenariosPage=lazy(()=>import("./scenarios").then(m=>({default:m.ScenariosPage})));
+const SetupRequestsPage=lazy(()=>import("./setup-requests").then(m=>({default:m.SetupRequestsPage})));
+import "./content-workspaces.css";
 import { ChannelApproval } from "./channel-approval";
 import { Subscriptions, type SubscriptionPlan } from "./subscriptions";
 import { BotAudienceSettings } from "./bot-audience-settings";
@@ -76,7 +79,7 @@ function formatCountdown(expiresAt: string, now: number): string {
   return seconds>0?`${String(minutes).padStart(2,"0")}:${String(remainder).padStart(2,"0")}`:"истёк";
 }
 
-const tabs = ["Главная", "Приветствие", "База", "Рассылки", "Шаблоны", "Боты", "Аналитика", "Обучение", "Подписка", "Партнёры", "Ещё"] as const;
+const tabs = ["Главная", "Приветствие", "База", "Рассылки", "Шаблоны", "Боты", "Аналитика", "Обучение", "Подписка", "Партнёры", "Сценарии", "Настройка приветок", "Ещё"] as const;
 type Tab = typeof tabs[number];
 type IconName = "home" | "bot" | "flow" | "chart" | "more" | "arrow" | "empty";
 
@@ -138,7 +141,7 @@ function MiniApp() {
   const [analytics,setAnalytics]=useState<any>(null); const [partners,setPartners]=useState<any>(null);
   const [privateAvailable,setPrivateAvailable]=useState(false);
   const [plans,setPlans]=useState<Plan[]>([]); const [tab,setTab]=useState<Tab>("Главная");
-  const [activeBot,setActiveBot]=useState<number|null>(null); const [editor,setEditor]=useState<Flow|null>(null);
+  const [activeBot,setActiveBot]=useState<number|null>(null); const [editor,setEditor]=useState<Flow|{id:number;name:string;kind:string}|null>(null);
   const [botUsername,setBotUsername]=useState("GramlyHelloBot");
   const [paymentBusy,setPaymentBusy]=useState<"crypto"|"stars"|null>(null);
   const [paymentMessage,setPaymentMessage]=useState("");
@@ -167,6 +170,8 @@ function MiniApp() {
         else if(requestedSection==="learning")setTab("Обучение");
         else if(requestedSection==="bots")setTab("Боты");
         else if(requestedSection==="subscription")setTab("Подписка");
+        else if(requestedSection==="scenarios")setTab("Сценарии");
+        else if(requestedSection==="setup")setTab("Настройка приветок");
         setReady(true);
         const optional=await Promise.allSettled([api<{plans:Plan[];private_weekly?:unknown}>("/plans"),api<any>("/analytics"),api<any>("/referrals")]);
         if(!active)return;
@@ -232,7 +237,7 @@ function MiniApp() {
   const firstName=me?.owner?.first_name||"друг";
   const channelCount=bots.reduce((total,bot)=>total+bot.channels,0);
   const published=flows.some(flow=>flow.versions.some(version=>version.status==="published"));
-  const activeNavigation=navigation.findIndex(item=>tab===item.tab||(item.tab==="Ещё"&&["Подписка","Партнёры","Боты","Аналитика","Обучение","Шаблоны"].includes(tab)));
+  const activeNavigation=navigation.findIndex(item=>tab===item.tab||(item.tab==="Ещё"&&["Подписка","Партнёры","Боты","Аналитика","Обучение","Шаблоны","Сценарии","Настройка приветок"].includes(tab)));
   return <div className="app-shell mini-app">
     <header className="topbar"><div><span className="topbar-kicker">GRAMLY HELLO</span><strong>Привет, {firstName}</strong></div><div className="account"><span className="account-avatar">{firstName.slice(0,1).toUpperCase()}</span><Status ok={me?.access?.plan === "business"}>{me?.access?.plan_name || "Free"}</Status></div></header>
     <main className="content" id="miniapp-content">{error&&<ErrorBox message={error}/>} {secondaryError&&<ErrorBox message={secondaryError}/>}
@@ -249,8 +254,10 @@ function MiniApp() {
       {tab==="База"&&<AudiencePage bots={bots} activeBot={activeBot} onBotChange={setActiveBot}/>}
       {tab==="Рассылки"&&<BroadcastsPage bots={bots} activeBot={activeBot} onBotChange={setActiveBot}/>}
       {tab==="Обучение"&&<LearningPage/>}
+      {tab==="Сценарии"&&<><button className="back-link" onClick={()=>openTab("Ещё")}>← Назад</button><Suspense fallback={<p role="status">Загружаем сценарии…</p>}><ScenariosPage bots={bots} activeBot={activeBot} onBotChange={setActiveBot} onEdit={setEditor}/></Suspense></>}
+      {tab==="Настройка приветок"&&<><button className="back-link" onClick={()=>openTab("Ещё")}>← Назад</button><Suspense fallback={<p role="status">Загружаем заявки…</p>}><SetupRequestsPage bots={bots} botUsername={botUsername}/></Suspense></>}
       {tab==="Аналитика"&&<section><div className="section-head"><div><span className="eyebrow">ТОЛЬКО РЕАЛЬНЫЕ ДАННЫЕ</span><h2>Аналитика</h2></div></div>{!((analytics?.deliveries?.completed||0)+(analytics?.deliveries?.failed||0)+(analytics?.deliveries?.partial||0)+(analytics?.rotation?.impressions||0)+(analytics?.rotation?.conversions||0))&&<EmptyState title="Данных пока нет" text="Статистика появится после первого события Telegram и попытки доставки цепочки."/>}<div className="metrics wet-panel"><Metric label="Успешные цепочки" value={analytics?.deliveries?.completed||0}/><Metric label="Ошибки" value={(analytics?.deliveries?.failed||0)+(analytics?.deliveries?.partial||0)}/><Metric label="Показы ротации" value={analytics?.rotation?.impressions||0}/><Metric label="Подписки" value={analytics?.rotation?.conversions||0}/></div><div className="note wet-panel">Telegram не передаёт пол и страну пользователя — поэтому мы не показываем выдуманные данные.</div></section>}
-      {tab==="Ещё"&&<section className="workspace-settings"><PageIntro eyebrow="НАСТРОЙКИ И ПОМОЩЬ" title="Ещё" description="Ваши подключения, возможности и помощь — в одном месте."/><div className="workspace-settings-profile"><span className="workspace-profile-avatar">{firstName.slice(0,1).toUpperCase()}</span><div><strong>{firstName}</strong><small>{me?.access?.plan_name||"Free"} · {bots.length} ботов · {channelCount} каналов</small></div></div><MotionGroup className="workspace-settings-grid"><ActionTile icon="bot" title="Боты и каналы" description={`${bots.length} подключено · Настройка ботов и заявок`} onClick={()=>openTab("Боты")}/><ActionTile icon="chart" title="Аналитика" description="Доставки и конверсии" onClick={()=>openTab("Аналитика")} tone="cyan"/><ActionTile icon="play" title="Обучение" description="Быстрый старт и видео" onClick={()=>openTab("Обучение")} tone="neutral"/><ActionTile icon="wallet" title="Тариф" description={me?.access?.plan_name||"Free"} onClick={()=>openTab("Подписка")}/><ActionTile icon="people" title="Партнёрская программа" description={`${partners?.active_referrals||0} активных клиентов`} onClick={()=>openTab("Партнёры")} tone="cyan"/></MotionGroup><div className="appearance-row"><span><b>Оформление</b><small>Как в Telegram · {theme==="dark"?"тёмная тема":"светлая тема"}</small></span></div></section>}
+      {tab==="Ещё"&&<section className="workspace-settings"><PageIntro eyebrow="НАСТРОЙКИ И ПОМОЩЬ" title="Ещё" description="Ваши подключения, возможности и помощь — в одном месте."/><div className="workspace-settings-profile"><span className="workspace-profile-avatar">{firstName.slice(0,1).toUpperCase()}</span><div><strong>{firstName}</strong><small>{me?.access?.plan_name||"Free"} · {bots.length} ботов · {channelCount} каналов</small></div></div><MotionGroup className="workspace-settings-grid"><ActionTile icon="spark" title="Сценарии" description="Событие → цепочка сообщений" onClick={()=>openTab("Сценарии")} tone="cyan"/><ActionTile icon="shield" title="Настройка приветок" description="Поручите сообщения настройщику" onClick={()=>openTab("Настройка приветок")}/><ActionTile icon="bot" title="Боты и каналы" description={`${bots.length} подключено · Настройка ботов и заявок`} onClick={()=>openTab("Боты")}/><ActionTile icon="chart" title="Аналитика" description="Доставки и конверсии" onClick={()=>openTab("Аналитика")} tone="cyan"/><ActionTile icon="play" title="Обучение" description="Быстрый старт и видео" onClick={()=>openTab("Обучение")} tone="neutral"/><ActionTile icon="wallet" title="Тариф" description={me?.access?.plan_name||"Free"} onClick={()=>openTab("Подписка")}/><ActionTile icon="people" title="Партнёрская программа" description={`${partners?.active_referrals||0} активных клиентов`} onClick={()=>openTab("Партнёры")} tone="cyan"/></MotionGroup><div className="appearance-row"><span><b>Оформление</b><small>Как в Telegram · {theme==="dark"?"тёмная тема":"светлая тема"}</small></span></div></section>}
       {tab==="Подписка"&&<><button className="back-link" onClick={()=>openTab("Ещё")}>← Назад</button><Subscriptions plans={plans} me={me} privateAvailable={privateAvailable} busy={paymentBusy!==null} message={paymentMessage} pay={(provider,months,offer)=>{if(provider==="crypto")void payCrypto(months,offer);else void payStars(months)}} refresh={refreshAccess}/></>}
       {tab==="Партнёры"&&<section><button className="back-link" onClick={()=>openTab("Ещё")}>← Назад</button><div className="section-head"><div><span className="eyebrow">ПАРТНЁРСКИЙ СЧЁТ</span><h2>Партнёрская программа</h2></div></div>{!(partners?.active_referrals||0)&&<EmptyState title="Активных рефералов пока нет" text="Поделитесь персональной ссылкой. Начисление появится после первой подтверждённой оплаты приглашённого клиента."/>}<div className="metrics wet-panel"><Metric label="Активные клиенты" value={partners?.active_referrals||0}/><Metric label="Доступно" value={`${partners?.balance_rub||0} ₽`}/></div><label className="copy-field wet-panel"><span>Ваша ссылка</span><input readOnly value={partners?.url||""}/><button onClick={()=>navigator.clipboard.writeText(partners?.url||"")}>Копировать</button></label></section>}
       {tab==="Ещё"&&<section className="wet-panel support-panel"><h2>Поддержка и обратная связь</h2><p>Расскажите: что нажал → что ожидал увидеть → что фактически произошло. Приложите скриншот или видео, username бота и примерное время ошибки.</p><p>Не отправляйте токены, пароли и коды входа.</p><a className="button ghost" href="https://t.me/gramlymanager" onClick={event=>{if(tg?.openTelegramLink){event.preventDefault();tg.openTelegramLink("https://t.me/gramlymanager");}}}>Написать в поддержку</a></section>}
@@ -260,11 +267,6 @@ function MiniApp() {
   </div>;
 }
 
-function FlowDialog({flow,onClose}:{flow:Flow;onClose:()=>void}){
-  const dialog=useRef<HTMLDialogElement>(null);
-  useEffect(()=>{const node=dialog.current;node?.showModal();return()=>node?.close()},[]);
-  return <dialog className="modal" ref={dialog} aria-label="Редактор цепочки" onCancel={event=>{if(event.target!==event.currentTarget)return;event.preventDefault();const close=dialog.current?.querySelector<HTMLButtonElement>('.workspace-heading>button');if(close)close.click();else onClose()}}><Suspense fallback={<p role="status">Загружаем редактор…</p>}><FlowEditor flow={flow} onClose={onClose}/></Suspense></dialog>;
-}
 
 const isAdmin = document.title.includes("Control");
 const rootElement=document.getElementById("root");

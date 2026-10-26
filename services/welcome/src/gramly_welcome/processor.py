@@ -156,6 +156,10 @@ def is_actionable_payload(payload: dict[str, Any]) -> bool:
 
 
 def _telegram_user(payload: dict[str, Any]) -> dict[str, Any] | None:
+    membership = payload.get("my_chat_member") or {}
+    private_chat = membership.get("chat") or {}
+    if private_chat.get("type") == "private" and "id" in private_chat:
+        return {"id": private_chat["id"]}
     for event_name in ("chat_join_request", "chat_member"):
         event = payload.get(event_name)
         if not isinstance(event, dict):
@@ -647,8 +651,8 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
             channel_id=channel_id,
             contact_id=contact_id,
             update_id=event.update_id,
-            old_active=old_status in active,
-            new_active=new_status in active,
+            old_active=old_status in active and (old_status != "restricted" or bool(old.get("is_member"))),
+            new_active=new_status in active and (new_status != "restricted" or bool(new.get("is_member"))),
         )
         if joined:
             open_request = await close_open_join_request(

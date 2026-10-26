@@ -6,12 +6,13 @@ from datetime import UTC, datetime, timedelta
 from typing import Any, cast
 
 from aiogram.types import User
-from sqlalchemy import delete, func, select, update
+from sqlalchemy import delete, exists, func, select, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .commercial import lock_bot_admission
 from .config import Settings
+from .content_service import ContentSetupLocked
 from .crypto import TokenKeyring
 from .models import (
     Channel,
@@ -19,6 +20,8 @@ from .models import (
     ContentAttachment,
     ContentFlow,
     ContentFlowVersion,
+    ContentSetupBot,
+    ContentSetupRequest,
     ContentStep,
     EventLog,
     JoinRequest,
@@ -31,6 +34,7 @@ from .models import (
     WelcomeMessageVersion,
 )
 from .retention_stats import delivery_history, legacy_history, operation_history
+from .setup_access import OPEN_SETUP_STATUSES, assert_content_edit_allowed, guard_legacy_content
 
 
 async def owner_from_telegram(
@@ -285,6 +289,8 @@ async def pending_requests(session: AsyncSession, bot_id: int) -> int:
 async def update_delay(session: AsyncSession, bot_id: int, field: str, value: int) -> None:
     if field not in {"welcome_delay_seconds", "approval_delay_seconds"}:
         raise ValueError("Unsupported delay field")
+    if field == "welcome_delay_seconds":
+        await guard_legacy_content(session, bot_id)
     await session.execute(
         update(ManagedBot)
         .where(ManagedBot.id == bot_id)
@@ -333,6 +339,7 @@ async def save_welcome_message(
     payload: dict[str, Any],
     media: dict[str, Any] | None,
 ) -> WelcomeMessageVersion:
+    await guard_legacy_content(session, bot_id, owner_id=owner_id)
     await session.execute(select(ManagedBot.id).where(ManagedBot.id == bot_id).with_for_update())
     version_number = (
         int(
@@ -379,6 +386,7 @@ async def append_album_item(
     item_payload: dict[str, Any],
     media: dict[str, Any],
 ) -> None:
+    await guard_legacy_content(session, bot_id, owner_id=owner_id)
     finalize_at = datetime.now(UTC) + timedelta(seconds=3)
     draft_id = await session.scalar(
         insert(WelcomeDraft)
@@ -424,7 +432,10 @@ async def finalize_due_albums(session: AsyncSession, limit: int = 20) -> list[tu
         (
             await session.scalars(
                 select(WelcomeDraft)
-                .where(WelcomeDraft.finalize_at <= now)
+                .where(WelcomeDraft.finalize_at <= now, ~exists(select(ContentSetupBot.id)
+                    .join(ContentSetupRequest, ContentSetupRequest.id == ContentSetupBot.request_id)
+                    .where(ContentSetupBot.bot_id == WelcomeDraft.bot_id,
+                        ContentSetupRequest.status.in_(OPEN_SETUP_STATUSES))))
                 .order_by(WelcomeDraft.finalize_at, WelcomeDraft.id)
                 .limit(limit)
                 .with_for_update(skip_locked=True)
@@ -440,6 +451,10 @@ async def finalize_due_albums(session: AsyncSession, limit: int = 20) -> list[tu
             await session.execute(
                 select(ManagedBot.id).where(ManagedBot.id == draft.bot_id).with_for_update()
             )
+            try:
+                await assert_content_edit_allowed(session, draft.bot_id)
+            except ContentSetupLocked:
+                continue
             number = (
                 int(
                     await session.scalar(

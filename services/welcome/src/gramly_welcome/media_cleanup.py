@@ -19,6 +19,7 @@ WITH operation_reference AS MATERIALIZED (
     SELECT 1 FROM delivery_operation WHERE media @> CAST(:media AS jsonb)
 )
 SELECT EXISTS(SELECT 1 FROM content_attachment WHERE storage_key=:key)
+    OR EXISTS(SELECT 1 FROM content_setup_media WHERE storage_key=:key)
     OR EXISTS(SELECT 1 FROM welcome_media WHERE storage_key=:key)
     OR EXISTS(SELECT 1 FROM welcome_draft_media WHERE storage_key=:key)
     OR EXISTS(SELECT 1 FROM broadcast WHERE content @> CAST(:broadcast AS jsonb))

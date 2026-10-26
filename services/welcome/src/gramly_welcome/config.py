@@ -35,6 +35,8 @@ class Settings(BaseSettings):
     delivery_relay_batch_size: int = Field(default=500, ge=1, le=2000)
     worker_poll_seconds: float = Field(default=0.25, ge=0.05, le=10)
     max_attempts: int = Field(default=12, ge=1, le=100)
+    flow_scenarios_enabled: bool = False
+    content_setup_enabled: bool = False
     separate_owner_worker: bool = False
     owner_action_timeout_seconds: int = Field(default=120, ge=10, le=180)
     owner_lease_seconds: int = Field(default=180, ge=30, le=300)

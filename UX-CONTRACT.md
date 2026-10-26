@@ -127,3 +127,22 @@ Staging is not an active product contour. Its workloads default to zero, schedul
 - A Telegram preview stays visible after its own control response. Only the next accepted user action retires its messages; cleanup runs after that next response and never removes the new current preview. The preview has an explicit close action.
 - Support is labelled «Поддержка и Обратная связь» and opens @gramlymanager from both owner bot and Mini App.
 - CRM confirms the 2–3 day withdrawal processing window immediately after successful request creation, independently of accountant notification delivery; failed creation never promises a withdrawal.
+
+
+## Scenarios and external setup requests
+
+- **Ещё → Сценарии** owns four triggers: private text, connected-channel join request, actual membership and idle1min–180days. The same chain editor owns the message body. Normal welcome/farewell chains remain separate. New configured events replace remaining steps, preserving already sent messages; `/stop` cancels timers and steps.
+- **Ещё → Настройка приветок** owns outgoing/incoming requests. Creating shows selected bots and username before confirmation. No-bot users enter the existing Telegram connection flow and return to request creation. All plans may use it for free.
+- Delegate content is isolated from published versions and the owner's ordinary drafts. The only editable resources are request-mapped chains; the restricted response omits auto-approval controls. Closing immediately rejects edits, uploads and cached save replays. Closed comparisons use frozen history, never future live content.
+- The owner reviews the entire submitted package before atomic acceptance. The action pins package revision and current configuration; a conflict preserves input and requires another comparison. Ordinary owner drafts remain and need an explicit comparison before publication.
+- History shows role, timestamp, immutable comments and status/access events. Full closed content lasts30days; compact audit90days. Active timers and referenced media are protected from routine cleanup.
+- New screens reuse PageIntro, DetailStrip, WorkspaceIcon, DelayField, ChainComposer/ChainPreview, FlowDialog and ExitDialog. Native selects/checkboxes retain keyboard behavior, Telegram light/dark tokens and200ms motion with static reduced-motion states. The optional21st replacements are in the backlog by the user's explicit instruction.
+
+### Canonical UI Map — scenarios and setup requests
+
+| Capability | Canonical owner | Source of truth | Allowed variants | Verification |
+|---|---|---|---|---|
+| Form | `ScenarioFields`, `DelayField`, shared chain composer | Existing Gramly editor | scenario event / request-isolated chain | welcome-content-workspaces.spec.js, test_scenarios_postgres.py |
+| Select/Listbox | Native HTML select and checkbox | Existing Mini App controls | bot, channel, trigger, included content | keyboard and390px light/dark browser tests |
+| CRUD | `api`, revision/idempotency checks, `ExitDialog` | Setup/scenario APIs and existing editor | create, isolated edit, compare, return, accept, revoke | test_setup_requests_postgres.py and browser regression |
+| Toast | Inline live regions and existing composer error/notice | Current request state | pending, saved, stale, retry | Browser failure paths |
