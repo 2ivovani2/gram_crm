@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Alert, Button, Input, RadioGroup, Spinner, Switch } from "@santi020k/lumen-react";
 import { api, ApiError, requestId } from "./api";
 import { delayLabel } from "./editor/types";
+import {PageIntro, DetailStrip} from "./miniapp-workspace";
 
 type Channel = {
   id: number; title: string; can_invite_users: boolean; auto_approve: boolean;
@@ -46,8 +47,7 @@ export function ChannelApproval({ bot, onBack, onChanged }: {
   }
   return <section className="approval-page">
     <Button className="back-link" onClick={onBack}>Назад к ботам</Button>
-    <h2>Приём заявок</h2><p>@{bot.username} · Автоприём: {detail?.channels.filter(c => c.auto_approve).length ?? "…"} из {detail?.channels.length ?? "…"} каналов</p>
-    <p className="muted">Выберите, какие каналы принимать автоматически. Приветствия работают и при ручном приёме.</p>
+    <PageIntro eyebrow="ВСТРЕЧАЕМ НОВЫХ УЧАСТНИКОВ" title="Приём заявок" description="Выберите каналы для автоматического приёма. Приветствия работают и при ручном приёме."/><DetailStrip items={[{label:"Бот",value:`@${bot.username}`},{label:"Автоприём",value:`${detail?.channels.filter(c => c.auto_approve).length ?? "…"} из ${detail?.channels.length ?? "…"} каналов`}]}/>
     {busy && <div role="status"><Spinner/> Проверяем настройки…</div>}
     {error && <Alert role="alert" variant="destructive">{error}<Button onClick={() => void load()}>Повторить</Button></Alert>}
     {notice && <p role="status">{notice}</p>}
@@ -78,14 +78,22 @@ function ApprovalSheet({ channel, enabled: initial, onClose, onSaved, onReload }
   const [enabled, setEnabled] = useState(initial), [time, setTime] = useState(timeText(channel.approval_delay_seconds));
   const [includePending, setIncludePending] = useState(false), [busy, setBusy] = useState(false);
   const [error, setError] = useState(""), [conflict, setConflict] = useState(false);
+  const [invalidTime, setInvalidTime] = useState(false);
+  const timeInput = useRef<HTMLInputElement>(null);
   const retry = useRef<{ body: string; key: string } | null>(null);
   useEffect(() => { const node = dialog.current; node?.showModal(); return () => node?.close(); }, []);
   let delay: number | null = null;
   try { delay = secondsOf(time); } catch { /* Explain validation on Save. */ }
   async function save(e: React.FormEvent) {
-    e.preventDefault(); setError(""); setBusy(true);
+    e.preventDefault();
+    if (busy) return;
+    setError("");
+    let seconds: number;
+    try { seconds = secondsOf(time); }
+    catch (e) { setError((e as Error).message); setInvalidTime(true); timeInput.current?.focus(); return; }
+    setInvalidTime(false); setBusy(true);
     try {
-      const body = JSON.stringify({ auto_approve: enabled, approval_delay_seconds: secondsOf(time), revision: channel.revision, include_pending: enabled && includePending });
+      const body = JSON.stringify({ auto_approve: enabled, approval_delay_seconds: seconds, revision: channel.revision, include_pending: enabled && includePending });
       if (retry.current?.body !== body) retry.current = { body, key: requestId() };
       await api(`/channels/${channel.id}/approval`, { method: "PATCH", body, headers: { "Idempotency-Key": retry.current.key } });
       onSaved();
@@ -93,11 +101,11 @@ function ApprovalSheet({ channel, enabled: initial, onClose, onSaved, onReload }
     finally { setBusy(false); }
   }
   return <dialog className="approval-sheet" ref={dialog} aria-labelledby="approval-title" onCancel={e => { e.preventDefault(); if (!busy) onClose(); }}>
-    <form onSubmit={save}>
+    <form noValidate onSubmit={save}>
       <div className="approval-heading"><h3 id="approval-title">{channel.title}</h3><Button type="button" disabled={busy} onClick={onClose}>Закрыть</Button></div>
       <label className="approval-switch"><span>Принимать заявки автоматически</span><Switch checked={enabled} disabled={busy || (!channel.can_invite_users && !enabled)} onChange={e => setEnabled(e.target.checked)}/></label>
       {!channel.can_invite_users && <Alert>Нужно право приглашать пользователей. Включить автоприём можно после проверки прав.</Alert>}
-      <label className="approval-time">Задержка · ДД:ЧЧ:ММ:СС<Input value={time} disabled={busy} onChange={e => setTime(e.target.value)} inputMode="text" autoComplete="off" aria-describedby="approval-delay-help"/></label>
+      <label className="approval-time">Задержка · ДД:ЧЧ:ММ:СС<Input ref={timeInput} value={time} disabled={busy} onChange={e => {setTime(e.target.value);if(invalidTime)setError("");setInvalidTime(false)}} inputMode="text" autoComplete="off" aria-invalid={invalidTime} aria-describedby={`approval-delay-help${invalidTime ? " approval-delay-error" : ""}`}/></label>
       <div className="approval-presets">{[[0,"Без дополнительной задержки"],[30,"30 секунд"],[60,"1 минута"],[300,"5 минут"]].map(([n,label]) => <Button key={n} type="button" disabled={busy} aria-pressed={delay === n} onClick={() => setTime(timeText(Number(n)))}>{label}</Button>)}</div>
       <p id="approval-delay-help" className="muted">Задержка отсчитывается от подачи заявки. Короткое приветствие завершим перед принятием.</p>
       <p aria-live="polite">{!enabled ? "Автоприём выключен. Введённое время сохранится." : delay === null ? "Укажите корректное время." : delay ? `Принятие не раньше чем через ${delayLabel(delay)}.` : "Принятие после короткого приветствия, без дополнительной задержки."}</p>
@@ -107,7 +115,7 @@ function ApprovalSheet({ channel, enabled: initial, onClose, onSaved, onReload }
         <label><input type="radio" name="backlog" checked={includePending} onChange={() => setIncludePending(true)}/>Новые и накопленные</label>
       </RadioGroup>}
       {!enabled && channel.scheduled_requests > 0 && <p>Остановим ещё не отправленные операции принятия: {channel.scheduled_requests}. Приветствия продолжатся; уже выполняющийся запрос Telegram отменить нельзя.</p>}
-      {error && <Alert role="alert" variant="destructive">{error}{conflict && <Button type="button" disabled={busy} onClick={() => void onReload()}>Загрузить актуальные настройки</Button>}</Alert>}
+      {error && <Alert id={invalidTime ? "approval-delay-error" : undefined} role="alert" variant="destructive">{error}{conflict && <Button type="button" disabled={busy} onClick={() => void onReload()}>Загрузить актуальные настройки</Button>}</Alert>}
       <div className="approval-actions"><span role="status">{busy ? "Сохраняем…" : enabled === channel.auto_approve && delay === channel.approval_delay_seconds && !includePending ? "Настройки сохранены" : "Изменения ещё не сохранены"}</span><Button type="submit" className="button acid" disabled={busy || conflict}>{busy ? "Сохраняем…" : "Сохранить"}</Button></div>
     </form>
   </dialog>;

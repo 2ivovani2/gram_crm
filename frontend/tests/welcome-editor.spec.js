@@ -223,6 +223,13 @@ test("conflict preserves local text, and leaving uses a keyboard accessible save
   await expect(
     page.getByRole("textbox", { name: "Текст сообщения" }),
   ).toHaveText("Локальные правки");
+  await page.getByRole("button", { name: "Загрузить актуальную версию", exact: true }).click();
+  const reload = page.getByRole("dialog", { name: "Загрузить актуальную версию?", exact: true });
+  await expect(reload).toBeVisible();
+  await expect(reload.getByRole("button", { name: "Продолжить редактирование" })).toBeFocused();
+  await page.keyboard.press("Escape");
+  await expect(reload).toHaveCount(0);
+  await expect(page.getByRole("textbox", { name: "Текст сообщения" })).toHaveText("Локальные правки");
   await page.getByRole("button", { name: "Закрыть", exact: true }).click();
   await expect(
     page.getByRole("dialog", { name: "Несохранённые изменения" }),

@@ -53,6 +53,10 @@ def test_release_rechecks_deployed_credentials(
 
     def read(args: list[str], **_kwargs: object) -> str:
         calls.append(args)
+        if args == ["kubectl", "get", "namespace", "gramly-staging", "-o", "json"]:
+            return json.dumps({"metadata": {"labels": {"gramly.tech/contour-state": "active"}}})
+        assert args[0:2] == ["kubectl", "-n"]
+        assert args[3:] == ["get", "secret", "gramly-welcome-runtime", "-o", "json"]
         return secret(values[args[2]])
 
     monkeypatch.setattr(isolation.subprocess, "check_output", read)
@@ -61,7 +65,48 @@ def test_release_rechecks_deployed_credentials(
             isolation.validate_deployed(environment)
     else:
         isolation.validate_deployed(environment)
-    assert len(calls) == 2 and all(args[3:] == ["get", "secret", "gramly-welcome-runtime", "-o", "json"] for args in calls)
+    namespaces = {"staging": "gramly-staging", "production": "gramly-welcome"}
+    peer = "production" if environment == "staging" else "staging"
+    expected = [["kubectl", "-n", namespaces[contour], "get", "secret", "gramly-welcome-runtime", "-o", "json"]
+                for contour in (environment, peer)]
+    if environment == "production":
+        expected.append(["kubectl", "get", "namespace", "gramly-staging", "-o", "json"])
+    assert calls == expected
+
+
+@pytest.mark.parametrize("remaining_secret,resources,allowed", [
+    ({}, [{"kind": "Deployment", "spec": {"replicas": 0}}], True),
+    (config("stage"), [], False),
+    ({}, [{"kind": "Deployment", "spec": {"replicas": 1}}], False),
+    ({}, [{"kind": "Pod", "status": {"phase": "Running"}}], False),
+])
+def test_production_accepts_only_verified_retired_staging(
+    monkeypatch: pytest.MonkeyPatch, remaining_secret: dict[str, str], resources: list[dict[str, object]],
+    allowed: bool,
+) -> None:
+    calls: list[list[str]] = []
+    responses = {
+        ("-n", "gramly-welcome", "get", "secret", "gramly-welcome-runtime", "-o", "json"): secret(config("prod")),
+        ("-n", "gramly-staging", "get", "secret", "gramly-welcome-runtime", "-o", "json"): secret(remaining_secret),
+        ("get", "namespace", "gramly-staging", "-o", "json"): json.dumps({
+            "metadata": {"labels": {"gramly.tech/contour-state": "retired"}},
+        }),
+        ("-n", "gramly-staging", "get", "deploy,sts,ds,cronjob,job,hpa,scaledobject,pod", "-o", "json"):
+            json.dumps({"items": resources}),
+    }
+
+    def read(args: list[str], **_kwargs: object) -> str:
+        calls.append(args)
+        assert args[0] == "kubectl"
+        return responses[tuple(args[1:])]
+
+    monkeypatch.setattr(isolation.subprocess, "check_output", read)
+    if allowed:
+        isolation.validate_deployed("production")
+    else:
+        with pytest.raises(ValueError, match="Staging retirement is incomplete"):
+            isolation.validate_deployed("production")
+    assert calls == [["kubectl", *command] for command in responses]
 
 
 def test_release_requires_readable_peer(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -87,7 +132,10 @@ def test_sibling_apply_entrypoints_reject_shared_credentials_before_any_mutation
     peer = tmp_path / "peer.json"
     peer.write_text(secret(config("same")))
     wrapper = tmp_path / "kubectl-wrapper"
-    wrapper.write_text('#!/bin/sh\necho "$*" >> "$TEST_CALLS"\ncat "$TEST_PEER"\n')
+    wrapper.write_text('#!/bin/sh\necho "$*" >> "$TEST_CALLS"\n'
+                       'if [ "$*" = "get namespace gramly-staging -o json" ]; then\n'
+                       "  echo '{\"metadata\":{\"labels\":{\"gramly.tech/contour-state\":\"active\"}}}'\n"
+                       'else cat "$TEST_PEER"; fi\n')
     wrapper.chmod(0o700)
     result = subprocess.run([sys.executable, str(SCRIPT.parents[3] / "ops/welcome" / script),
         "--image", "pipka2219/gramly-welcome@sha256:" + "a" * 64, *arguments, "--apply"],
@@ -95,7 +143,12 @@ def test_sibling_apply_entrypoints_reject_shared_credentials_before_any_mutation
         capture_output=True, text=True, check=False)
     assert result.returncode != 0
     calls = journal.read_text().splitlines()
-    assert len(calls) == 2 and all("get secret gramly-welcome-runtime -o json" in call for call in calls)
+    staging = "--environment" in arguments and arguments[arguments.index("--environment") + 1] == "staging"
+    contours = ["gramly-staging", "gramly-welcome"] if staging else ["gramly-welcome", "gramly-staging"]
+    expected = [f"-n {contour} get secret gramly-welcome-runtime -o json" for contour in contours]
+    if not staging:
+        expected.append("get namespace gramly-staging -o json")
+    assert calls == expected
     assert "same-secret" not in result.stdout + result.stderr
 
 

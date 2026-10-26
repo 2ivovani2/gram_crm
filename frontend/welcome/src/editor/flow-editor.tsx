@@ -3,6 +3,7 @@ import { api, ApiError, requestId } from "../api";
 import { ChainComposer, ChainPreview, validateChain } from "./composer";
 import { ExitDialog } from "./exit-dialog";
 import { delayLabel, hasPremium } from "./types";
+import {DetailStrip, EditorStageRail} from "../miniapp-workspace";
 import type { Chain, Step } from "./types";
 
 type Document = {
@@ -51,6 +52,7 @@ export function FlowEditor({
     [notice, setNotice] = useState(""),
     [conflict, setConflict] = useState(false),
     [exit, setExit] = useState(false),
+    [reloadConfirm, setReloadConfirm] = useState(false),
     [loaded, setLoaded] = useState(0);
   useEffect(() => {
     workspace.current?.closest(".modal")?.scrollTo({ top: 0 });
@@ -266,14 +268,7 @@ export function FlowEditor({
           {conflict && (
             <button
               type="button"
-              onClick={() => {
-                if (
-                  confirm(
-                    "Загрузить актуальную версию? Несохранённые правки на этом экране будут отменены.",
-                  )
-                )
-                  void load();
-              }}
+              onClick={() => setReloadConfirm(true)}
             >
               Загрузить актуальную версию
             </button>
@@ -285,6 +280,7 @@ export function FlowEditor({
           {notice}
         </p>
       )}
+      {reloadConfirm && <ExitDialog title="Загрузить актуальную версию?" description="Несохранённые правки на этом экране будут отменены после загрузки. Вы можете продолжить редактирование и сохранить свой текст отдельно." busy={busy} saveLabel="Загрузить актуальную версию" onSave={()=>{setReloadConfirm(false);void load()}} onCancel={()=>setReloadConfirm(false)}/>}
       {exit && (
         <ExitDialog
           title="Сохранить изменения перед выходом?"
@@ -303,22 +299,8 @@ export function FlowEditor({
         </p>
       ) : (
         <>
-          <nav className="editor-stages" aria-label="Настройка цепочки">
-            <button
-              aria-current={page === "edit" ? "step" : undefined}
-              disabled={busy || uploading}
-              onClick={() => setPage("edit")}
-            >
-              1. Сообщения
-            </button>
-            <button
-              aria-current={page === "review" ? "step" : undefined}
-              disabled={busy || uploading}
-              onClick={() => void review()}
-            >
-              2. Проверка и запуск
-            </button>
-          </nav>
+          <div className="workspace-editor-overview"><DetailStrip items={[{label:"Отправляющий бот",value:`@${doc.flow.bot_username}`},{label:"Сообщения",value:`${chain.steps.length} из ${doc.flow.max_steps}`},{label:"Каналы для запуска",value:channels.length||"Выберите при проверке"}]}/></div>
+          <EditorStageRail page={page} busy={busy||uploading} onEdit={()=>setPage("edit")} onReview={()=>void review()}/>
           {page === "edit" ? (
             <fieldset
               disabled={busy || uploading}

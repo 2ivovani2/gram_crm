@@ -1,0 +1,134 @@
+{
+  "version": 1,
+  "project": {
+    "name": "gramly-frontend",
+    "productType": "Telegram channel tools: marketing, administration, Mini App",
+    "stack": [
+      "react",
+      "vite"
+    ]
+  },
+  "sources": {
+    "tokens": [
+      "frontend/welcome/src/gramly-theme.css",
+      "frontend/styles/tokens.css"
+    ],
+    "components": [
+      "frontend/welcome/src/editor/exit-dialog.tsx",
+      "frontend/welcome/src/admin-shell.css",
+      "frontend/welcome/src/miniapp-refresh.css",
+      "frontend/ui/marketing-components.js",
+      "frontend/welcome/src/admin-ui.tsx",
+      "frontend/welcome/src/miniapp-workspace.tsx"
+    ],
+    "assets": [],
+    "instructions": [
+      "DESIGN.md"
+    ]
+  },
+  "design": {
+    "colorMode": "Paper marketing/admin workspace with ink brand rail; live Telegram light/dark Mini App",
+    "colors": {
+      "ink": "#070908",
+      "surface": "#111411",
+      "paper": "#F0EEE4",
+      "accent": "#DDF45B",
+      "info": "#55CFE8"
+    },
+    "typography": {
+      "body": "Onest",
+      "heading": "Manrope"
+    },
+    "spacing": {
+      "rhythm": "8px",
+      "section": "24–32px"
+    },
+    "radius": {
+      "card": "20px",
+      "control": "12px"
+    },
+    "shadows": {},
+    "motion": {
+      "feedback": "160–240ms opacity/transform",
+      "reducedMotion": "static readable state"
+    },
+    "density": "calm product; compact admin navigation"
+  },
+  "components": {
+    "installed": [],
+    "preferredPrimitives": [
+      "Lumen React",
+      "Gramly ExitDialog",
+      "native semantic controls"
+    ],
+    "patterns": [
+      "Interactive Hello/View workbench",
+      "Asymmetric product bento + spotlight",
+      "Sticky workflow timeline + measured beam",
+      "Interactive hover CTA + numbered accordion",
+      "21st Sidebar9748 + BadgeTabs7885",
+      "Magic UI BlurFade, NumberTicker, AnimatedList"
+    ]
+  },
+  "constraints": {
+    "must": [
+      "Keep draft revision/conflict guards",
+      "Preserve billing, consent, roles and server prices",
+      "Keyboard and touch parity",
+      "Respect Telegram live theme and reduced motion"
+    ],
+    "avoid": [
+      "Extra animation dependencies",
+      "Decorative glass everywhere",
+      "Upload project code or secrets to generation services"
+    ]
+  },
+  "decisions": [
+    {
+      "decision": "Adapt retrieved 21st motion patterns to existing CSS/GSAP and house primitives",
+      "reason": "Preserve Gramly identity, interaction contracts and lean dependencies",
+      "sources": [
+        "https://21st.dev/@ruixen.ui/components/badge-tabs",
+        "https://21st.dev/@klyv-ui/components/klyv-animated-beam"
+      ]
+    },
+    {
+      "decision": "Full component rebuild across landing, admin and Mini App",
+      "reason": "User explicitly requested a global redesign beyond visual polish",
+      "components": [
+        "AdminShell",
+        "AdminPageHeader",
+        "AdminMetricCard",
+        "AdminSectionPanel",
+        "AdminDataToolbar",
+        "AdminStatus",
+        "AdminSegmented",
+        "HomeOverview",
+        "PageIntro",
+        "SetupJourney",
+        "MessageSnapshot",
+        "MetricCard",
+        "ActionTile",
+        "DetailStrip",
+        "MotionGroup",
+        "AnimatedNumber",
+        "EditorStageRail"
+      ]
+    }
+  ],
+  "evidence": [
+    {
+      "fact": "project.instructions",
+      "source": "DESIGN.md"
+    },
+    {
+      "fact": "project.stack:react",
+      "source": "package.json"
+    },
+    {
+      "fact": "project.stack:vite",
+      "source": "package.json"
+    }
+  ],
+  "generatedAt": "2026-10-26T10:38:01.861Z"
+}

@@ -1,10 +1,31 @@
+---
+version: alpha
+colors:
+  ink: "#070908"
+  surface: "#111411"
+  paper: "#F0EEE4"
+  primary: "#DDF45B"
+  info: "#55CFE8"
+typography:
+  body:
+    fontFamily: "Onest, sans-serif"
+  display:
+    fontFamily: "Manrope, sans-serif"
+rounded:
+  card: "20px"
+  control: "12px"
+spacing:
+  rhythm: "8px"
+  section: "32px"
+---
+
 # Gramly product design
 
 Gramly helps a channel owner welcome a new Telegram participant. Every screen should make the next useful action obvious and keep the actual Telegram message visible.
 
 ## Visual system
 
-- Ink `#070908` is the primary canvas, graphite `#111411` the surface, paper `#F0EEE4` the foreground and lime `#DDF45B` the product accent.
+- Ink `#070908`, graphite `#111411`, paper `#F0EEE4` and lime `#DDF45B` form the shared palette. Marketing and Hello-admin use a paper workspace with dark brand chrome; the Mini App follows Telegram’s live light/dark theme.
 - Cyan `#55CFE8` is reserved for information and connection states. Mint means success and coral means an error or destructive action.
 - Onest is the interface face and Manrope the compact display face. Use large headings, short measures, thin rules and generous empty space.
 - Cubigator is the guide. Use the approved mascot asset at useful sizes; do not add text inside mascot artwork.
@@ -28,3 +49,19 @@ Gramly helps a channel owner welcome a new Telegram participant. Every screen sh
 The landing uses the approved animated Crocosaurus mascot, a strong typographic opening and distinct product accents: lime for Hello, cyan for View. Working interfaces use opaque surfaces and restrained 160–240 ms feedback. Admin and Mini App styles are scoped separately; shared palette tokens live in `frontend/welcome/src/gramly-theme.css`.
 
 The Mini App follows Telegram's theme, including theme changes while open. Graphs use bars for daily volume, stacked bars for outcomes and lines with thresholds for technical latency. Different units have separate scales. The five activation steps describe current owner status, not measured conversion.
+
+## Component and token ownership
+
+The runtime palette remains canonical in `frontend/welcome/src/gramly-theme.css`; product CSS aliases consume these variables. Marketing uses the existing public token stylesheet. Onest owns interface text and Manrope owns headings. The refresh changes composition and spacing rather than the palette. Admin uses a compact grouped rail and quieter workspace panels; Mini App uses an inset five-destination navigation dock and a connected activation rail. Public pages retain the illustrated join-to-greeting scene.
+
+21st supplies two inspected patterns: Klyv Animated Beam for measured landing connectors, and Badge Tabs (catalog item7885) for the moving active indicator. Their adaptations use existing GSAP/CSS/React; no animation dependency is added. Motion lasts160–240ms for interaction feedback, pauses off-screen for the public scene, and becomes static under reduced motion. Source provenance is retained with the adapted component.
+
+## Full component refresh
+
+The public landing now opens on paper with a floating dark navigation bar, a centred headline and a wide interactive Hello/View workbench. Its reusable Action, Message and Report templates feed an asymmetric product bento, a dark sticky workflow timeline, period-aware pricing, an Academy shelf, a numbered accordion and the final product call to action. The mascot is a supporting guide instead of occupying the whole product demonstration.
+
+Hello-admin uses a light semantic adapter in `admin-studio.css`: paper canvas, white panels, ink text and a dark collapsible rail. `admin-ui.tsx` owns Shell, PageHeader, MetricCard, SectionPanel, DataToolbar, Status and Segmented. Palette roles adapt for readable light-theme information/success/error states. Existing API, permission, paging and financial confirmation behavior remains canonical.
+
+The Mini App workspace is1120px maximum on desktop and fluid on mobile. `miniapp-workspace.tsx` owns HomeOverview, PageIntro, SetupJourney, MessageSnapshot, MetricCard, ActionTile, DetailStrip, MotionGroup, AnimatedNumber and EditorStageRail. The new compositions reach greeting/editor, audience, broadcasts, subscription, learning and settings as well as home. Numeric animation is limited to nonfinancial metrics; assistive technology receives the exact final value immediately.
+
+Motion sources inspected through21st include Animated Beam, Bento/Spotlight, Timeline, Interactive Hover Button, Badge Tabs, Sidebar, Blur Fade, Number Ticker and Animated List. They are adapted to existing GSAP/CSS/React, with no new animation dependencies. All real list content is immediately accessible; motion never gates data or actions. Reduced motion, off-screen/hidden-tab pause, keyboard focus and stable state geometry are required.

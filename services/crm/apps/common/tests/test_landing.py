@@ -128,6 +128,24 @@ def test_landing_prices_are_available_without_javascript(client, monkeypatch):
     assert "$5" in content and "$14.25" in content
     assert "₽" not in content and "143 Stars" not in content
     assert "Банка России" not in content and "≈" not in content
-    assert "Продление оплачивается вручную" in content and "$15" in content
+    assert "Автопродление можно отключить" in content and "$15" in content
     assert 'data-price-offer="3"' in content and 'id="prices"' in content
     assert "Аналитика канала — $0" in content
+
+
+@override_settings(GRAMLY_HELLO_BOT_USERNAME="@gramly_welcome_bot")
+def test_landing_explains_wallet_funding_and_real_access_terms(client):
+    content = client.get(reverse("landing")).content.decode()
+    assert "Минимальное пополнение — 3 USDT" in content
+    assert "Пополните баланс USDT" in content
+    assert "Выберите доступ" in content and "Подтвердите списание" in content
+    assert "30, 90, 180 или 360 дней" in content
+    assert "Точную сумму списания в USDT" in content
+    assert "партнёрский баланс в RUB" in content
+    assert "оплаченный срок доступа сохранится" in content
+    assert "раз в час, не дольше 72 часов" in content
+    assert "Пополнение само по себе не покупает доступ" in content
+    assert "не сумма списания в USDT" in content
+    assert 'href="https://t.me/gramly_welcome_bot"' in content
+    assert "startapp=subscription" not in content and "startapp=wallet" not in content
+    assert "Открыть подписку" not in content

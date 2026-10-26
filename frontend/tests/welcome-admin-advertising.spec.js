@@ -76,7 +76,7 @@ for (const width of [390, 430, 1440]) test(`advertising editor, single choice, t
   await page.getByRole("button", { name: "Раньше", exact: true }).nth(1).click();
   await page.screenshot({ path: `/private/tmp/gramly-advertising-three-media-${width}.png`, fullPage: true });
   await page.getByRole("button", { name: "Сохранить сообщение", exact: true }).click();
-  await expect(page.locator(".ad-metrics div").filter({ has: page.getByText("Отправлено", { exact: true }) })).toContainText("20");
+  await expect(page.locator(".ad-metrics .studio-metric").filter({ has: page.getByText("Отправлено", { exact: true }) })).toContainText("20");
   await expect(page.getByLabel("Внутреннее название")).toHaveCount(0);
   await expect(page.getByRole("switch", { name: "Отправлять рекламу после приветствий" })).toBeDisabled();
   let finishStateSave;

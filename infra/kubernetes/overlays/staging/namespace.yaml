@@ -6,3 +6,4 @@ metadata:
     gramly.tech/contour: public
     gramly.tech/access-plane: business
     gramly.tech/environment: staging
+    gramly.tech/contour-state: retired

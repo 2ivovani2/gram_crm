@@ -1,3 +1,4 @@
+import {AdminDataToolbar,AdminSectionPanel,AdminStatus} from "./admin-ui";
 import React, { useEffect, useRef, useState } from "react";
 import { adminApi, requestId } from "./api";
 import { ChainComposer, ChainPreview, validateChain } from "./editor/composer";
@@ -272,6 +273,7 @@ function TemplateWizard({
             <label>
               Описание для каталога
               <textarea
+                className="resize-none"
                 name="template-description"
                 aria-invalid={!!error && !entry.description.trim()}
                 value={entry.description}
@@ -438,6 +440,7 @@ export function AdminCatalog({
     [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [notice, setNotice] = useState("");
+  const [publication, setPublication] = useState<{item:Item;archive:boolean}|null>(null);
   const [draft, setDraft] = useState<Entry | null>(null),
     [expected, setExpected] = useState(0);
   const version = useRef(0);
@@ -473,14 +476,6 @@ export function AdminCatalog({
     };
   }, [query, kind, state, page]);
   const publish = async (item: Item, archive = false) => {
-    if (
-      !confirm(
-        archive
-          ? "Убрать шаблон из каталога? Клиентские цепочки сохранятся."
-          : "Опубликовать шаблон для клиентов?",
-      )
-    )
-      return;
     setBusy(true);
     try {
       await adminApi(`/catalog/${item.id}${archive ? "" : "/publish"}`, {
@@ -496,6 +491,7 @@ export function AdminCatalog({
       setError((e as Error).message);
     } finally {
       setBusy(false);
+      setPublication(null);
     }
   };
   if (draft)
@@ -513,6 +509,7 @@ export function AdminCatalog({
     );
   return (
     <section className="catalog-admin">
+      {publication&&<ExitDialog title={publication.archive?"Убрать шаблон из каталога?":"Опубликовать шаблон для клиентов?"} description={publication.archive?"Клиентские цепочки сохранятся. Новые клиенты не увидят шаблон в каталоге.":"Шаблон появится в общем каталоге. Существующие клиентские копии не изменятся."} busy={busy} saveLabel={publication.archive?"Убрать из каталога":"Опубликовать шаблон"} cancelLabel="Отмена" onSave={()=>void publish(publication.item,publication.archive)} onCancel={()=>setPublication(null)}/>}
       <div className="catalog-admin-actions">
         <button
           className="button acid"
@@ -527,7 +524,7 @@ export function AdminCatalog({
           Обновить
         </button>
       </div>
-      <div className="catalog-admin-filters">
+      <AdminDataToolbar className="catalog-admin-filters">
         <label>
           Поиск
           <input
@@ -567,7 +564,7 @@ export function AdminCatalog({
             <option value="hidden">Черновики и скрытые</option>
           </select>
         </label>
-      </div>
+      </AdminDataToolbar>
       {error && <div className="catalog-load-error" role="alert">{error} <button type="button" onClick={() => void load()}>Повторить</button></div>}
       {notice && <p role="status">{notice}</p>}
       {loading ? (
@@ -576,9 +573,8 @@ export function AdminCatalog({
         <p>Шаблонов пока нет. Добавьте первый или измените фильтры.</p>
       ) : (
         items.map((item) => (
-          <article className="catalog-admin-row" key={item.id}>
+          <AdminSectionPanel className="catalog-admin-row" key={item.id} title={item.title} meta={<AdminStatus tone={item.is_active?"success":"neutral"}>{item.is_active?"Опубликован":"Скрыт"}</AdminStatus>}>
             <div>
-              <h3>{item.title}</h3>
               <p>
                 {item.kind === "welcome" ? "Приветствие" : "Прощание"} ·{" "}
                 {item.is_active ? "Опубликован" : "Скрыт"} ·{" "}
@@ -602,12 +598,12 @@ export function AdminCatalog({
               <button
                 className={`button ${item.is_active ? "ghost" : "acid"}`}
                 disabled={busy}
-                onClick={() => void publish(item, item.is_active)}
+                onClick={() => setPublication({item,archive:item.is_active})}
               >
                 {item.is_active ? "Убрать из каталога" : "Опубликовать"}
               </button>
             </div>
-          </article>
+          </AdminSectionPanel>
         ))
       )}
       <div className="catalog-admin-actions">

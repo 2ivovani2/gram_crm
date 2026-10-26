@@ -114,3 +114,26 @@ patches:
       - op: replace
         path: /spec/rules/0/backendRefs/0/name
         value: gramly-public-web-staging
+
+  # Staging is retired by operator decision. Applying this overlay must not start it.
+  - target: {group: apps, version: v1, kind: Deployment}
+    patch: |-
+      - op: replace
+        path: /spec/replicas
+        value: 0
+  - target: {group: batch, version: v1, kind: CronJob}
+    patch: |-
+      - op: add
+        path: /spec/suspend
+        value: true
+  - target: {group: keda.sh, version: v1alpha1, kind: ScaledObject}
+    patch: |-
+      - op: add
+        path: /metadata/annotations
+        value: {autoscaling.keda.sh/paused-replicas: "0"}
+  - target: {group: autoscaling, version: v2, kind: HorizontalPodAutoscaler}
+    patch: |-
+      $patch: delete
+      apiVersion: autoscaling/v2
+      kind: HorizontalPodAutoscaler
+      metadata: {name: retired-autoscaler}

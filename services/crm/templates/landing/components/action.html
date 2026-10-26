@@ -1,0 +1,9 @@
+<a class="m-action m-action--{{ tone|default:'lime' }} {{ extra_class }}" href="{% if target %}{{ target }}{% elif product == 'hello' %}{% if welcome_bot_username %}https://t.me/{{ welcome_bot_username }}?startapp=dashboard{% else %}#hello{% endif %}{% elif product == 'wallet' %}{% if welcome_bot_username %}https://t.me/{{ welcome_bot_username }}{% else %}#prices{% endif %}{% else %}{% if view_bot_username %}https://t.me/{{ view_bot_username }}?start=from_landing{% else %}#view{% endif %}{% endif %}" data-component="interactive-hover-button">
+<span class="m-action__base">
+<i aria-hidden="true">
+</i>{{ label }}</span>
+<span class="m-action__hover" aria-hidden="true">{{ label }} <svg viewBox="0 0 24 24" fill="none">
+<path d="M5 12h14m-6-6 6 6-6 6"/>
+</svg>
+</span>
+</a>

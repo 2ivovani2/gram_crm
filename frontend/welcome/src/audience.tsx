@@ -2,6 +2,8 @@ import React, { useEffect, useRef, useState } from "react";
 import { api, requestId } from "./api";
 import { ChainComposer, ChainPreview, validateChain } from "./editor/composer";
 import { blankStep } from "./editor/types";
+import { ExitDialog } from "./editor/exit-dialog";
+import {DetailStrip, PageIntro, WorkspaceIcon} from "./miniapp-workspace";
 import type { Chain } from "./editor/types";
 
 type Bot = { id: number; username: string; display_name: string };
@@ -44,20 +46,28 @@ export function AudiencePage({ bots, activeBot, onBotChange }: { bots: Bot[]; ac
   const [reload, setReload] = useState(0);
   const [status, setStatus] = useState("active");
   const [query, setQuery] = useState("");
-  const audienceKey = `${activeBot}:${effectiveChannel}:${status}:${query}`;
+  const [search, setSearch] = useState("");
+  const [composing, setComposing] = useState(false);
+  const searchInput = useRef<HTMLInputElement>(null);
+  useEffect(() => {
+    if (composing) return;
+    const timer = window.setTimeout(() => setSearch(query), 300);
+    return () => window.clearTimeout(timer);
+  }, [query, composing]);
+  const audienceKey = `${activeBot}:${effectiveChannel}:${status}:${search}`;
   const [loadedKey, setLoadedKey] = useState("");
   const [error, setError] = useState("");
   useEffect(() => {
     const controller = new AbortController();
     setTotal(null); setError("");
-    const params = new URLSearchParams({ status_filter: status, q: query });
+    const params = new URLSearchParams({ status_filter: status, q: search });
     if (activeBot) params.set("bot_id", String(activeBot));
     if (effectiveChannel) params.set("source_channel_id", effectiveChannel);
     api<{ items: Contact[]; total: number }>(`/audience?${params}`, {signal: controller.signal})
       .then((value) => { if (!controller.signal.aborted) { setItems(value.items); setTotal(value.total); setLoadedKey(audienceKey); setError(""); } })
       .catch((e) => { if (!controller.signal.aborted) setError((e as Error).message); });
     return () => controller.abort();
-  }, [activeBot, effectiveChannel, status, query, reload, audienceKey]);
+  }, [activeBot, effectiveChannel, status, search, reload, audienceKey]);
   useEffect(() => {
     const controller = new AbortController();
     setSourceChannel(""); setChannels([]);
@@ -68,24 +78,26 @@ export function AudiencePage({ bots, activeBot, onBotChange }: { bots: Bot[]; ac
   const exportParams = new URLSearchParams();
   if (activeBot) exportParams.set("bot_id", String(activeBot));
   if (effectiveChannel) exportParams.set("source_channel_id", effectiveChannel);
-  return <section className="audience-page">
-    <div className="section-head"><div><span className="eyebrow">ЛИЧНЫЙ ДИАЛОГ С БОТОМ</span><h2>База подписчиков</h2></div><b>{error ? "—" : total === null || loadedKey !== audienceKey ? "Загружаем…" : total}</b></div>
-    <p className="section-lead">Люди добавляются автоматически после запуска бота или сообщения ему в личку. Отписавшиеся и заблокировавшие бота исключаются из рассылок.</p>
-    <div className="audience-filters wet-panel">
+  return <section className="audience-page" aria-busy={!error && loadedKey !== audienceKey}>
+    <PageIntro eyebrow="ЛИЧНЫЙ ДИАЛОГ С БОТОМ" title="База подписчиков" description="Люди, с которыми уже начался диалог. Отписавшиеся и заблокировавшие бота исключаются из рассылок." actions={<div className="workspace-contact-count"><WorkspaceIcon name="people"/><div><b aria-live="polite">{error ? "—" : total === null || loadedKey !== audienceKey ? "Загружаем…" : total}</b><small>по выбранным фильтрам</small></div></div>}/>
+    <div className="workspace-filter-heading"><WorkspaceIcon name="people"/>Кого покажем в базе?</div><div className="audience-filters wet-panel">
       <label>Бот<select value={activeBot || ""} onChange={e=>onBotChange(Number(e.target.value))}>{bots.map(bot=><option key={bot.id} value={bot.id}>@{bot.username}</option>)}</select></label>
       <label>Источник<select value={effectiveChannel} onChange={e=>{setSourceChannel(e.target.value);setChannelBot(activeBot)}}><option value="">Все каналы</option>{channels.map(channel=><option key={channel.id} value={channel.id}>{channel.title}</option>)}</select></label>
       <label>Статус<select value={status} onChange={e=>setStatus(e.target.value)}><option value="active">Активные</option><option value="unsubscribed">Отписались</option><option value="blocked">Заблокировали</option><option value="all">Все</option></select></label>
-      <label>Поиск<input value={query} onChange={e=>setQuery(e.target.value)} placeholder="Имя или username"/></label>
+      <div className="audience-search"><label htmlFor="audience-search">Поиск</label><div><input id="audience-search" type="search" ref={searchInput} value={query} onChange={e=>setQuery(e.target.value)} onCompositionStart={()=>setComposing(true)} onCompositionEnd={()=>setComposing(false)} onKeyDown={e=>{if(e.key==="Enter"&&!e.nativeEvent.isComposing)setSearch(query)}} placeholder="Имя или username"/>{query&&<button type="button" aria-label="Очистить поиск" onClick={()=>{setQuery("");setSearch("");searchInput.current?.focus()}}>×</button>}</div></div>
       <a className="button ghost" href={`/api/v1/audience.csv?${exportParams}`}>Скачать CSV</a>
     </div>
     {error&&<div className="composer-error" role="alert"><p>{error}</p><button type="button" className="button ghost" onClick={()=>setReload(value=>value+1)}>Повторить загрузку</button></div>}
-    {!error && total !== null && loadedKey === audienceKey && (!items.length?<div className="empty-state wet-panel"><div><h3>Подписчиков пока нет</h3><p>Пользователи появятся после запуска бота или личного сообщения. Одного приветствия по заявке в канал недостаточно.</p></div></div>:<div className="audience-list">{items.map(item=><article className="wet-panel" key={item.id}><div><strong>{[item.first_name,item.last_name].filter(Boolean).join(" ")||"Без имени"}</strong><small>@{item.username||"username не указан"}</small></div><span className={`consent-status ${item.status}`}>{statusLabel[item.status]||item.status}</span><small>{item.consented_at?new Date(item.consented_at).toLocaleString("ru-RU"):"Добавление после запуска бота"}</small></article>)}</div>)}
+    {!error && total !== null && loadedKey === audienceKey && (!items.length?<div className="empty-state wet-panel"><div><h3>{search||effectiveChannel||status!=="active"?"Ничего не найдено":"Подписчиков пока нет"}</h3><p>{search||effectiveChannel||status!=="active"?"Измените запрос или сбросьте фильтры, чтобы увидеть подписчиков.":"Пользователи появятся после запуска бота или личного сообщения. Одного приветствия по заявке в канал недостаточно."}</p>{(search||effectiveChannel||status!=="active")&&<button type="button" className="button ghost" onClick={()=>{setQuery("");setSearch("");setSourceChannel("");setStatus("active");searchInput.current?.focus()}}>Сбросить фильтры</button>}</div></div>:<div className="audience-list">{items.map(item=><article className="wet-panel workspace-contact-card" key={item.id}><span className="workspace-contact-avatar" aria-hidden="true">{(item.first_name||item.username||"?").slice(0,1).toUpperCase()}</span><div><strong>{[item.first_name,item.last_name].filter(Boolean).join(" ")||"Без имени"}</strong><small>@{item.username||"username не указан"}</small></div><span className={`consent-status ${item.status}`}>{statusLabel[item.status]||item.status}</span><small>{item.consented_at?new Date(item.consented_at).toLocaleString("ru-RU"):"Добавление после запуска бота"}</small></article>)}</div>)}
   </section>;
 }
 
 export function BroadcastsPage({ bots, activeBot, onBotChange }: { bots: Bot[]; activeBot: number | null; onBotChange: (id: number) => void }) {
   const [items, setItems] = useState<Broadcast[]>([]);
   const [creating, setCreating] = useState(false);
+  const [confirmLaunch, setConfirmLaunch] = useState(false);
+  const launchInFlight = useRef(false);
+  const launchDraft = useRef<{ key: string; id?: number } | null>(null);
   const [name, setName] = useState("");
   const [schedule, setSchedule] = useState("");
   const [channels, setChannels] = useState<Channel[]>([]);
@@ -121,19 +133,22 @@ export function BroadcastsPage({ bots, activeBot, onBotChange }: { bots: Bot[]; 
       .catch(e=>{if(!controller.signal.aborted)setAudienceError((e as Error).message)});
     return ()=>controller.abort();
   },[activeBot,effectiveChannel,audienceReload,audienceKey]);
-  const saveAndLaunch = async () => {
+  const saveAndLaunch = async (confirmed = false) => {
+    if (launchInFlight.current) return;
     if (!activeBot) { setError("Сначала подключите бота."); return; }
     const problem = validateChain(chain);
     if (problem) { setError(problem); return; }
     if (!audienceReady) { setError("Дождитесь загрузки получателей."); return; }
     if (!audienceTotal) { setError("В выбранной аудитории пока нет пользователей, запустивших бота без отписки или блокировки."); return; }
-    if (!window.confirm(`Запустить рассылку для ${audienceTotal} получателей? Содержимое и список получателей после запуска изменить нельзя.`)) return;
+    if (!confirmed) { setError(""); setConfirmLaunch(true); return; }
+    launchInFlight.current = true;
+    if (!launchDraft.current) launchDraft.current = { key: requestId() };
     setBusy(true); setError("");
     try {
       const step = chain.steps[0];
-      const draft = await api<{id:number}>("/broadcasts", {
+      const draft = launchDraft.current.id ? {id: launchDraft.current.id} : await api<{id:number}>("/broadcasts", {
         method:"POST",
-        headers:{"Idempotency-Key":requestId()},
+        headers:{"Idempotency-Key":launchDraft.current.key},
         body:JSON.stringify({
           bot_id:activeBot,
           name:name.trim()||"Новая рассылка",
@@ -141,13 +156,15 @@ export function BroadcastsPage({ bots, activeBot, onBotChange }: { bots: Bot[]; 
           content:{payload:step.payload,attachments:step.attachments,keyboard:step.keyboard},
         }),
       });
+      launchDraft.current.id = draft.id;
       await api(`/broadcasts/${draft.id}/launch`, {method:"POST",body:JSON.stringify({scheduled_at:schedule?new Date(schedule).toISOString():null})});
+      launchDraft.current = null; setConfirmLaunch(false);
       setCreating(false); setName(""); setSchedule(""); setSourceChannel(""); setChain({first_delay_seconds:0,steps:[blankStep()]});
       await load();
-    } catch(e) { setError((e as Error).message); } finally { setBusy(false); }
+    } catch(e) { setError((e as Error).message); } finally { launchInFlight.current = false; setBusy(false); }
   };
-  if (creating) return <section className="broadcast-editor"><button className="back-link" onClick={()=>setCreating(false)}>← К рассылкам</button><div className="section-head"><div><span className="eyebrow">НОВАЯ КАМПАНИЯ</span><h2>Сообщение подписчикам</h2></div></div>{error&&<p className="composer-error" role="alert">{error}</p>}<div className="broadcast-target wet-panel"><label>Бот<select value={activeBot||""} onChange={e=>onBotChange(Number(e.target.value))}>{bots.map(bot=><option key={bot.id} value={bot.id}>@{bot.username}</option>)}</select></label><label>Источник<select value={effectiveChannel} onChange={e=>{setSourceChannel(e.target.value);setChannelBot(activeBot)}}><option value="">Все каналы</option>{channels.map(channel=><option key={channel.id} value={channel.id}>{channel.title}</option>)}</select></label><strong aria-live="polite">{audienceError ? "Не удалось загрузить получателей" : !audienceReady ? "Загружаем получателей…" : `${audienceTotal} получателей`}</strong>{audienceError && <div role="alert"><p>{audienceError}</p><button className="button ghost" type="button" onClick={()=>setAudienceReload(value=>value+1)}>Повторить загрузку</button></div>}</div><label className="broadcast-name">Название<input value={name} maxLength={128} onChange={e=>setName(e.target.value)} placeholder="Например, анонс вебинара"/></label><div className="composer-layout"><ChainComposer value={chain} onChange={setChain} scope="owner" maxSteps={1} allowSubscribe={false}/><div className="desktop-preview"><h3>Предпросмотр</h3><ChainPreview chain={chain} scope="owner"/></div></div><label className="broadcast-name">Отложить до<input type="datetime-local" value={schedule} onChange={e=>setSchedule(e.target.value)}/><small>Оставьте пустым, чтобы отправить сразу.</small></label><button className="button acid" disabled={busy||!audienceReady||!audienceTotal} onClick={()=>void saveAndLaunch()}>{busy?"Готовим аудиторию…":!audienceReady?"Получатели не загружены":schedule?`Запланировать для ${audienceTotal}`:`Запустить для ${audienceTotal}`}</button></section>;
-  return <section><div className="section-head"><div><span className="eyebrow">ТОЛЬКО АКТИВНАЯ БАЗА</span><h2>Рассылки</h2></div><button className="button acid" onClick={()=>setCreating(true)}>Создать</button></div><p className="section-lead">Получатели фиксируются при запуске. Отписка через /stop исключает пользователя из последующих отправок.</p>{error&&<p className="composer-error" role="alert">{error}</p>}{!items.length?<div className="empty-state wet-panel"><div><h3>Рассылок ещё нет</h3><p>Соберите первое сообщение и отправьте его подписчикам выбранного бота.</p></div></div>:<div className="broadcast-list">{items.map(item=><article className="wet-panel" key={item.id}><div><span>{item.status.toUpperCase()}</span><strong>{item.name}</strong><small>{new Date(item.scheduled_at||item.created_at).toLocaleString("ru-RU")}</small></div><div className="broadcast-stats"><b>{(item.stats.scheduled||0)+(item.stats.processing||0)+(item.stats.retry||0)}</b><span>ожидает</span><b>{item.stats.sent||0}</b><span>отправлено</span><b>{item.stats.failed||0}</b><span>ошибка</span><b>{item.stats.blocked||0}</b><span>заблокировал</span><b>{item.stats.unsubscribed||0}</b><span>отписался</span></div>{["scheduled","running"].includes(item.status)&&<button className="button ghost" onClick={()=>api(`/broadcasts/${item.id}/cancel`,{method:"POST"}).then(load).catch(e=>setError(e.message))}>Отменить</button>}</article>)}</div>}</section>;
+  if (creating) return <section className="broadcast-editor"><button className="back-link" onClick={()=>setCreating(false)}>← К рассылкам</button><PageIntro eyebrow="НОВАЯ КАМПАНИЯ" title="Сообщение подписчикам" description="Выберите аудиторию, подготовьте сообщение и проверьте всё перед отправкой."/><div className="workspace-stage-label"><span>1</span>Получатели</div>{error&&!confirmLaunch&&<p className="composer-error" role="alert">{error}</p>}<div className="broadcast-target wet-panel"><label>Бот<select value={activeBot||""} onChange={e=>onBotChange(Number(e.target.value))}>{bots.map(bot=><option key={bot.id} value={bot.id}>@{bot.username}</option>)}</select></label><label>Источник<select value={effectiveChannel} onChange={e=>{setSourceChannel(e.target.value);setChannelBot(activeBot)}}><option value="">Все каналы</option>{channels.map(channel=><option key={channel.id} value={channel.id}>{channel.title}</option>)}</select></label><strong aria-live="polite">{audienceError ? "Не удалось загрузить получателей" : !audienceReady ? "Загружаем получателей…" : `${audienceTotal} получателей`}</strong>{audienceError && <div role="alert"><p>{audienceError}</p><button className="button ghost" type="button" onClick={()=>setAudienceReload(value=>value+1)}>Повторить загрузку</button></div>}</div><div className="workspace-stage-label"><span>2</span>Ваше сообщение</div><div className="workspace-composer-intro"><span><WorkspaceIcon name="send"/>Одно сообщение — для всех выбранных получателей</span><p>Сначала увидите подтверждение с количеством получателей. До этого момента ничего не отправляется.</p></div><label className="broadcast-name">Название<input value={name} maxLength={128} onChange={e=>setName(e.target.value)} placeholder="Например, анонс вебинара"/></label><div className="composer-layout"><ChainComposer value={chain} onChange={setChain} scope="owner" maxSteps={1} allowSubscribe={false}/><div className="desktop-preview"><h3>Предпросмотр</h3><ChainPreview chain={chain} scope="owner"/></div></div><div className="workspace-stage-label"><span>3</span>Время отправки</div><label className="broadcast-name">Отложить до<input type="datetime-local" value={schedule} onChange={e=>setSchedule(e.target.value)}/><small>Оставьте пустым, чтобы отправить сразу.</small></label><button className="button acid" disabled={busy||!audienceReady||!audienceTotal} onClick={()=>void saveAndLaunch()}>{busy?"Готовим аудиторию…":!audienceReady?"Получатели не загружены":schedule?`Запланировать для ${audienceTotal}`:`Запустить для ${audienceTotal}`}</button>{confirmLaunch&&<ExitDialog title={schedule ? "Запланировать рассылку?" : "Запустить рассылку?"} description={`Сообщение получат ${audienceTotal} подписчиков. После запуска содержимое и список получателей изменить нельзя.`} busy={busy} error={error} saveLabel={schedule ? "Запланировать рассылку" : "Запустить рассылку"} cancelLabel="Продолжить редактирование" onSave={()=>void saveAndLaunch(true)} onCancel={()=>{setConfirmLaunch(false);setError("");launchDraft.current=null}}/>}</section>;
+  return <section><PageIntro eyebrow="НА СВЯЗИ С СООБЩЕСТВОМ" title="Рассылки" description="Анонсы, новости и полезные сообщения. Получатели фиксируются при запуске; /stop исключает пользователя из дальнейших отправок." actions={<button className="button acid" onClick={()=>setCreating(true)}>Создать<WorkspaceIcon name="send"/></button>}/>{error&&<p className="composer-error" role="alert">{error}</p>}{!items.length?<div className="empty-state wet-panel"><div><h3>Рассылок ещё нет</h3><p>Соберите первое сообщение и отправьте его подписчикам выбранного бота.</p></div></div>:<div className="broadcast-list">{items.map(item=><article className="wet-panel workspace-broadcast-card" key={item.id}><div className="workspace-broadcast-title"><span className="workspace-flow-icon"><WorkspaceIcon name="send"/></span><div><span className="workspace-broadcast-status">{({draft:"Черновик",scheduled:"Запланирована",running:"Отправляется",completed:"Завершена",canceled:"Отменена"} as Record<string,string>)[item.status]||item.status}</span><strong>{item.name}</strong><small>{new Date(item.scheduled_at||item.created_at).toLocaleString("ru-RU")}</small></div></div><DetailStrip items={[{label:"Ожидает",value:(item.stats.scheduled||0)+(item.stats.processing||0)+(item.stats.retry||0)},{label:"Отправлено",value:item.stats.sent||0},{label:"Ошибки",value:item.stats.failed||0},{label:"Заблокировали",value:item.stats.blocked||0},{label:"Отписались",value:item.stats.unsubscribed||0}]}/>{["scheduled","running"].includes(item.status)&&<button className="button ghost" onClick={()=>api(`/broadcasts/${item.id}/cancel`,{method:"POST"}).then(load).catch(e=>setError(e.message))}>Отменить</button>}</article>)}</div>}</section>;
 }
 
 export function LearningPage() {
@@ -186,8 +203,7 @@ export function LearningPage() {
   const percent=data?.progress.total?Math.round(data.progress.completed/data.progress.total*100):0;
   if(!data&&!error)return <section><div className="learning-skeleton wet-panel">Готовим маршрут обучения…</div></section>;
   return <section className="learning-page">
-    <div className="section-head"><div><span className="eyebrow">БЫСТРЫЙ СТАРТ</span><h2>Видеообучение</h2></div><b>{data?.progress.completed||0} из {data?.progress.total||0}</b></div>
-    <p className="section-lead">Идите по маршруту или откройте нужный урок. Gramly запомнит прогресс на всех устройствах.</p>
+    <PageIntro eyebrow="ВАШ СЛЕДУЮЩИЙ НАВЫК" title="Видеообучение" description="Короткие уроки, после которых всё получается. Продолжайте с того места, где остановились." actions={<span className="workspace-learning-count"><WorkspaceIcon name="play"/>{data?.progress.completed||0} из {data?.progress.total||0}</span>}/>{data&&<DetailStrip items={[{label:"Ваш прогресс",value:`${percent}% пройдено`},{label:"Уроков в маршруте",value:data.videos.length},{label:"Можно продолжить",value:active?.title||"Выберите урок"}]}/>}
     {error&&<p className="composer-error" role="alert">{error}</p>}
     {active&&data?<div className="learning-workspace">
       <article className="learning-player wet-panel">
