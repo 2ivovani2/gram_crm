@@ -329,13 +329,18 @@
 <div class="m-wrap">
 <header class="m-section-head m-section-head--center">
 <p class="m-eyebrow" data-reveal>ПОНЯТНЫЙ СТАРТ</p>
-<h2 data-reveal>Сначала попробуйте.<br>Потом <em>решите.</em>
+<h2 data-reveal>Доступ под ваши задачи.<br>Оплата <em>с баланса.</em>
 </h2>
-<p data-reveal>Hello — с бесплатным тарифом. View — бесплатно.<br>Для больших сценариев есть Business.</p>
+<p data-reveal>Hello можно начать бесплатно. View — бесплатно.<br>Для Business и Business+ пополните баланс USDT и выберите доступ.</p>
 </header>
+<div class="m-wallet-entry" data-reveal aria-labelledby="wallet-entry-title">
+<div class="m-wallet-entry__intro"><span class="m-chip m-chip--lime">БАЛАНС USDT</span><h3 id="wallet-entry-title">Пополните баланс.<br>Подключите нужный доступ.</h3><p>Минимальное пополнение — 3 USDT. В боте откройте «Баланс · USDT» и нажмите «Пополнить».</p>{% include 'landing/components/action.html' with label='Пополнить баланс' product='wallet' tone='ink' %}</div>
+<ol class="m-wallet-steps"><li><span>01</span><div><b>Пополните баланс USDT</b><p>Выберите сумму от 3 USDT и оплатите счёт в боте. Деньги появятся на балансе после подтверждения оплаты.</p></div></li><li><span>02</span><div><b>Выберите доступ</b><p>Business — на 30, 90, 180 или 360 дней. Business+ с настройкой менеджером — на 7 дней.</p></div></li><li><span>03</span><div><b>Подтвердите списание</b><p>Точную сумму списания в USDT и условия покажем до подтверждения. Пополнение само по себе не покупает доступ.</p></div></li></ol>
+<p class="m-wallet-entry__note">Баланс услуг в USDT и партнёрский баланс в RUB учитываются отдельно.</p>
+</div>
 <div class="m-period-control" data-reveal>
-<span>Период Business</span>
-<div class="m-price-periods" aria-label="Период Business" data-price-periods>{% for offer in public_plans.offers %}<button type="button" data-price-months="{{ offer.months }}" aria-pressed="{% if forloop.first %}true{% else %}false{% endif %}">{{ offer.months }} мес.{% if offer.discount %}<small>−{{ offer.discount }}%</small>{% endif %}</button>{% endfor %}</div>
+<span>Срок доступа Business</span>
+<div class="m-price-periods" aria-label="Срок доступа Business" data-price-periods>{% for offer in public_plans.offers %}<button type="button" data-price-months="{{ offer.months }}" aria-pressed="{% if forloop.first %}true{% else %}false{% endif %}">{{ offer.months }} мес.{% if offer.discount %}<small>−{{ offer.discount }}%</small>{% endif %}</button>{% endfor %}</div>
 </div>
 <div class="m-pricing-grid" data-reveal-group>
 <article class="m-price" data-reveal>
@@ -367,11 +372,11 @@
 <p class="m-price__description">Больше места для ваших<br>сценариев и контента.</p>
 </header>
 <div class="m-price__details m-price-offers" aria-live="polite">{% for offer in public_plans.offers %}<div data-price-offer="{{ offer.months }}">
-<p class="m-price__amount">{% if offer.usd %}${{ offer.usd }}{% else %}<span class="m-price__unavailable">Цена в Telegram</span>{% endif %}<small>{{ offer.days }} дней{% if offer.discount %} · экономия {{ offer.discount }}%{% endif %}</small>
+<p class="m-price__amount">{% if offer.usd %}${{ offer.usd }}{% else %}<span class="m-price__unavailable">Цена в Telegram</span>{% endif %}<small>{{ offer.days }} дней · ориентир в USD{% if offer.discount %} · экономия {{ offer.discount }}%{% endif %}</small>
 </p>
-<p class="m-price__renewal">{% if offer.months == 1 %}Crypto Pay — разовая оплата. Stars — автопродление.{% else %}Разовая предоплата. Без автопродления.{% endif %}</p>
+<p class="m-price__renewal">Списание с баланса — в USDT. Точную сумму покажем до подтверждения.</p>
 </div>{% empty %}<p class="m-price__amount m-price__unavailable">Цена в Telegram</p>
-<p class="m-price__renewal">Актуальные предложения — в разделе «Подписка».</p>{% endfor %}</div>{% include 'landing/components/action.html' with label='Выбрать Business' product='subscription' tone='lime' %}<ul>
+<p class="m-price__renewal">Актуальные условия доступа доступны в боте.</p>{% endfor %}</div>{% include 'landing/components/action.html' with label='Пополнить баланс' product='wallet' tone='lime' %}<ul>
 <li>Все возможности Free</li>
 <li>До 10 сообщений в приветствии</li>
 <li>До 10 медиа в цепочке</li>
@@ -388,12 +393,12 @@
 <p class="m-price__description">Когда хочется делегировать<br>настройку приветствия.</p>
 </header>
 <div class="m-price__details">
-<p class="m-price__amount">{% if public_plans.private_available %}$15<small>/ 7 дней</small>{% else %}<span class="m-price__unavailable">Цена в Telegram</span>{% endif %}</p>
-</div>{% include 'landing/components/action.html' with label='Открыть подписку' product='subscription' tone='paper' %}<ul>
+<p class="m-price__amount">{% if public_plans.private_available %}$15<small>/ 7 дней · ориентир в USD</small>{% else %}<span class="m-price__unavailable">Цена в Telegram</span>{% endif %}</p>
+</div>{% include 'landing/components/action.html' with label='Открыть баланс' product='wallet' tone='paper' %}<ul>
 <li>Все возможности Business</li>
 <li>Приветственный бот и цепочка под ключ</li>
-<li>Оплата через Crypto Pay</li>
-<li>Продление оплачивается вручную</li>
+<li>Оплата с баланса USDT</li>
+<li>Автопродление можно отключить</li>
 </ul>
 <p class="m-price__aside">Менеджер настроит приветственного бота и цепочку за вас.</p>
 </article>
@@ -407,7 +412,8 @@
 </div>
 </div>
 <p>До 20 каналов за запрос.<br>Охваты, ER и отчёт в Telegram.</p>{% include 'landing/components/action.html' with label='Открыть View' product='view' tone='ink' %}</div>
-<p class="m-pricing-note">Итоговая сумма и доступные способы оплаты подтверждаются перед покупкой в Telegram. Подписки Hello не ограничивают бесплатный View.</p>
+<div class="m-wallet-renewal"><b>Автопродление — под вашим контролем</b><p>Подтверждая доступ с баланса, вы соглашаетесь на автопродление по действующей цене. Его можно отключить в боте: оплаченный срок доступа сохранится. Первое списание за следующий период — при окончании доступа; при нехватке средств повторы идут раз в час, не дольше 72 часов после окончания периода.</p></div>
+<p class="m-pricing-note">Цены в USD — ориентир, а не сумма списания в USDT. Точную стоимость и условия покажем до подтверждения в боте. Бесплатный View и возможности Hello Free доступны без покупки доступа.</p>
 </div>
 </section>
 <section class="m-academy m-section" id="learn">
