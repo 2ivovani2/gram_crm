@@ -24,6 +24,9 @@ SELECT coalesce(sum(size), 0) FROM (
            greatest(0, coalesce((descriptor->>'size')::bigint, 0)) AS size
     FROM editor_media WHERE owner_id = :owner AND upload_status != 'uploading'
     UNION ALL
+    SELECT m.storage_key, greatest(0, coalesce((m.descriptor->>'size')::bigint, 0))
+    FROM content_setup_media m JOIN content_setup_request r ON r.id=m.request_id WHERE r.owner_id=:owner
+    UNION ALL
     SELECT a.storage_key, greatest(a.size, 0)
     FROM content_attachment a JOIN content_step s ON s.id=a.step_id
     JOIN content_flow_version v ON v.id=s.version_id JOIN content_flow f ON f.id=v.flow_id

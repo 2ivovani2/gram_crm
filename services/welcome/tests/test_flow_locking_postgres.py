@@ -172,7 +172,7 @@ async def test_concurrent_claim_completion_and_cancellation(
             monkeypatch.setattr(delivery_worker, "datetime", AdmissionClock)
             monkeypatch.setattr(delivery_worker, "send_delivery_operation", slow_send)
             await delivery_worker._process_operation(
-                1, "finisher", SimpleNamespace(max_attempts=3,
+                1, "finisher", SimpleNamespace(max_attempts=3, flow_scenarios_enabled=False,
                     chat_rate_limit_per_second=5 if membership == "slow_pacing_burst" else 1),  # type: ignore[arg-type]
                 SimpleNamespace(acquire=AsyncMock(return_value=True)), object(), object(),  # type: ignore[arg-type]
             )
@@ -221,7 +221,7 @@ async def test_concurrent_claim_completion_and_cancellation(
             monkeypatch.setattr(delivery_worker, "session_factory", sessions)
             monkeypatch.setattr(delivery_worker, "send_delivery_operation", unauthorized)
             worker = asyncio.create_task(delivery_worker._process_operation(
-                1, "finisher", SimpleNamespace(max_attempts=3),  # type: ignore[arg-type]
+                1, "finisher", SimpleNamespace(max_attempts=3, flow_scenarios_enabled=False),  # type: ignore[arg-type]
                 SimpleNamespace(acquire=AsyncMock(return_value=True)), object(), object(),  # type: ignore[arg-type]
             ))
             listening = False

@@ -361,9 +361,11 @@ async def maintain() -> None:
         archive_batch,
         detach_contact_ads,
         prune_contacts,
+        prune_execution_states,
         prune_terminal,
     )
     from .retention_stats import backfill_contact_registry, registry_ready
+    from .setup_requests import prune_setup_requests
 
     now = datetime.now(UTC)
     started = monotonic()
@@ -412,6 +414,8 @@ async def maintain() -> None:
         "job_history",
         "inbox",
         *TERMINAL_REFERENCES,
+        "flow_execution_state",
+        "content_setup",
         "contact_ads",
         "contacts",
         *statements,
@@ -486,6 +490,10 @@ async def maintain() -> None:
                     if category in {"channel_membership", "departure_event"} and current:
                         current.config = {**current.config, progress_key: progress}
                         scanned = int(progress.get("last_scanned", 0))
+                elif category == "flow_execution_state":
+                    count = await prune_execution_states(session, cleanup_now, limit=batch_limit)
+                elif category == "content_setup":
+                    count = await prune_setup_requests(session, now, limit=batch_limit)
                 elif category == "contact_ads":
                     progress = dict(current.config.get("contact_ads_progress", {})) if current else {}
                     count = await detach_contact_ads(session, cleanup_now, limit=batch_limit, progress=progress)

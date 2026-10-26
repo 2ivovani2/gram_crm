@@ -15,7 +15,7 @@ from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.exceptions import TelegramAPIError, TelegramForbiddenError
 from fastapi import APIRouter, Depends, Header, HTTPException, Request, Response, status
 from pydantic import BaseModel, Field
-from sqlalchemy import and_, case, func, select, update
+from sqlalchemy import and_, case, func, select, text, update
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -284,6 +284,10 @@ async def confirm_activation(
             "Telegram временно недоступен — попробуйте ещё раз",
         ) from exc
     await session.commit()
+    if settings.flow_scenarios_enabled:
+        from .scenarios import actor_key
+        await session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),
+            {"key": actor_key(context.bot.id, context.contact.telegram_id)})
     locked_context = await load_activation_context(
         session, public_id=context.activation.public_id, for_update=True
     )
@@ -753,7 +757,8 @@ async def bot_flows(bot_id: int, user: CurrentUserDep, session: SessionDep) -> d
         (
             await session.scalars(
                 select(ContentFlow)
-                .where(ContentFlow.bot_id == bot_id, ContentFlow.is_active.is_(True))
+                .where(ContentFlow.bot_id == bot_id, ContentFlow.is_active.is_(True),
+                    ContentFlow.kind.in_(("welcome", "farewell")))
                 .order_by(ContentFlow.kind, ContentFlow.id)
             )
         ).all()
@@ -1183,9 +1188,14 @@ async def stop_broadcast(
 
 @router.get("/flows/{flow_id}/draft")
 async def flow_draft(flow_id: int, user: CurrentUserDep, session: SessionDep) -> dict[str, object]:
+    return await flow_draft_for_owner(flow_id, user.auth.owner.id, user.auth.owner.telegram_id, session)
+
+
+async def flow_draft_for_owner(flow_id: int, owner_id: int, author_telegram_id: int,
+                               session: AsyncSession) -> dict[str, object]:
     try:
-        version = await open_draft(session, user.auth.owner.id, flow_id, user.auth.owner.telegram_id)
-        snapshot = await draft_snapshot(session, user.auth.owner.id, version.id)
+        version = await open_draft(session, owner_id, flow_id, author_telegram_id)
+        snapshot = await draft_snapshot(session, owner_id, version.id)
     except ContentValidationError as exc:
         raise HTTPException(status.HTTP_404_NOT_FOUND, str(exc)) from exc
     attachments = (

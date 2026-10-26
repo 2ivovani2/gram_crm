@@ -87,6 +87,11 @@ async def transfer_bot(
         raise BotTransferError("Bot not found")
     if bot.owner_id != source_owner_id:
         raise BotTransferError("Bot ownership changed; retry the transfer")
+    from .setup_access import assert_content_edit_allowed
+    try:
+        await assert_content_edit_allowed(session, bot_id)
+    except ValueError as exc:
+        raise BotTransferError(str(exc)) from exc
     if bot.deletion_requested_at is not None:
         raise BotTransferError("Bot deletion is in progress")
     owner_by_id = {owner.id: owner for owner in owners}

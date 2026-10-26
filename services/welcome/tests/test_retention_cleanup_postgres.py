@@ -1023,7 +1023,7 @@ async def test_contact_membership_fence_preserves_all_refs_registry_and_personal
                 plan = (await session.scalar(text("EXPLAIN (FORMAT JSON) " + str(native))))[0]
                 assert any(node.get("Relation Name") == "channel_membership" and node["Node Type"] == "Index Only Scan"
                            for node in _plan_nodes(plan["Plan"]))
-                # All ten FK guards stay in the materialized eligibility query.
+                # All eleven FK guards, including active scenario state, stay in the materialized eligibility query.
                 assert "eligible_contacts AS MATERIALIZED" in str(native)
                 assert "OFFSET 0" not in str(native)
                 assert "NOT contact.bot_started" in str(native)
@@ -1031,7 +1031,8 @@ async def test_contact_membership_fence_preserves_all_refs_registry_and_personal
                 scan_plan = (await session.scalar(text("EXPLAIN (FORMAT JSON) " + str(scan))))[0]
                 assert any(node.get("Relation Name") == "contact" and node.get("Index Name") == "ix_contact_transient_retention"
                            for node in _plan_nodes(scan_plan["Plan"]))
-                assert str(native).count("NOT (EXISTS") == 10
+                assert str(native).count("NOT (EXISTS") == 11
+                assert "flow_execution_state" in str(native)
                 await session.rollback()
     # A busy bounded prefix may yield zero, but must never block or delete it.
     async with store() as holder, holder.begin():

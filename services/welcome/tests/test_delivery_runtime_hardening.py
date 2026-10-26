@@ -102,7 +102,7 @@ async def test_refill_uses_slots_and_rotates_continuously_busy_urgent_queues(
         chat_rate_limit_per_second=1, urgent_rate_reserve_per_second=8,
         token_encryption_keys="unused", delivery_lanes="urgent", delivery_concurrency=concurrency,
         worker_batch_size=100, lease_seconds=180, worker_poll_seconds=0.01,
-        separate_owner_worker=True,
+        separate_owner_worker=True, flow_scenarios_enabled=False,
     )
     redis = SimpleNamespace(aclose=AsyncMock())
     monkeypatch.setattr(delivery, "get_settings", lambda: settings)
@@ -174,7 +174,7 @@ async def test_refill_credits_jobs_finished_while_another_queue_was_checked(monk
         valkey_url="redis://invalid", bot_rate_limit_per_second=28, chat_rate_limit_per_second=1,
         urgent_rate_reserve_per_second=8, token_encryption_keys="unused", delivery_lanes="urgent",
         delivery_concurrency=2, worker_batch_size=100, lease_seconds=180, worker_poll_seconds=0.01,
-        separate_owner_worker=True,
+        separate_owner_worker=True, flow_scenarios_enabled=False,
     )
     monkeypatch.setattr(delivery, "get_settings", lambda: settings)
     monkeypatch.setattr(Redis, "from_url", lambda *_args, **_kwargs: SimpleNamespace(aclose=AsyncMock()))

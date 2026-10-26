@@ -14,6 +14,7 @@ from gramly_welcome.models import (
     ContentFlowVersion,
     ContentKeyboard,
     ContentKeyboardButton,
+    ContentSetupRequest,
     ContentStep,
     ManagedBot,
 )
@@ -39,6 +40,8 @@ class _FakeSession:
         return _Rows(self._scalars.popleft())
 
     async def scalar(self, _statement: Any) -> Any:
+        if _statement.column_descriptions[0].get("entity") is ContentSetupRequest:
+            return None
         return self._scalar.popleft()
 
     def add(self, value: Any) -> None:

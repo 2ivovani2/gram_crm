@@ -9,11 +9,13 @@ from typing import Annotated, Any, cast
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 from sqlalchemy import delete, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
 
-from .app_api import CsrfUserDep, CurrentUserDep, SessionDep, flow_draft
+from .app_api import CsrfUserDep, CurrentUserDep, SessionDep, flow_draft_for_owner
 from .channel_approval import approval_settings, channel_approval_enabled
 from .content_compiler import AttachmentSpec, compile_step
 from .content_service import (
+    ContentSetupLocked,
     ContentValidationError,
     lock_content_bot,
     owner_flow_attachment_limit,
@@ -42,6 +44,11 @@ from .rich_text import validate_rich_text
 router = APIRouter(prefix="/api/v1/editor", tags=["chain-editor"])
 
 
+async def _rollback_if_independent(session: AsyncSession) -> None:
+    if owner_transaction.get() is not session:
+        await session.rollback()
+
+
 class EditorStep(BaseModel):
     id: int | None = None
     payload: dict[str, Any]
@@ -59,7 +66,7 @@ class SaveDraft(BaseModel):
 
 class LaunchDraft(BaseModel):
     expected_revision: int = Field(ge=1)
-    channel_ids: list[int] = Field(min_length=1, max_length=500)
+    channel_ids: list[int] = Field(default_factory=list, max_length=500)
 
 
 def legacy_step(payload: dict[str, Any], media: list[dict[str, Any]]) -> bool:
@@ -107,9 +114,11 @@ async def owned_version(session: Any, owner_id: int, version_id: int, expected: 
     return cast(ContentFlowVersion, version)
 
 
-async def editor_document(flow_id: int, user: Any, session: Any) -> dict[str, Any]:
+async def editor_document(flow_id: int, owner_id: int, author_telegram_id: int, session: Any) -> dict[str, Any]:
     try:
-        await lock_content_bot(session, user.auth.owner.id, flow_id=flow_id)
+        await lock_content_bot(session, owner_id, flow_id=flow_id)
+    except ContentSetupLocked as exc:
+        raise HTTPException(409, str(exc)) from exc
     except ContentValidationError as exc:
         raise HTTPException(404, "Цепочка недоступна") from exc
     # Serialize all draft writers while assembling the document.
@@ -118,7 +127,7 @@ async def editor_document(flow_id: int, user: Any, session: Any) -> dict[str, An
         .join(ManagedBot)
         .where(
             ContentFlow.id == flow_id,
-            ManagedBot.owner_id == user.auth.owner.id,
+            ManagedBot.owner_id == owner_id,
             ManagedBot.is_active.is_(True),
         )
         .with_for_update(of=ContentFlow)
@@ -130,10 +139,11 @@ async def editor_document(flow_id: int, user: Any, session: Any) -> dict[str, An
         .where(ContentFlowVersion.flow_id == flow_id, ContentFlowVersion.status == "draft")
         .with_for_update()
     )
-    document: Any = await flow_draft(flow_id, user, session)
+    document: Any = await flow_draft_for_owner(flow_id, owner_id, author_telegram_id, session)
     version_id = document["version"]["id"]
     version = await session.get(ContentFlowVersion, version_id, populate_existing=True)
     document["version"]["edit_revision"] = version.edit_revision
+    document["version"]["publish_conflict"] = version.publish_conflict
     flow = await session.get(ContentFlow, flow_id)
     bot = await session.get(ManagedBot, flow.bot_id)
     channels = list(
@@ -150,8 +160,8 @@ async def editor_document(flow_id: int, user: Any, session: Any) -> dict[str, An
         bot_id=flow.bot_id,
         bot_username=bot.username,
         channel_ids=[c.id for c in channels] if flow.assignment_mode == "all" else selected,
-        max_steps=await owner_flow_step_limit(session, user.auth.owner.id, flow.kind),
-        max_files=await owner_flow_attachment_limit(session, user.auth.owner.id),
+        max_steps=await owner_flow_step_limit(session, owner_id, flow.kind),
+        max_files=await owner_flow_attachment_limit(session, owner_id),
     )
     per_channel = await channel_approval_enabled(session)
     document["channels"] = [
@@ -212,7 +222,7 @@ async def editor_document(flow_id: int, user: Any, session: Any) -> dict[str, An
 async def read_editor(flow_id: int, user: CurrentUserDep, session: SessionDep) -> dict[str, Any]:
     token = owner_transaction.set(session)
     try:
-        result = await editor_document(flow_id, user, session)
+        result = await editor_document(flow_id, user.auth.owner.id, user.auth.owner.telegram_id, session)
     finally:
         owner_transaction.reset(token)
     await session.commit()
@@ -227,11 +237,24 @@ async def save_editor(
     session: SessionDep,
     idempotency_key: Annotated[str, Header(alias="Idempotency-Key")],
 ) -> dict[str, Any]:
-    owner_id = user.auth.owner.id
+    return await save_editor_document(version_id, payload, owner_id=user.auth.owner.id,
+        actor_owner_id=user.auth.owner.id, actor_telegram_id=user.auth.owner.telegram_id,
+        session=session, idempotency_key=idempotency_key)
+
+
+async def save_editor_document(version_id: int, payload: SaveDraft, *, owner_id: int,
+                               actor_owner_id: int, actor_telegram_id: int,
+                               session: AsyncSession, idempotency_key: str) -> dict[str, Any]:
+    from .setup_access import content_setup_scope
+    scope = content_setup_scope.get()
+    if scope is not None:
+        if scope.role != "edit" or scope.actor_owner_id != actor_owner_id or scope.actor_telegram_id != actor_telegram_id:
+            raise HTTPException(403, "Действие недоступно для этой роли")
+        await lock_content_bot(session, owner_id, version_id=version_id)
     try:
         stored = await claim_request(
             session,
-            owner_id=owner_id,
+            owner_id=actor_owner_id,
             key=idempotency_key,
             payload={"action": "editor.save", "version_id": version_id, **payload.model_dump()},
         )
@@ -288,6 +311,8 @@ async def save_editor(
                     asset = await session.get(EditorMedia, uuid.UUID(str(raw["media_id"])), with_for_update=True)
                     if asset is None or asset.owner_id != owner_id or asset.upload_status != "ready":
                         raise ValueError("Файл недоступен")
+                    from .setup_access import assert_setup_media_allowed
+                    await assert_setup_media_allowed(session, asset)
                     media.append(deepcopy(asset.descriptor))
                 else:
                     raise ValueError("Загрузите файл через редактор")
@@ -384,6 +409,7 @@ async def save_editor(
                         session.add(ContentKeyboardButton(keyboard_id=kb.id, row=row, position=column, **b))
         if removed_ids := set(existing_steps) - reused_ids:
             await session.execute(delete(ContentStep).where(ContentStep.id.in_(removed_ids)))
+        version.author_telegram_id = actor_telegram_id
         version.first_delay_seconds = payload.first_delay_seconds
         version.button_style = payload.button_style
         await session.flush()
@@ -391,19 +417,19 @@ async def save_editor(
         # open_draft's existing commit becomes a flush inside this unit of work.
         token = owner_transaction.set(session)
         try:
-            body = await editor_document(version.flow_id, user, session)
+            body = await editor_document(version.flow_id, owner_id, actor_telegram_id, session)
         finally:
             owner_transaction.reset(token)
-        await store_response(session, owner_id=owner_id, key=idempotency_key, status=200, body=body)
+        await store_response(session, owner_id=actor_owner_id, key=idempotency_key, status=200, body=body)
         return body
     except HTTPException:
-        await session.rollback()
+        await _rollback_if_independent(session)
         raise
     except IdempotencyConflictError as exc:
-        await session.rollback()
+        await _rollback_if_independent(session)
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
-        await session.rollback()
+        await _rollback_if_independent(session)
         raise HTTPException(422, str(exc)) from exc
 
 
@@ -463,7 +489,10 @@ async def launch_editor(
             if flow is None:
                 raise ValueError("Цепочка недоступна")
             flow.is_active = True
-            await set_flow_assignments(session, owner_id, version.flow_id, payload.channel_ids)
+            if flow.kind != "scenario":
+                if not payload.channel_ids:
+                    raise ValueError("Выберите хотя бы один канал")
+                await set_flow_assignments(session, owner_id, version.flow_id, payload.channel_ids)
             await publish_draft(session, owner_id, version_id)
         finally:
             owner_transaction.reset(token)
@@ -476,11 +505,11 @@ async def launch_editor(
         await store_response(session, owner_id=owner_id, key=idempotency_key, status=200, body=body)
         return body
     except HTTPException:
-        await session.rollback()
+        await _rollback_if_independent(session)
         raise
     except IdempotencyConflictError as exc:
-        await session.rollback()
+        await _rollback_if_independent(session)
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
-        await session.rollback()
+        await _rollback_if_independent(session)
         raise HTTPException(422, str(exc)) from exc

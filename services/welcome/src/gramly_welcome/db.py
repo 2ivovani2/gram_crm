@@ -6,7 +6,13 @@ from contextvars import ContextVar
 from functools import lru_cache
 
 from sqlalchemy.exc import DBAPIError
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
+from sqlalchemy.ext.asyncio import (
+    AsyncConnection,
+    AsyncEngine,
+    AsyncSession,
+    async_sessionmaker,
+    create_async_engine,
+)
 
 from .config import Settings, get_settings
 
@@ -41,6 +47,7 @@ def build_engine(settings: Settings) -> AsyncEngine:
 
 settings = get_settings()
 engine = build_engine(settings)
+execution_connection: ContextVar[AsyncConnection | None] = ContextVar("execution_connection", default=None)
 owner_transaction: ContextVar[AsyncSession | None] = ContextVar("owner_transaction", default=None)
 
 
@@ -88,6 +95,9 @@ async def session_factory() -> AsyncIterator[AsyncSession]:
         # A caught service failure must not poison the action's outer transaction.
         async with shared.begin_nested():
             yield shared
+    elif (connection := execution_connection.get()) is not None:
+        async with ApplicationSession(bind=connection, expire_on_commit=False) as session:
+            yield session
     else:
         async with independent_session() as session:
             yield session

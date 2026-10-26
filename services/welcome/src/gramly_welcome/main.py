@@ -16,6 +16,9 @@ from .catalog_media import router as catalog_media_router
 from .editor_api import router as editor_router
 from .editor_assets import admin_router as emoji_admin_router
 from .editor_assets import router as editor_assets_router
+from .editor_conflicts import router as editor_conflicts_router
+from .scenario_api import router as scenario_router
+from .setup_api import router as setup_router
 
 app = FastAPI(
     title="Gramly Welcome API",
@@ -30,6 +33,9 @@ app.include_router(admin_router)
 app.include_router(admin_catalog_router)
 app.include_router(catalog_media_router)
 app.include_router(editor_router)
+app.include_router(scenario_router)
+app.include_router(setup_router)
+app.include_router(editor_conflicts_router)
 app.include_router(editor_assets_router)
 app.include_router(emoji_admin_router)
 app.mount("/metrics", make_asgi_app())

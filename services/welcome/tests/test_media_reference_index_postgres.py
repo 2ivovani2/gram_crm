@@ -34,7 +34,7 @@ async def test_media_reference_uses_gin_when_exists_underestimates_absent_key_sc
                                  connect_args={"server_settings": {"search_path": schema}})
     try:
         async with engine.begin() as connection:
-            for table in ("content_attachment", "welcome_media", "welcome_draft_media"):
+            for table in ("content_attachment", "content_setup_media", "welcome_media", "welcome_draft_media"):
                 await connection.execute(text(f"CREATE TABLE {table}(storage_key text)"))
             await connection.execute(text("CREATE TABLE broadcast(content jsonb)"))
             await connection.execute(text("CREATE TABLE owner_control_state(storage jsonb)"))

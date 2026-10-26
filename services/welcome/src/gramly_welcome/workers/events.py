@@ -16,7 +16,7 @@ from ..db import session_factory
 from ..metrics import WORKER_ACTIVE, WORKER_EVENTS
 from ..models import InboxEvent, ManagedBot
 from ..owner_bot import process_interface_update
-from ..processor import is_actionable_payload, process_event
+from ..processor import _telegram_user, is_actionable_payload, process_event
 from ..queue_metrics import metrics_loop
 from ..repository import (
     claim_inbox_batch,
@@ -76,10 +76,22 @@ async def process_claimed_event(event: InboxEvent, worker_id: str, max_attempts:
                     await finish_inbox_event(session, event.id, worker_id)
         else:
             await _ack_client_callback(event)
-            async with session_factory() as session:
-                async with session.begin():
+            user = _telegram_user(event.payload)
+            if get_settings().flow_scenarios_enabled and user is not None:
+                from ..scenarios import execution_lock, observe_bot_rights, observe_event
+                async with execution_lock(event.bot_id, int(user["id"])), session_factory() as session, session.begin():
                     await process_event(session, event)
+                    await observe_event(session, event.bot_id, event.update_id, event.payload)
+                    await observe_bot_rights(session, event.bot_id, event.payload)
                     await finish_inbox_event(session, event.id, worker_id)
+            else:
+                async with session_factory() as session:
+                    async with session.begin():
+                        await process_event(session, event)
+                        if get_settings().flow_scenarios_enabled:
+                            from ..scenarios import observe_bot_rights
+                            await observe_bot_rights(session, event.bot_id, event.payload)
+                        await finish_inbox_event(session, event.id, worker_id)
         WORKER_EVENTS.labels("completed").inc()
     except Exception as exc:
         logger.warning("event processing failed id=%s attempt=%s class=%s category=%s",

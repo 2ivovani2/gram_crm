@@ -151,6 +151,8 @@ async def install_template(session: AsyncSession, *, owner_id: int, bot_id: int,
         ManagedBot.owner_id == owner_id, ManagedBot.is_active.is_(True)).with_for_update())
     if bot is None:
         raise ContentValidationError("Бот недоступен")
+    from .setup_access import assert_content_edit_allowed
+    await assert_content_edit_allowed(session, bot_id)
     stored = await claim_request(session, owner_id=owner_id, key=key,
                                  payload={"action": "catalog.install", "bot_id": bot_id, "template_id": template_id})
     if stored:

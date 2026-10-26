@@ -116,7 +116,7 @@ def delivery_history(
         DeliveryOperation.error == "join_request_window_expired",
     )) if include_expired else literal(False)
     live = select(
-        FlowDelivery.bot_id, FlowDelivery.channel_id, FlowDelivery.version_id,
+        FlowDelivery.bot_id, func.coalesce(FlowDelivery.channel_id, 0).label("channel_id"), FlowDelivery.version_id,
         func.date(func.timezone("Europe/Minsk", FlowDelivery.created_at)).label("day"),
         FlowDelivery.status, literal(1).label("count"), ContentFlow.kind,
         case((expired, 1), else_=0).label("expired_window_count"),
@@ -144,7 +144,7 @@ def operation_history(
     since: datetime | None = None, until: datetime | None = None, *, owner_id: int | None = None,
 ) -> Subquery:
     live = select(
-        FlowDelivery.bot_id, FlowDelivery.channel_id, FlowDelivery.version_id,
+        FlowDelivery.bot_id, func.coalesce(FlowDelivery.channel_id, 0).label("channel_id"), FlowDelivery.version_id,
         func.date(func.timezone("Europe/Minsk", FlowDelivery.created_at)).label("day"),
         DeliveryOperation.status, literal(1).label("count"),
     ).join(FlowDelivery, FlowDelivery.id == DeliveryOperation.flow_delivery_id)

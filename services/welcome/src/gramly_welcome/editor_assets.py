@@ -40,8 +40,11 @@ admin_router = APIRouter(prefix="/api/admin/v1/editor", tags=["editor-assets"])
 async def upload_owner_media(
     request: Request, user: CsrfUserDep, session: SessionDep, settings: SettingsDep
 ) -> dict[str, Any]:
+    return await upload_editor_media(request, owner_id=user.auth.owner.id, session=session, settings=settings)
+
+
+async def upload_editor_media(request: Request, *, owner_id: int, session: Any, settings: Any) -> dict[str, Any]:
     # Commit authentication reads before the independent quota transaction.
-    owner_id = user.auth.owner.id
     await session.rollback()
     limit = min(settings.media_max_bytes, 20 * 1024 * 1024)
     declared = request.headers.get("content-length", "")
