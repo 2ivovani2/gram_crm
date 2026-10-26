@@ -1,3 +1,4 @@
+import {AdminSectionPanel,AdminMetricCard,AdminStatus} from "./admin-ui";
 import React, { useEffect, useRef, useState } from "react";
 import { adminApi, ApiError } from "./api";
 import { ChainComposer, ChainPreview, validateChain } from "./editor/composer";
@@ -115,21 +116,16 @@ export default function AdminAdvertising({ onLeaveGuard }: { onLeaveGuard: (guar
           <option value={7}>7 дней</option><option value={30}>30 дней</option><option value={0}>Всё время</option></select></label>
         <div className="ad-library" role="radiogroup" aria-label="Выбранное рекламное сообщение">
           {!data.creatives.length && <div className="ad-empty"><h3>Сообщений пока нет.</h3><p>Создайте сообщение с текстом, медиа и кнопками. Затем выберите его и включите отправку.</p></div>}
-          {data.creatives.map(item => <article className="ad-record" key={item.id}>
+          {data.creatives.map(item => <AdminSectionPanel className="ad-record" key={item.id}>
             <header><label className="ad-choice"><input type="radio" name="advertising-selection" checked={data.state.creative_id === item.id}
               disabled={busy || loading} onChange={() => void configure({ creative_id: item.id })}/><strong>{item.name}</strong></label>
-              <span className="ad-record-state">{data.state.creative_id === item.id ? "Выбрано" : "Не выбрано"} · v{item.revision}</span>
+              <AdminStatus tone={data.state.creative_id===item.id?"success":"neutral"}>{data.state.creative_id === item.id ? "Выбрано" : "Не выбрано"} · v{item.revision}</AdminStatus>
               <button className="button ghost ad-edit" aria-label={`Редактировать ${item.name}`} disabled={busy || uploading} onClick={() => requestLeave(() => open(item))}>Редактировать</button></header>
-            <dl className="ad-metrics">
-              <div><dt>Отправлено</dt><dd>{number(item.stats.sent)}</dd></div>
-              <div><dt>Переходы</dt><dd>{number(item.stats.clicks)}</dd></div>
-              <div><dt>CTR</dt><dd>{(item.stats.ctr * 100).toFixed(1)}%</dd></div>
-              <div><dt>Ожидает</dt><dd>{number(item.stats.scheduled + item.stats.processing)}</dd></div>
-            </dl>
+            <div className="ad-metrics"><AdminMetricCard label="Отправлено" value={number(item.stats.sent)}/><AdminMetricCard label="Переходы" value={number(item.stats.clicks)}/><AdminMetricCard label="CTR" value={`${(item.stats.ctr * 100).toFixed(1)}%`}/><AdminMetricCard label="Ожидает" value={number(item.stats.scheduled+item.stats.processing)}/></div>
             <p className="ad-delivery">Повторы: {number(item.stats.retry)} · Ошибки: {number(item.stats.failed)} · Отменено: {number(item.stats.cancelled)} · Отправки с переходом: {number(item.stats.clicked_deliveries)}</p>
             <p className="ad-last">Последняя отправка: {item.stats.last_sent_at ? new Date(item.stats.last_sent_at).toLocaleString("ru-RU") : "ещё не было"}</p>
             {!!item.stats.buttons.length && <details><summary>Переходы по кнопкам</summary>{item.stats.buttons.map((button, i) => <p key={i}>{button.text} · {button.url} · {number(button.clicks)}</p>)}</details>}
-          </article>)}
+          </AdminSectionPanel>)}
         </div>
       </>}
       {editing && <form noValidate onSubmit={e => { e.preventDefault(); void save(); }}>

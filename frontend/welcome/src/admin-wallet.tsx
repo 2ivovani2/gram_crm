@@ -1,5 +1,6 @@
 import React, {useEffect, useRef, useState} from "react";
 import {adminApi, requestId} from "./api";
+import {AdminSectionPanel,AdminMetricCard} from "./admin-ui";
 import {adminFormError} from "./admin-form";
 
 type Operation = {id:string;owner_id:number;kind:string;status:string;amount:string;description:string;activation:string;error:string;created_at:string};
@@ -37,11 +38,11 @@ export function AdminWallet({ownerId}:{ownerId?:number}) {
       setReview(false);setAmount("");setReason("");setOriginal("");key.current=requestId();await load();
     } catch(e) {setError((e as Error).message)} finally {setBusy(false)}
   };
-  return <section className="drawer-card wallet-panel"><h3>Баланс USDT</h3>
+  return <AdminSectionPanel className="wallet-panel" title="Баланс USDT" description="Внутренний баланс, операции и корректировки с аудитом.">
     {!ownerId && <><p>Случаи, требующие проверки администрации: {incidents.length}{incidents.length===100?"+":""}</p>{incidents.map(op=><button key={op.id} className="button ghost" onClick={()=>{setData(null);setOwner(String(op.owner_id));setPage(0);reset()}}>Пользователь №{op.owner_id} · {op.amount} USDT · {op.error}</button>)}</>}
     <label>ID пользователя<input value={owner} disabled={Boolean(ownerId)||busy} inputMode="numeric" onChange={e=>{setData(null);setOwner(e.target.value);setPage(0);reset()}}/></label>
     {error && <p role="alert">{error} <button type="button" onClick={()=>void load()}>Обновить</button></p>}
-    {data && <><p>Доступно <b>{data.balance} USDT</b> · по журналу {data.journal_balance} USDT</p>
+    {data && <><div className="studio-wallet-total"><AdminMetricCard label="Доступно" value={`${data.balance} USDT`} tone="brand"/><AdminMetricCard label="По журналу" value={`${data.journal_balance} USDT`} detail="Сумма подтверждённых записей"/></div>
       {data.balance!==data.journal_balance && <p role="alert">Остаток и журнал расходятся. Требуется проверка.</p>}
       <label>Операции<select value={filter} onChange={e=>{setFilter(e.target.value);setPage(0)}}><option value="all">Все</option><option value="topups">Пополнения</option><option value="charges">Списания</option></select></label>
       {data.items.map(op=><div className="audit-row" key={op.id}><b>{kinds[op.kind]} · {op.amount} USDT · {states[op.status]}</b><span>{new Date(op.created_at).toLocaleString()} · {op.description}</span><small>{op.id}{op.activation==="review"?" · передано на проверку":""}{op.error?` · ${op.error}`:""}</small></div>)}
@@ -58,5 +59,5 @@ export function AdminWallet({ownerId}:{ownerId?:number}) {
         {review && <button type="button" disabled={busy} onClick={reset}>Вернуться к редактированию</button>}
       </form>}
     </>}
-  </section>;
+  </AdminSectionPanel>;
 }

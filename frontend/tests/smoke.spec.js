@@ -4,9 +4,9 @@ test.describe("Gramly public welcome experience", () => {
   test("landing explains the welcome product and has no CRM entry points", async ({ page }) => {
     await page.goto("/", { waitUntil: "domcontentloaded" });
 
-    await expect(page.getByRole("heading", { level: 1 })).toContainText("Встречайте");
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("Ближе к людям");
     await expect(page.getByRole("link", { name: /Настроить Hello/ })).toBeVisible();
-    await expect(page.locator(".telegram-preview")).toContainText("Мария");
+    await expect(page.locator(".m-message--hero")).toContainText("Мария");
     await expect(page.getByRole("heading", { name: "Business", exact: true })).toBeVisible();
     await expect(page.getByRole("link", { name: /CRM/i })).toHaveCount(0);
     const overflow = await page.evaluate(
@@ -28,8 +28,8 @@ test.describe("Gramly public welcome experience", () => {
     const context = await browser.newContext({ javaScriptEnabled: false });
     const page = await context.newPage();
     await page.goto("/", { waitUntil: "domcontentloaded" });
-    await expect(page.getByRole("heading", { level: 1 })).toContainText("Встречайте");
-    await expect(page.locator(".mascot-stage")).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("Ближе к людям");
+    await expect(page.locator(".m-mascot")).toBeVisible();
     await expect(page.getByText("Аналитика канала — $0.")).toBeVisible();
     await context.close();
   });

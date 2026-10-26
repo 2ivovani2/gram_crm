@@ -2,6 +2,7 @@ import React, { useEffect, useRef, useState } from "react";
 import { Alert, Button, Input, RadioGroup, Spinner, Switch } from "@santi020k/lumen-react";
 import { api, ApiError, requestId } from "./api";
 import { delayLabel } from "./editor/types";
+import {PageIntro, DetailStrip} from "./miniapp-workspace";
 
 type Channel = {
   id: number; title: string; can_invite_users: boolean; auto_approve: boolean;
@@ -46,8 +47,7 @@ export function ChannelApproval({ bot, onBack, onChanged }: {
   }
   return <section className="approval-page">
     <Button className="back-link" onClick={onBack}>Назад к ботам</Button>
-    <h2>Приём заявок</h2><p>@{bot.username} · Автоприём: {detail?.channels.filter(c => c.auto_approve).length ?? "…"} из {detail?.channels.length ?? "…"} каналов</p>
-    <p className="muted">Выберите, какие каналы принимать автоматически. Приветствия работают и при ручном приёме.</p>
+    <PageIntro eyebrow="ВСТРЕЧАЕМ НОВЫХ УЧАСТНИКОВ" title="Приём заявок" description="Выберите каналы для автоматического приёма. Приветствия работают и при ручном приёме."/><DetailStrip items={[{label:"Бот",value:`@${bot.username}`},{label:"Автоприём",value:`${detail?.channels.filter(c => c.auto_approve).length ?? "…"} из ${detail?.channels.length ?? "…"} каналов`}]}/>
     {busy && <div role="status"><Spinner/> Проверяем настройки…</div>}
     {error && <Alert role="alert" variant="destructive">{error}<Button onClick={() => void load()}>Повторить</Button></Alert>}
     {notice && <p role="status">{notice}</p>}

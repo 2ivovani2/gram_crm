@@ -1,3 +1,4 @@
+import {AdminDataToolbar,AdminSectionPanel,AdminStatus} from "./admin-ui";
 import React, { useEffect, useRef, useState } from "react";
 import { adminApi, requestId } from "./api";
 import { ChainComposer, ChainPreview, validateChain } from "./editor/composer";
@@ -523,7 +524,7 @@ export function AdminCatalog({
           Обновить
         </button>
       </div>
-      <div className="catalog-admin-filters">
+      <AdminDataToolbar className="catalog-admin-filters">
         <label>
           Поиск
           <input
@@ -563,7 +564,7 @@ export function AdminCatalog({
             <option value="hidden">Черновики и скрытые</option>
           </select>
         </label>
-      </div>
+      </AdminDataToolbar>
       {error && <div className="catalog-load-error" role="alert">{error} <button type="button" onClick={() => void load()}>Повторить</button></div>}
       {notice && <p role="status">{notice}</p>}
       {loading ? (
@@ -572,9 +573,8 @@ export function AdminCatalog({
         <p>Шаблонов пока нет. Добавьте первый или измените фильтры.</p>
       ) : (
         items.map((item) => (
-          <article className="catalog-admin-row" key={item.id}>
+          <AdminSectionPanel className="catalog-admin-row" key={item.id} title={item.title} meta={<AdminStatus tone={item.is_active?"success":"neutral"}>{item.is_active?"Опубликован":"Скрыт"}</AdminStatus>}>
             <div>
-              <h3>{item.title}</h3>
               <p>
                 {item.kind === "welcome" ? "Приветствие" : "Прощание"} ·{" "}
                 {item.is_active ? "Опубликован" : "Скрыт"} ·{" "}
@@ -603,7 +603,7 @@ export function AdminCatalog({
                 {item.is_active ? "Убрать из каталога" : "Опубликовать"}
               </button>
             </div>
-          </article>
+          </AdminSectionPanel>
         ))
       )}
       <div className="catalog-admin-actions">

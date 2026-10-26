@@ -88,7 +88,7 @@ test("dashboard timeout and failure leave bot controls available with explicit m
   await expect(nav).toBeVisible({timeout:3000});
   const initialSessionRequests=sessionRequests;
   await expect(page.getByRole("heading",{name:"Приветствие под контролем."})).toBeVisible();
-  await expect(page.locator(".metric strong")).toHaveText(["—","—","—","—"]);
+  await expect(page.locator(".workspace-metric-card strong")).toHaveText(["—","—","—","—"]);
   await nav.getByRole("button",{name:"Ещё",exact:true}).click();
   await page.getByRole("button",{name:/Боты и каналы/}).click();
   await expect(page.getByText("@testbot",{exact:true})).toBeVisible();
@@ -97,9 +97,10 @@ test("dashboard timeout and failure leave bot controls available with explicit m
   await expect(page.getByRole("alert")).toContainText("Сервер отвечает слишком долго",{timeout:15000});
   await page.getByRole("button",{name:"Повторить статистику",exact:true}).click();
   await expect(page.getByRole("alert")).toContainText("Synthetic dashboard unavailable");
-  await expect(page.locator(".metric strong")).toHaveText(["—","—","—","—"]);
+  await expect(page.locator(".workspace-metric-card strong")).toHaveText(["—","—","—","—"]);
   await page.getByRole("button",{name:"Повторить статистику",exact:true}).click();
-  await expect(page.locator(".metric strong")).toHaveText(["1","1","12","7"]);
+  await expect(page.locator(".workspace-metric-card .workspace-sr-only")).toHaveText(["7","12","1","1"]);
+  await expect(page.locator(".workspace-metric-card strong [aria-hidden=true]")).toHaveText(["7","12","1","1"]);
   await expect(page.getByRole("alert")).toHaveCount(0);
   expect(sessionRequests).toBe(initialSessionRequests);
 });

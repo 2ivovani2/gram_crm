@@ -1,7 +1,8 @@
 """Reject shared Hello storage configuration before provisioning or release.
 
 Distinct credentials are necessary but do not prove bucket ACL isolation;
-staging also needs a verified denial of access to production objects.
+active staging also needs a verified denial of access to production objects.
+Explicitly retired staging must have no consumers, autoscaling or S3 credentials.
 """
 from __future__ import annotations
 
@@ -53,6 +54,38 @@ def validate(candidate: dict, peer_secret: str) -> None:
         raise ValueError("Staging and production must use distinct storage and credentials")
 
 
+def retired_staging(namespace: dict, resources: list[dict], secret: dict) -> bool:
+    if namespace.get("metadata", {}).get("labels", {}).get("gramly.tech/contour-state") != "retired":
+        return False
+    if any(key.startswith("WELCOME_S3_") for key in secret.get("data", {})):
+        return False
+    for item in resources:
+        kind, spec, status = item["kind"], item.get("spec", {}), item.get("status", {})
+        if kind in {"Deployment", "StatefulSet"}:
+            if spec.get("replicas", 1) != 0:
+                return False
+        elif kind == "DaemonSet":
+            if status.get("desiredNumberScheduled", 0) != 0:
+                return False
+        elif kind == "CronJob":
+            if spec.get("suspend") is not True:
+                return False
+        elif kind == "ScaledObject":
+            if item.get("metadata", {}).get("annotations", {}).get("autoscaling.keda.sh/paused-replicas") != "0":
+                return False
+        elif kind == "Pod":
+            if status.get("phase") not in {"Succeeded", "Failed"}:
+                return False
+        elif kind == "Job":
+            terminal = any(c.get("type") in {"Complete", "Failed"} and c.get("status") == "True"
+                           for c in status.get("conditions", []))
+            if status.get("active", 0) or not (terminal or spec.get("suspend") is True):
+                return False
+        else:
+            return False  # Includes an HPA that could restart the retired API.
+    return True
+
+
 def validate_deployed(environment: str, kubectl_command: list[str] | None = None) -> None:
     namespaces = {"production": "gramly-welcome", "staging": "gramly-staging"}
     peer_environment = "staging" if environment == "production" else "production"
@@ -63,7 +96,23 @@ def validate_deployed(environment: str, kubectl_command: list[str] | None = None
             "gramly-welcome-runtime", "-o", "json",
         ], text=True, stderr=subprocess.DEVNULL)
 
-    validate(decode_secret(read(environment)), read(peer_environment))
+    candidate = decode_secret(read(environment))
+    peer = read(peer_environment)
+    if environment == "production":
+        command = kubectl_command or ["kubectl"]
+        namespace = json.loads(subprocess.check_output([
+            *command, "get", "namespace", "gramly-staging", "-o", "json",
+        ], text=True, stderr=subprocess.DEVNULL))
+        if namespace.get("metadata", {}).get("labels", {}).get("gramly.tech/contour-state") == "retired":
+            resources = json.loads(subprocess.check_output([
+                *command, "-n", "gramly-staging", "get",
+                "deploy,sts,ds,cronjob,job,hpa,scaledobject,pod", "-o", "json",
+            ], text=True, stderr=subprocess.DEVNULL))["items"]
+            if not retired_staging(namespace, resources, json.loads(peer)):
+                raise ValueError("Staging retirement is incomplete")
+            storage_config(candidate)
+            return
+    validate(candidate, peer)
 
 
 if __name__ == "__main__":

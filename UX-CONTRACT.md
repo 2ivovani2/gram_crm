@@ -114,3 +114,7 @@
 | CRUD | Existing API clients, revisions and ExitDialog | Domain contracts and shared draft revision checks | save / cancel / confirm / conflict / retry | Welcome browser regression suite |
 
 The shared ExitDialog has a two-action confirmation variant as well as the existing unsaved-edit variant. Both focus the safe action first, contain keyboard focus, respect pending state and restore the trigger on close. Financial confirmation retains server validation, reason, amount and balance-revision checks. The native select/calendar choice preserves the established product behavior; the application does not claim to style the platform popup.
+
+## Retired staging
+
+Staging is not an active product contour. Its workloads default to zero, schedules stay suspended, KEDA is paused, and no HPA or shared production S3 credentials remain. A production-only release verifies this live retirement state instead of provisioning a new staging subscription. Data and encrypted historical records remain preserved. Reactivation requires a deliberate operator decision and separate storage credentials.

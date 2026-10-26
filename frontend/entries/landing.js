@@ -1,8 +1,10 @@
 import "../styles/landing.css";
-import { initCommonUI } from "../ui/common.js";
+import { initMarketingAccordion, initProductDemo, initSpotlightCards } from "../ui/marketing-components.js";
 import { initLandingMotion } from "../motion/landing-motion.js";
 
-initCommonUI();
+initProductDemo();
+initMarketingAccordion();
+initSpotlightCards();
 const nav = document.querySelector("[data-landing-nav]");
 const toggle = document.querySelector("[data-nav-toggle]");
 const links = document.querySelector("[data-nav-links]");
@@ -26,15 +28,6 @@ toggle?.addEventListener("click", () => {
 });
 links?.querySelectorAll("a").forEach((link) => link.addEventListener("click", () => closeMenu()));
 addEventListener("keydown", onKeydown);
-
-document.querySelectorAll("[data-ui='faq']").forEach((item, index) => {
-  const button = item.querySelector("button");
-  const panel = item.querySelector("div");
-  panel.id = `landing-answer-${index}`;
-  panel.setAttribute("aria-hidden", "true");
-  button.setAttribute("aria-controls", panel.id);
-  button.addEventListener("click", () => panel.setAttribute("aria-hidden", String(button.getAttribute("aria-expanded") !== "true")));
-});
 
 const library = document.querySelector("[data-learning-library]");
 const player = library?.querySelector("[data-learning-player]");

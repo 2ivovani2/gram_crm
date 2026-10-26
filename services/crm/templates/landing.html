@@ -20,147 +20,550 @@
   <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Gramly","applicationCategory":"BusinessApplication","operatingSystem":"Telegram","url":"https://gramly.tech/","description":"Приветствия и аналитика Telegram-каналов через Gramly Hello и Gramly View."}</script>
 </head>
 <body class="landing-page gramly-home">
-  <a class="landing-skip" href="#main-content">Перейти к содержимому</a>
-  <header class="landing-header" data-landing-nav>
-    <nav class="g-container landing-header__inner" aria-label="Основная навигация">
-      <a class="landing-brand" href="#top" aria-label="Gramly, на главную"><span aria-hidden="true">G/</span><strong>gramly</strong><small>telegram tools</small></a>
-      <div class="landing-header__links" id="landing-menu" data-nav-links>
-        <a href="#hello">Hello</a><a href="#view">View</a><a href="#how">Как работает</a><a href="#prices">Цены</a><a href="#learn">Обучение</a><a href="#faq">FAQ</a>
-        <a class="landing-button landing-button--lime landing-header__mobile-cta" href="#choose">Выбрать продукт</a>
+<a class="m-skip" href="#main-content">Перейти к содержимому</a>
+<header class="m-nav" data-landing-nav>
+<nav class="m-wrap m-nav__inner" aria-label="Основная навигация">
+<a class="m-brand" href="#top" aria-label="Gramly, на главную">
+<span aria-hidden="true">G/</span>gramly</a>
+<div class="m-nav__links" id="landing-menu" data-nav-links>
+<a href="#hello">Продукты</a>
+<a href="#how">Как работает</a>
+<a href="#prices">Цены</a>
+<a href="#learn">Обучение</a>
+<a href="#faq">Вопросы</a>
+</div>
+<div class="m-nav__actions">{% include 'landing/components/action.html' with label='Начать бесплатно' target='#choose' tone='lime' %}<button type="button" class="m-nav__toggle" data-nav-toggle aria-controls="landing-menu" aria-expanded="false" aria-label="Открыть меню">
+<span>
+</span>
+<span>
+</span>
+</button>
+</div>
+</nav>
+</header>
+<main id="top">
+<span id="main-content" tabindex="-1">
+</span>
+<section class="m-hero" aria-labelledby="hero-title">
+<div class="m-wrap">
+<div class="m-hero__intro">
+<p class="m-eyebrow" data-reveal>
+<span class="m-live" aria-hidden="true">
+</span>HELLO + VIEW · ДЛЯ TELEGRAM-КАНАЛОВ</p>
+<h1 id="hero-title">
+<span data-hero-line>Ближе к людям.</span>
+<span data-hero-line>Точнее <em>в решениях.</em>
+</span>
+</h1>
+<p class="m-hero__lead" data-reveal>Встречайте подписчиков лично.<br>Понимайте канал по данным. Всё — внутри Telegram.</p>
+<div class="m-hero__actions" data-reveal>{% include 'landing/components/action.html' with label='Настроить Hello' product='hello' tone='ink' %}{% include 'landing/components/action.html' with label='Анализировать канал' product='view' tone='paper' %}</div>
+</div>
+<div class="m-workbench" data-reveal data-product-demo data-component="bento-grid">
+<div class="m-workbench__top">
+<div class="m-window-dots" aria-hidden="true">
+<i>
+</i>
+<i>
+</i>
+<i>
+</i>
+</div>
+<div class="m-segments" role="tablist" aria-label="Посмотреть продукт" data-product-tabs>
+<button type="button" role="tab" id="demo-tab-hello" aria-controls="demo-hello" aria-selected="true" data-demo-tab="hello">
+<i class="m-product-dot" aria-hidden="true">
+</i>Hello<span>Приветствия</span>
+</button>
+<button type="button" role="tab" id="demo-tab-view" aria-controls="demo-view" aria-selected="false" tabindex="-1" data-demo-tab="view">
+<i class="m-product-dot m-product-dot--cyan" aria-hidden="true">
+</i>View<span>Аналитика</span>
+</button>
+</div>
+<span class="m-workbench__example">ИНТЕРАКТИВНЫЙ ПРИМЕР</span>
+</div>
+<div id="demo-hello" class="m-demo m-demo--hello" role="tabpanel" aria-labelledby="demo-tab-hello" data-demo-panel="hello">
+<div class="m-demo__editor">
+<p class="m-label">ВАШ ПУТЬ ЗНАКОМСТВА</p>
+<h2>Не просто «привет».<br>Начало разговора.</h2>
+<p class="m-demo__copy">Соберите сообщения в цепочку.<br>Имя, нужные ссылки и ваш характер.</p>
+<ol class="m-chain" aria-label="Пример цепочки">
+<li class="is-active">
+<span class="m-chain__icon">↗</span>
+<div>
+<b>Знакомство с каналом</b>
+<small>Сразу после заявки</small>
+</div>
+<span class="m-chip">Медиа</span>
+</li>
+<li>
+<span class="m-chain__icon">≡</span>
+<div>
+<b>Самое интересное</b>
+<small>Через 15 минут</small>
+</div>
+<span class="m-chain__number">02</span>
+</li>
+<li>
+<span class="m-chain__icon">✦</span>
+<div>
+<b>Остаться на связи</b>
+<small>Через 1 день</small>
+</div>
+<span class="m-chain__number">03</span>
+</li>
+</ol>
+<p class="m-demo__note">
+<span aria-hidden="true">✓</span>Свой бот. Ваши слова. Без кода.</p>
+</div>
+<div class="m-demo__preview">
+<span class="m-preview-label">ТАК УВИДИТ ПОДПИСЧИК</span>{% include 'landing/components/message.html' with message_class='m-message--hero' %}<span class="m-delivered">
+<i aria-hidden="true">✓</i>Личное сообщение доставлено</span>
+</div>
+</div>
+<div id="demo-view" class="m-demo m-demo--view" role="tabpanel" aria-labelledby="demo-tab-view" data-demo-panel="view" hidden>
+<div class="m-demo__editor">
+<p class="m-label">ПОЛНАЯ КАРТИНА КАНАЛА</p>
+<h2>Цифры, в которых<br>есть смысл.</h2>
+<p class="m-demo__copy">Одна ссылка или целая сетка.<br>Охваты, ER и отчёт, который можно отправить.</p>
+<div class="m-view-benefits">
+<p>
+<span>↗</span>Максимальные охваты за 24 / 48 / 72 ч</p>
+<p>
+<span>◉</span>Покрытие без выдуманных данных</p>
+<p>
+<span>↓</span>Карточки и PNG-отчёты</p>
+</div>{% include 'landing/components/action.html' with label='Открыть бесплатный View' product='view' tone='cyan' %}</div>
+<div class="m-demo__report">{% include 'landing/components/report.html' %}</div>
+</div>
+<div class="m-mascot" data-brand-stage>
+<div data-mascot-art data-animation-src="{% static 'brand/crocosaurus-wave.json' %}" role="img" aria-label="Крокодил Crocosaurus — маскот Gramly">
+<img data-mascot-poster src="{% static 'brand/crocosaurus-wave.png' %}" alt="" width="512" height="512" fetchpriority="high">
+<div data-mascot-animation aria-hidden="true" hidden>
+</div>
+</div>
+</div>
+</div>
+<div class="m-trust-strip" data-reveal>
+<span>
+<i aria-hidden="true">↗</i>Внутри Telegram</span>
+<span>
+<i aria-hidden="true">◇</i>Ваш бот и ваш канал</span>
+<span>
+<i aria-hidden="true">✦</i>Настройка без кода</span>
+<a href="#prices">Бесплатный старт <span aria-hidden="true">↘</span>
+</a>
+</div>
+</div>
+</section>
+<section class="m-products m-section" id="hello">
+<div class="m-wrap">
+<header class="m-section-head">
+<div>
+<p class="m-eyebrow" data-reveal>ДВА ПРОДУКТА. ОДИН РИТМ.</p>
+<h2 data-reveal>Меньше рутины.<br>Больше <span class="m-underline">своего канала.</span>
+</h2>
+</div>
+<p data-reveal>От первого «привет» до понятного отчёта.<br>Hello и View решают разные задачи<br>и хорошо работают рядом.</p>
+</header>
+<div class="m-bento" data-component="bento-grid" data-reveal-group>
+<article class="m-bento-card m-bento-card--hello" data-spotlight data-reveal>
+<div class="m-bento-card__copy">
+<span class="m-chip m-chip--lime">GRAMLY HELLO</span>
+<h3>Встречайте<br>подписчиков.</h3>
+<p>Первое сообщение — от вашего бота.<br>Имя, медиа, кнопки и нужный момент.</p>{% include 'landing/components/action.html' with label='Открыть Hello' product='hello' tone='paper' %}</div>
+<div class="m-bento-card__visual m-hello-stack" aria-hidden="true">
+<div class="m-stack-layer m-stack-layer--back">
+</div>
+<div class="m-stack-layer m-stack-layer--mid">
+</div>{% include 'landing/components/message.html' with message_class='m-message--bento' %}</div>
+</article>
+<article class="m-bento-card m-bento-card--view" id="view" data-spotlight data-reveal>
+<span class="m-chip m-chip--cyan">GRAMLY VIEW</span>
+<h3>Понимайте<br>канал.</h3>
+<p>Охваты, ER, сильные публикации.<br>Одна ссылка или до 20 каналов.</p>
+<div class="m-mini-chart" aria-label="Пример охвата поста">
+<div>
+<span>24 ч</span>
+<i style="--bar:47%">
+</i>
+<b>5 840</b>
+</div>
+<div>
+<span>48 ч</span>
+<i style="--bar:68%">
+</i>
+<b>8 460</b>
+</div>
+<div>
+<span>72 ч</span>
+<i style="--bar:88%">
+</i>
+<b>10 920</b>
+</div>
+</div>{% include 'landing/components/action.html' with label='Проверить канал' product='view' tone='cyan' %}</article>
+<article class="m-bento-card m-bento-card--format" data-spotlight data-reveal>
+<div class="m-format-demo" aria-hidden="true">
+<span>
+<b>Ваш</b> стиль <i>общения</i> ✦</span>
+<div>
+<i>Начать</i>
+<i>Рубрики ↗</i>
+<i>Правила</i>
+</div>
+</div>
+<div>
+<p class="m-label">КОНТЕНТ БЕЗ КОМПРОМИССОВ</p>
+<h3>Как в Telegram.<br>Только ваше.</h3>
+<p>Форматирование, альбомы, Premium-эмодзи, link preview и отдельный цвет каждой кнопки.</p>
+</div>
+</article>
+<article class="m-bento-card m-bento-card--timing" data-spotlight data-reveal>
+<div class="m-rhythm" aria-hidden="true">
+<span>Сразу</span>
+<i>
+</i>
+<span>15 мин.</span>
+<i>
+</i>
+<span>1 день</span>
+</div>
+<div>
+<p class="m-label">ОБЩАЯ ВРЕМЕННАЯ ЛИНИЯ</p>
+<h3>Ваш темп.<br>Своя история.</h3>
+<p>До 5 сообщений на Free и до 10 на Business. Задержки — в нужной последовательности.</p>
+</div>
+</article>
+<article class="m-bento-card m-bento-card--audience" data-spotlight data-reveal>
+<div class="m-avatars" aria-hidden="true">
+<span>М</span>
+<span>А</span>
+<span>Д</span>
+<i>+</i>
+</div>
+<div>
+<p class="m-label">СВЯЗЬ С АУДИТОРИЕЙ</p>
+<h3>Читатели,<br>а не счётчик.</h3>
+<p>Личные запуски собираются в базу бота. Рассылки — только контактам с действующим согласием.</p>
+</div>
+</article>
+</div>
+</div>
+</section>
+<section class="m-workflow m-section" id="how" data-workflow data-component="timeline">
+<div class="m-wrap m-workflow__layout">
+<div class="m-workflow__intro">
+<p class="m-eyebrow" data-reveal>ПОДКЛЮЧИЛИ. НАСТРОИЛИ. ВЫДОХНУЛИ.</p>
+<h2 data-reveal>Хорошее знакомство<br>работает <em>само.</em>
+</h2>
+<p>Один раз соберите свой сценарий.<br>Дальше Hello встретит новичков за вас.</p>
+<div class="m-connection" data-beam-scene aria-label="Заявка приводит к личному сообщению">
+<div data-beam-from class="m-connection__node">
+<span>↗</span>
+<small>Заявка</small>
+</div>
+<svg data-beam-svg aria-hidden="true" fill="none">
+<path data-beam-track/>
+<path data-beam-pulse/>
+</svg>
+<div data-beam-to class="m-connection__node m-connection__node--hello">
+<span>G/</span>
+<small>Личное «привет»</small>
+</div>
+</div>{% include 'landing/components/action.html' with label='Собрать своё приветствие' product='hello' tone='lime' %}</div>
+<div class="m-timeline-shell">
+<span class="m-timeline__rail" aria-hidden="true">
+<i data-timeline-progress>
+</i>
+</span>
+<ol class="m-timeline">
+<li data-workflow-step>
+<span class="m-timeline__number">01</span>
+<div class="m-timeline__body">
+<p class="m-label">НА ВАШЕЙ СТОРОНЕ</p>
+<h3>Подключите своего бота.</h3>
+<p>Добавьте бота и канал в Hello. Всё нужное для начала — в одном месте.</p>
+<div class="m-connect-card">
+<span class="m-avatar m-avatar--lime">G/</span>
+<div>
+<b>Ваш приветственный бот</b>
+<small>Подключён к вашему каналу</small>
+</div>
+<span class="m-check" aria-hidden="true">✓</span>
+</div>
+</div>
+</li>
+<li data-workflow-step>
+<span class="m-timeline__number">02</span>
+<div class="m-timeline__body">
+<p class="m-label">ПО ВАШЕМУ СЦЕНАРИЮ</p>
+<h3>Соберите цепочку.</h3>
+<p>Возьмите готовый шаблон или начните с нуля. Меняйте текст, медиа, кнопки и задержки.</p>
+<div class="m-timeline-tags">
+<span>Текст и медиа</span>
+<span>Цветные кнопки</span>
+<span>Задержки</span>
+<span>Живое превью</span>
+</div>
+</div>
+</li>
+<li data-workflow-step>
+<span class="m-timeline__number">03</span>
+<div class="m-timeline__body">
+<p class="m-label">В НУЖНЫЙ МОМЕНТ</p>
+<h3>Запустите и наблюдайте.</h3>
+<p>Hello знакомит новичков с каналом. View помогает увидеть охваты, ER и публикации, которые работают.</p>
+<div class="m-outcome">
+<i aria-hidden="true">✓✓</i>
+<span>
+<b>Приветствие доставлено</b>
+<small>Дальше — ваш контент.</small>
+</span>
+<span aria-hidden="true">✳</span>
+</div>
+</div>
+</li>
+</ol>
+</div>
+</div>
+</section>
+<section class="m-pricing m-section" id="prices">
+<div class="m-wrap">
+<header class="m-section-head m-section-head--center">
+<p class="m-eyebrow" data-reveal>ПОНЯТНЫЙ СТАРТ</p>
+<h2 data-reveal>Сначала попробуйте.<br>Потом <em>решите.</em>
+</h2>
+<p data-reveal>Hello — с бесплатным тарифом. View — бесплатно.<br>Для больших сценариев есть Business.</p>
+</header>
+<div class="m-period-control" data-reveal>
+<span>Период Business</span>
+<div class="m-price-periods" aria-label="Период Business" data-price-periods>{% for offer in public_plans.offers %}<button type="button" data-price-months="{{ offer.months }}" aria-pressed="{% if forloop.first %}true{% else %}false{% endif %}">{{ offer.months }} мес.{% if offer.discount %}<small>−{{ offer.discount }}%</small>{% endif %}</button>{% endfor %}</div>
+</div>
+<div class="m-pricing-grid" data-reveal-group>
+<article class="m-price" data-reveal>
+<header class="m-price__header">
+<div class="m-price__top">
+<span class="m-price__symbol" aria-hidden="true">↗</span>
+<span class="m-chip">HELLO</span>
+</div>
+<h3>Free</h3>
+<p class="m-price__description">Чтобы познакомиться<br>и запустить первые приветствия.</p>
+</header>
+<div class="m-price__details">
+<p class="m-price__amount">$0<small>без оплаты</small>
+</p>
+</div>{% include 'landing/components/action.html' with label='Начать с Hello' product='hello' tone='paper' %}<ul>
+<li>Свой бот и редактор цепочки</li>
+<li>До 5 сообщений в приветствии</li>
+<li>До 5 медиа в цепочке</li>
+<li>Личные запуски в базе бота</li>
+</ul>
+</article>
+<article class="m-price m-price--business" data-reveal>
+<header class="m-price__header">
+<div class="m-price__top">
+<span class="m-price__symbol" aria-hidden="true">✦</span>
+<span class="m-chip m-chip--lime">БОЛЬШЕ ВОЗМОЖНОСТЕЙ</span>
+</div>
+<h3>Business</h3>
+<p class="m-price__description">Больше места для ваших<br>сценариев и контента.</p>
+</header>
+<div class="m-price__details m-price-offers" aria-live="polite">{% for offer in public_plans.offers %}<div data-price-offer="{{ offer.months }}">
+<p class="m-price__amount">{% if offer.usd %}${{ offer.usd }}{% else %}<span class="m-price__unavailable">Цена в Telegram</span>{% endif %}<small>{{ offer.days }} дней{% if offer.discount %} · экономия {{ offer.discount }}%{% endif %}</small>
+</p>
+<p class="m-price__renewal">{% if offer.months == 1 %}Crypto Pay — разовая оплата. Stars — автопродление.{% else %}Разовая предоплата. Без автопродления.{% endif %}</p>
+</div>{% empty %}<p class="m-price__amount m-price__unavailable">Цена в Telegram</p>
+<p class="m-price__renewal">Актуальные предложения — в разделе «Подписка».</p>{% endfor %}</div>{% include 'landing/components/action.html' with label='Выбрать Business' product='subscription' tone='lime' %}<ul>
+<li>Все возможности Free</li>
+<li>До 10 сообщений в приветствии</li>
+<li>До 10 медиа в цепочке</li>
+<li>Возможности и лимиты Business</li>
+</ul>
+</article>
+<article class="m-price m-price--private" data-reveal>
+<header class="m-price__header">
+<div class="m-price__top">
+<span class="m-price__symbol" aria-hidden="true">✳</span>
+<span class="m-chip">С МЕНЕДЖЕРОМ</span>
+</div>
+<h3>Business+</h3>
+<p class="m-price__description">Когда хочется делегировать<br>настройку приветствия.</p>
+</header>
+<div class="m-price__details">
+<p class="m-price__amount">{% if public_plans.private_available %}$15<small>/ 7 дней</small>{% else %}<span class="m-price__unavailable">Цена в Telegram</span>{% endif %}</p>
+</div>{% include 'landing/components/action.html' with label='Открыть подписку' product='subscription' tone='paper' %}<ul>
+<li>Все возможности Business</li>
+<li>Приветственный бот и цепочка под ключ</li>
+<li>Оплата через Crypto Pay</li>
+<li>Продление оплачивается вручную</li>
+</ul>
+<p class="m-price__aside">Менеджер настроит приветственного бота и цепочку за вас.</p>
+</article>
+</div>
+<div class="m-view-offer" data-reveal>
+<div class="m-view-offer__title">
+<span class="m-avatar m-avatar--cyan">V/</span>
+<div>
+<small>GRAMLY VIEW</small>
+<h3>Аналитика канала — $0.</h3>
+</div>
+</div>
+<p>До 20 каналов за запрос.<br>Охваты, ER и отчёт в Telegram.</p>{% include 'landing/components/action.html' with label='Открыть View' product='view' tone='ink' %}</div>
+<p class="m-pricing-note">Итоговая сумма и доступные способы оплаты подтверждаются перед покупкой в Telegram. Подписки Hello не ограничивают бесплатный View.</p>
+</div>
+</section>
+<section class="m-academy m-section" id="learn">
+      <div class="m-wrap">
+        <div class="m-section-head">
+<div>
+<p class="m-eyebrow">GRAMLY ACADEMY</p>
+<h2 data-reveal>Не разбираться часами.<br>
+<em>Просто посмотреть.</em>
+</h2>
+</div>
+<p>От подключения бота до первого приветствия. 14 коротких уроков на реальных экранах Hello.</p>
+</div>
+        {% with first=learning_videos.0 %}<div class="m-lesson-library" aria-label="Видеообучение Gramly" data-learning-library data-reveal>
+<article class="m-lesson-stage">
+<div class="m-lesson-stage__video">
+<video controls playsinline preload="metadata" poster="{% static 'learning/'|add:first.slug|add:'.jpg' %}" aria-label="{{ first.title }}" data-learning-player>
+<source src="{% static 'learning/'|add:first.slug|add:'.mp4' %}" type="video/mp4">Ваш браузер не поддерживает встроенное видео.</video>
+</div>
+<div class="m-lesson-info">
+<b class="m-chip m-chip--lime" data-learning-number>{{ first.number }} · УРОК</b>
+<h3 data-learning-title>{{ first.title }}</h3>
+<em data-learning-duration>{{ first.duration_seconds }} сек.</em>
+<p data-learning-feedback role="status">Показываем реальные экраны и один законченный сценарий за ролик.</p>
+<button type="button" class="m-retry" data-learning-retry hidden>Повторить загрузку</button>
+</div>
+</article>
+<aside class="m-lesson-list" aria-label="Список уроков">{% for chapter in learning_chapters %}<section>
+<h3>{{ chapter.title }}</h3>{% for lesson in chapter.videos %}<button type="button" class="{% if lesson.number == first.number %}is-active{% endif %}" data-learning-lesson data-src="{% static 'learning/'|add:lesson.slug|add:'.mp4' %}" data-poster="{% static 'learning/'|add:lesson.slug|add:'.jpg' %}" data-number="{{ lesson.number }}" data-title="{{ lesson.title }}" data-duration="{{ lesson.duration_seconds }}">
+<i>{{ lesson.number }}</i>
+<span>
+<b>{{ lesson.title }}</b>
+<small>{{ lesson.duration_seconds }} сек.</small>
+</span>
+</button>{% endfor %}</section>{% endfor %}</aside>
+</div>{% endwith %}
       </div>
-      <div class="landing-header__actions">
-        <a class="landing-button landing-button--lime" href="#choose">Открыть Gramly <span aria-hidden="true">↘</span></a>
-        <button class="landing-header__toggle" data-nav-toggle type="button" aria-label="Открыть меню" aria-expanded="false" aria-controls="landing-menu"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
-      </div>
-    </nav>
-  </header>
+    </section>
 
-  <main id="top">
-    <span id="main-content" tabindex="-1"></span>
-    <section class="gramly-hero" aria-labelledby="hero-title">
-      <div class="g-container hero-composition">
-        <div class="gramly-hero__copy">
-          <p class="eyebrow"><span class="signal-dot" aria-hidden="true"></span> ДВА ПРОДУКТА. ОДИН TELEGRAM.</p>
-          <h1 id="hero-title" data-reveal>Встречайте<br>подписчиков.<br><mark>Понимайте канал.</mark></h1>
-          <p class="gramly-hero__lead">Hello — личное знакомство с вашим каналом.<br>View — данные, с которыми проще расти.</p>
-          <div class="hero-actions" aria-label="Выбор продукта">
-            <a class="landing-button landing-button--lime landing-button--large" href="{% if welcome_bot_username %}https://t.me/{{ welcome_bot_username }}?startapp=dashboard{% else %}#hello{% endif %}">Настроить Hello <span aria-hidden="true">↗</span></a>
-            <a class="landing-button landing-button--outline landing-button--large" href="{% if view_bot_username %}https://t.me/{{ view_bot_username }}?start=from_landing{% else %}#view{% endif %}">Анализировать канал <span aria-hidden="true">↗</span></a>
-          </div>
+    <section class="m-faq m-section" id="faq">
+      <div class="m-wrap m-faq__layout">
+        <header>
+<p class="m-eyebrow">КОРОТКО О ГЛАВНОМ</p>
+<h2>Давайте<br>по порядку.</h2>
+<p>Не нашли ответ?<br>
+<a href="https://t.me/gramlymanager">Напишите нам в Telegram ↗</a>
+</p>
+</header>
+        <div class="m-accordion" data-marketing-accordion data-component="accordion" data-reveal>
+          <article>
+<h3>
+<button type="button" aria-expanded="false" aria-controls="answer-1">
+<span>01</span>Hello работает с моим ботом?<i aria-hidden="true">+</i>
+</button>
+</h3>
+<div id="answer-1" class="m-accordion__panel" aria-hidden="true">
+<div>
+<p>Да. Вы подключаете собственного Telegram-бота, выбираете канал и собираете приветствие в Mini App.</p>
+</div>
+</div>
+</article>
+          <article>
+<h3>
+<button type="button" aria-expanded="false" aria-controls="answer-2">
+<span>02</span>Сколько сообщений и медиа можно добавить?<i aria-hidden="true">+</i>
+</button>
+</h3>
+<div id="answer-2" class="m-accordion__panel" aria-hidden="true">
+<div>
+<p>Free поддерживает до 5 сообщений и 5 файлов в цепочке. Business — до 10 сообщений в приветствии и до 10 файлов в приветственной или прощальной цепочке.</p>
+</div>
+</div>
+</article>
+          <article>
+<h3>
+<button type="button" aria-expanded="false" aria-controls="answer-3">
+<span>03</span>Какие каналы анализирует View?<i aria-hidden="true">+</i>
+</button>
+</h3>
+<div id="answer-3" class="m-accordion__panel" aria-hidden="true">
+<div>
+<p>Открытые каналы и закрытые каналы, в которые можно вступить по ссылке без одобрения администратора. Недоступные ссылки отмечаются отдельно и не скрывают остальные результаты.</p>
+</div>
+</div>
+</article>
+          <article>
+<h3>
+<button type="button" aria-expanded="false" aria-controls="answer-4">
+<span>04</span>Как View считает охват?<i aria-hidden="true">+</i>
+</button>
+</h3>
+<div id="answer-4" class="m-accordion__panel" aria-hidden="true">
+<div>
+<p>Для каждого периода View берёт максимальное текущее число просмотров одного подходящего поста. Для сети складывает показатели уникальных доступных каналов и показывает покрытие.</p>
+</div>
+</div>
+</article>
+          <article>
+<h3>
+<button type="button" aria-expanded="false" aria-controls="answer-5">
+<span>05</span>Можно отправлять рассылки всей базе?<i aria-hidden="true">+</i>
+</button>
+</h3>
+<div id="answer-5" class="m-accordion__panel" aria-hidden="true">
+<div>
+<p>Только контактам с действующим согласием для конкретного клиентского бота. Заявка на вступление сама по себе согласием не считается.</p>
+</div>
+</div>
+</article>
+          <article>
+<h3>
+<button type="button" aria-expanded="false" aria-controls="answer-6">
+<span>06</span>Нужно устанавливать отдельное приложение?<i aria-hidden="true">+</i>
+</button>
+</h3>
+<div id="answer-6" class="m-accordion__panel" aria-hidden="true">
+<div>
+<p>Нет. Hello и View работают внутри Telegram; редактор Hello открывается как Mini App.</p>
+</div>
+</div>
+</article>
         </div>
-        <div class="mascot-stage" data-brand-stage>
-          <div class="hero-scene__heading" aria-hidden="true"><span>Ваш канал в Telegram</span><span><i></i> Hello подключён</span></div>
-          <svg class="hero-signal" data-hero-signal aria-hidden="true" fill="none"><path class="hero-signal__track"/><path class="hero-signal__beam"/></svg>
-          <div class="hero-join" data-signal-from aria-hidden="true"><span class="hero-avatar">М</span><span><strong>Мария хочет вступить</strong><small>Новый читатель вашего канала</small></span><span class="hero-join__arrow">↘</span></div>
-          <div class="mascot-art" data-mascot-art data-animation-src="{% static 'brand/crocosaurus-wave.json' %}" role="img" aria-label="Крокодил Crocosaurus — маскот Gramly">
-            <img class="mascot-poster" data-mascot-poster src="{% static 'brand/crocosaurus-wave.png' %}" width="512" height="512" alt="" fetchpriority="high">
-            <div class="mascot-animation" data-mascot-animation aria-hidden="true" hidden></div>
-          </div>
-          <div class="hero-message" data-signal-to aria-hidden="true"><div class="hero-message__heading"><span class="hero-avatar hero-avatar--hello">G/</span><span><strong>Ваш канал</strong><small>Личное сообщение от бота</small></span><span class="hero-message__check">✓✓</span></div><p>Привет, Мария!<br>Рады, что вы теперь с нами <span>✦</span></p><span class="hero-message__action">Заглянуть в канал <i>↗</i></span></div>
-          <p class="mascot-stage__label" aria-hidden="true">ОТ ЗАЯВКИ — К ПЕРВОМУ ЗНАКОМСТВУ</p>
-        </div>
-      </div>
-      <div class="capability-strip"><div class="g-container"><span>Внутри Telegram</span><span>Ваш бот. Ваш канал.</span><span>Настройка без кода</span><a href="#prices">Начать бесплатно ↘</a></div></div>
-    </section>
-
-    <section class="product-section product-section--hello" id="hello">
-      <div class="g-container product-intro">
-        <div><p class="eyebrow">GRAMLY HELLO</p><h2 data-reveal>Первое сообщение,<br>которое хочется открыть.</h2></div>
-        <div class="product-intro__aside"><p>Персональное приветствие приходит от вашего бота сразу после заявки. Имя, медиа, Premium-эмодзи, кнопки и нужный ритм цепочки уже внутри.</p><a class="text-link" href="{% if welcome_bot_username %}https://t.me/{{ welcome_bot_username }}?startapp=dashboard{% else %}#how{% endif %}">Открыть Hello <span aria-hidden="true">↗</span></a></div>
-      </div>
-      <div class="g-container product-stage product-stage--hello" data-product-stage>
-        <div class="product-stage__bar"><span>HELLO / РЕДАКТОР ПРИВЕТСТВИЯ</span><b>СОХРАНЕНО</b></div>
-        <div class="hello-workspace">
-          <aside class="hello-workspace__rail" aria-label="Инструменты сообщения"><span class="is-active">Текст</span><span>Медиа</span><span>Кнопки</span><span>Задержка</span></aside>
-          <div class="hello-workspace__editor">
-            <header><small>СООБЩЕНИЕ 1 ИЗ 4</small><b>Приветствие для новичка</b></header>
-            <div class="hello-editor-card"><small>ТЕКСТ СООБЩЕНИЯ</small><p>Привет, <mark>{name}</mark>! Добро пожаловать в канал.</p><blockquote>Собрали главное, чтобы вы сразу почувствовали себя своим.</blockquote></div>
-            <div class="hello-editor-settings"><span>Превью ссылки <i>выкл.</i></span><span>Задержка <i>сразу</i></span></div>
-            <div class="hello-editor-colors" aria-label="Пример цветных кнопок"><span>Начать</span><span>Рубрики</span><span>Правила</span><span>Поддержка</span></div>
-          </div>
-          <div class="hello-workspace__preview">
-            <p class="workspace-label">ТАК УВИДИТ УЧАСТНИК</p>
-            <article class="telegram-preview"><header><i>G</i><div><strong>Ваш канал</strong><small>бот</small></div></header><div class="telegram-preview__media"><span>GRAMLY</span><small>ваше медиа</small></div><p>Привет, <mark>Мария</mark>! Добро пожаловать в канал.</p><blockquote>Собрали главное, чтобы вы сразу почувствовали себя своим.</blockquote><div><span>Начать</span><span>Рубрики</span><span>Правила</span><span>Поддержка</span></div></article>
-          </div>
-        </div>
-      </div>
-      <div class="g-container product-facts" aria-label="Возможности Gramly Hello">
-        <article><b>HELLO · ЦЕПОЧКА</b><h3>Приветствие в вашем ритме</h3><p>В приветствии — до 5 сообщений на Free и до 10 на Business. Задержки считаются по общей временной линии.</p></article>
-        <article><b>HELLO · РЕДАКТОР</b><h3>Медиа и кнопки как в Telegram</h3><p>Форматирование, альбомы, Premium-эмодзи, link preview и отдельный цвет каждой кнопки.</p></article>
-        <article><b>HELLO · БАЗА</b><h3>Аудитория вашего бота</h3><p>Личные запуски собираются в базу. Проверку новых подписчиков можно включить в настройках бота.</p></article>
       </div>
     </section>
-
-    <section class="product-section product-section--view" id="view">
-      <div class="g-container product-intro product-intro--dark">
-        <div><p class="eyebrow">GRAMLY VIEW</p><h2 data-reveal>Не гадайте.<br>Смотрите на канал.</h2></div>
-        <div class="product-intro__aside"><p>Отправьте одну ссылку или целую сетку. View соберёт доступные данные, покажет покрытие и оформит результат в готовый отчёт.</p><a class="text-link text-link--light" href="{% if view_bot_username %}https://t.me/{{ view_bot_username }}?start=from_landing{% else %}#how{% endif %}">Проверить канал бесплатно <span aria-hidden="true">↗</span></a></div>
-      </div>
-      <div class="g-container product-stage product-stage--view" data-product-stage>
-        <div class="product-stage__bar"><span>VIEW / АНАЛИТИКА СЕТКИ</span><b>11 КАНАЛОВ · ПРИМЕР</b></div>
-        <div class="view-workspace">
-          <div class="view-workspace__summary"><p class="workspace-label">СВОДКА СЕТИ</p><h3>Канал виден<br>целиком.</h3><div class="view-summary__metric"><span>Подписчики</span><b>189 768</b><small>11 из 11 каналов</small></div><div class="view-summary__metric"><span>ER за 24 часа</span><b>3,08%</b><small>по доступным данным</small></div><footer><span>Публичные каналы</span><span>Разрешённые приватные</span></footer></div>
-          <div class="view-workspace__chart"><header><span>МАКСИМАЛЬНЫЙ ОХВАТ ПОСТА</span><em>24 / 48 / 72 ч</em></header><div class="view-bars"><article><small>24 часа</small><div><i style="--bar:47%"></i></div><b>5 840</b></article><article><small>48 часов</small><div><i style="--bar:68%"></i></div><b>8 460</b></article><article><small>72 часа</small><div><i style="--bar:88%"></i></div><b>10 920</b></article></div><div class="view-table"><div><span>01</span><b>Главный канал</b><em>2 840</em></div><div><span>02</span><b>Медиа</b><em>1 940</em></div><div><span>03</span><b>Сообщество</b><em>1 060</em></div></div></div>
-          <aside class="view-workspace__actions"><p class="workspace-label">ДАЛЬШЕ</p><span>Топ публикаций <b>↗</b></span><span>Динамика роста <b>↗</b></span><span>Мониторинг <b>↗</b></span><span>Экспорт <b>↗</b></span></aside>
-        </div>
-      </div>
-      <div class="g-container product-facts product-facts--dark" aria-label="Возможности Gramly View">
-        <article><b>VIEW · МАСШТАБ</b><h3>Один канал или сеть</h3><p>До 20 ссылок за запрос, удаление повторов и частичный результат, если один канал недоступен.</p></article>
-        <article><b>VIEW · МЕТОДИКА</b><h3>Понятная методика</h3><p>Максимальный охват поста за 24, 48 и 72 часа, ER и покрытие без выдуманных данных.</p></article>
-        <article><b>VIEW · РЕЗУЛЬТАТ</b><h3>Отчёт, который можно отправить</h3><p>Карточка канала, PNG сетки, топ публикаций, коллекции и ежедневный мониторинг.</p></article>
-      </div>
-    </section>
-
-    <section class="flow-section" id="how">
-      <div class="g-container">
-        <div class="section-heading section-heading--center"><p class="eyebrow">ОДИН ЦИКЛ РОСТА</p><h2 data-reveal>От ссылки на канал<br>до нового постоянного читателя.</h2></div>
-        <div class="flow-track" data-flow-track><span class="flow-track__line" aria-hidden="true"><i></i></span><article><b>01</b><small>VIEW</small><h3>Измерьте</h3><p>Получите охваты, ER и сильные публикации.</p></article><article><b>02</b><small>РЕШЕНИЕ</small><h3>Настройте</h3><p>Соберите путь, который знакомит с каналом.</p></article><article><b>03</b><small>HELLO</small><h3>Встретьте</h3><p>Отправьте личное сообщение в нужный момент.</p></article><article><b>04</b><small>VIEW</small><h3>Смотрите рост</h3><p>Возвращайтесь к данным и улучшайте сценарий.</p></article></div>
-      </div>
-    </section>
-
-    <section class="pricing-section" id="prices" aria-labelledby="pricing-title">
-      <div class="g-container">
-        <div class="section-heading section-heading--split"><div><p class="eyebrow">ПРОДУКТЫ И ЦЕНЫ</p><h2 id="pricing-title" data-reveal>Начните бесплатно.<br>Растите в своём темпе.</h2></div><p>Hello встречает подписчиков. View помогает понять канал. Выбирайте нужный инструмент отдельно.</p></div>
-        <div class="pricing-grid">
-          <article class="price-card"><span class="price-product">GRAMLY HELLO</span><h3>Free</h3><p class="price-amount">$0</p><p>Для знакомства с Hello и первых приветствий.</p><ul><li>Свой бот и редактор цепочки</li><li>До 5 сообщений в приветствии</li><li>До 5 медиа в цепочке</li><li>Личные запуски в базе бота</li></ul><a class="landing-button landing-button--outline" href="{% if welcome_bot_username %}https://t.me/{{ welcome_bot_username }}?startapp=dashboard{% else %}#hello{% endif %}">Начать с Hello ↗</a></article>
-          <article class="price-card price-card--business"><span class="price-product">GRAMLY HELLO</span><h3>Business</h3><div class="price-periods" aria-label="Период Business" data-price-periods>{% for offer in public_plans.offers %}<button type="button" data-price-months="{{ offer.months }}" aria-pressed="{% if forloop.first %}true{% else %}false{% endif %}">{{ offer.months }} мес.{% if offer.discount %}<small>−{{ offer.discount }}%</small>{% endif %}</button>{% endfor %}</div><div class="price-offers" aria-live="polite">{% for offer in public_plans.offers %}<div data-price-offer="{{ offer.months }}"><p class="price-amount">{% if offer.usd %}${{ offer.usd }}{% else %}<span class="price-unavailable">Цена в Telegram</span>{% endif %}</p><p class="price-caption">{{ offer.days }} дней{% if offer.discount %} · экономия {{ offer.discount }}%{% endif %}</p><p class="price-renewal">{% if offer.months == 1 %}Crypto Pay — разовая оплата. Stars — автопродление.{% else %}Разовая предоплата. Без автопродления.{% endif %}</p></div>{% empty %}<p class="price-amount price-unavailable">Цена в Telegram</p><p class="price-caption">Актуальные предложения доступны в разделе «Подписка».</p>{% endfor %}</div><ul><li>Все возможности Free</li><li>До 10 сообщений в приветствии</li><li>До 10 медиа в цепочке</li><li>Возможности и лимиты Business</li></ul><a class="landing-button landing-button--lime" href="{% if welcome_bot_username %}https://t.me/{{ welcome_bot_username }}?startapp=subscription{% else %}#hello{% endif %}">Выбрать Business ↗</a></article>
-          <article class="price-card price-card--private"><span class="price-product">GRAMLY HELLO · С МЕНЕДЖЕРОМ</span><h3>Business+</h3>{% if public_plans.private_available %}<p class="price-amount">$15 <small>/ 7 дней</small></p>{% else %}<p class="price-amount price-unavailable">Цена в Telegram</p>{% endif %}<p>Все возможности Business. Менеджер настроит приветственного бота и приветственную цепочку за вас — ничего настраивать самостоятельно не нужно.</p><ul><li>Все возможности Business</li><li>Приветственный бот и цепочка под ключ</li><li>Оплата через Crypto Pay</li><li>Продление оплачивается вручную</li></ul><a class="landing-button landing-button--outline" href="{% if welcome_bot_username %}https://t.me/{{ welcome_bot_username }}?startapp=subscription{% else %}#hello{% endif %}">Открыть подписку ↗</a></article>
-        </div>
-        <article class="view-price"><div><span class="price-product">GRAMLY VIEW</span><h3>Аналитика канала — $0.</h3><p>Один канал или до 20 каналов за запрос. Охваты, ER и отчёт в Telegram.</p></div><a class="landing-button landing-button--cyan" href="{% if view_bot_username %}https://t.me/{{ view_bot_username }}?start=from_landing{% else %}#view{% endif %}">Открыть View ↗</a></article>
-        <p class="pricing-note">Итоговая сумма и доступные способы оплаты подтверждаются перед покупкой в Telegram. Подписки Hello не ограничивают бесплатный View.</p>
-      </div>
-    </section>
-
-    <section class="learning-section" id="learn">
-      <div class="g-container">
-        <div class="section-heading section-heading--split"><div><p class="eyebrow">GRAMLY ACADEMY</p><h2 data-reveal>Одно действие.<br>Один короткий урок.</h2></div><p>От подключения бота до первого приветствия. 14 коротких уроков на реальных экранах Hello.</p></div>
-        {% with first=learning_videos.0 %}<div class="lesson-library" aria-label="Видеообучение Gramly" data-learning-library><article class="lesson-stage"><video controls playsinline preload="metadata" poster="{% static 'learning/'|add:first.slug|add:'.jpg' %}" aria-label="{{ first.title }}" data-learning-player><source src="{% static 'learning/'|add:first.slug|add:'.mp4' %}" type="video/mp4">Ваш браузер не поддерживает встроенное видео.</video><div><b data-learning-number>{{ first.number }} · УРОК</b><h3 data-learning-title>{{ first.title }}</h3><em data-learning-duration>{{ first.duration_seconds }} сек.</em><p data-learning-feedback role="status">Показываем реальные экраны и один законченный сценарий за ролик.</p><button type="button" class="lesson-retry landing-button landing-button--outline" data-learning-retry hidden>Повторить загрузку</button></div></article><aside class="lesson-route" aria-label="Список уроков">{% for chapter in learning_chapters %}<section><h3>{{ chapter.title }}</h3>{% for lesson in chapter.videos %}<button type="button" class="{% if lesson.number == first.number %}is-active{% endif %}" data-learning-lesson data-src="{% static 'learning/'|add:lesson.slug|add:'.mp4' %}" data-poster="{% static 'learning/'|add:lesson.slug|add:'.jpg' %}" data-number="{{ lesson.number }}" data-title="{{ lesson.title }}" data-duration="{{ lesson.duration_seconds }}"><i>{{ lesson.number }}</i><span><b>{{ lesson.title }}</b><small>{{ lesson.duration_seconds }} сек.</small></span></button>{% endfor %}</section>{% endfor %}</aside></div>{% endwith %}
-      </div>
-    </section>
-
-    <section class="landing-faq" id="faq">
-      <div class="g-container faq-layout">
-        <div class="section-heading"><p class="eyebrow">КОРОТКО О ГЛАВНОМ</p><h2>Частые<br>вопросы.</h2></div>
-        <div class="faq-list">
-          <article data-ui="faq"><button aria-expanded="false"><span><b>01</b> Hello работает с моим ботом?</span><i>+</i></button><div><p>Да. Вы подключаете собственного Telegram-бота, выбираете канал и собираете приветствие в Mini App.</p></div></article>
-          <article data-ui="faq"><button aria-expanded="false"><span><b>02</b> Сколько сообщений и медиа можно добавить?</span><i>+</i></button><div><p>Free поддерживает до 5 сообщений и 5 файлов в цепочке. Business — до 10 сообщений в приветствии и до 10 файлов в приветственной или прощальной цепочке.</p></div></article>
-          <article data-ui="faq"><button aria-expanded="false"><span><b>03</b> Какие каналы анализирует View?</span><i>+</i></button><div><p>Открытые каналы и закрытые каналы, в которые можно вступить по ссылке без одобрения администратора. Недоступные ссылки отмечаются отдельно и не скрывают остальные результаты.</p></div></article>
-          <article data-ui="faq"><button aria-expanded="false"><span><b>04</b> Как View считает охват?</span><i>+</i></button><div><p>Для каждого периода View берёт максимальное текущее число просмотров одного подходящего поста. Для сети складывает показатели уникальных доступных каналов и показывает покрытие.</p></div></article>
-          <article data-ui="faq"><button aria-expanded="false"><span><b>05</b> Можно отправлять рассылки всей базе?</span><i>+</i></button><div><p>Только контактам с действующим согласием для конкретного клиентского бота. Заявка на вступление сама по себе согласием не считается.</p></div></article>
-          <article data-ui="faq"><button aria-expanded="false"><span><b>06</b> Нужно устанавливать отдельное приложение?</span><i>+</i></button><div><p>Нет. Hello и View работают внутри Telegram; редактор Hello открывается как Mini App.</p></div></article>
-        </div>
-      </div>
-    </section>
-
-    <section class="choose-section" id="choose">
-      <div class="g-container">
-        <div class="choose-section__heading"><p class="eyebrow">ВАШ СЛЕДУЮЩИЙ ШАГ</p><h2>Что сделаем<br>с каналом сегодня?</h2></div>
-        <div class="choose-grid"><a href="{% if welcome_bot_username %}https://t.me/{{ welcome_bot_username }}?startapp=dashboard{% else %}#hello{% endif %}"><small>GRAMLY HELLO</small><strong>Встретить<br>подписчика</strong><span>Открыть Mini App ↗</span></a><a href="{% if view_bot_username %}https://t.me/{{ view_bot_username }}?start=from_landing{% else %}#view{% endif %}"><small>GRAMLY VIEW</small><strong>Проверить<br>канал</strong><span>Открыть бота ↗</span></a></div>
-      </div>
-    </section>
-  </main>
-
-  <footer class="landing-footer"><div class="g-container"><a class="landing-brand" href="#top"><span>G/</span><strong>gramly</strong></a><span>© 2026 Gramly. Hello + View для Telegram-каналов.</span><nav><a href="#hello">Hello</a><a href="#view">View</a><a href="https://t.me/gramlymanager">Поддержка</a></nav></div></footer>
-  <script type="module" src="{% static 'dist/assets/landing.js' %}"></script>
+<section class="m-final" id="choose">
+<div class="m-wrap">
+<div class="m-final__card" data-reveal>
+<div class="m-final__copy">
+<p class="m-eyebrow">ВАШ КАНАЛ. ВАШ СЛЕДУЮЩИЙ ШАГ.</p>
+<h2>Пусть первое «привет»<br>станет <em>началом.</em>
+</h2>
+<p>Выберите свой инструмент. Начните бесплатно.</p>
+<div>{% include 'landing/components/action.html' with label='Встретить подписчика' product='hello' tone='ink' %}{% include 'landing/components/action.html' with label='Проверить канал' product='view' tone='paper' %}</div>
+</div>
+<div class="m-final__art" aria-hidden="true">
+<span>HELLO<br>
+<i>THERE.</i>
+</span>
+<img src="{% static 'brand/crocosaurus-wave.png' %}" alt="" width="512" height="512" loading="lazy">
+</div>
+</div>
+<footer class="m-footer">
+<a class="m-brand" href="#top">
+<span aria-hidden="true">G/</span>gramly</a>
+<p>© 2026 Gramly.<br>Hello + View для Telegram-каналов.</p>
+<nav aria-label="Дополнительная навигация">
+<a href="#hello">Hello</a>
+<a href="#view">View</a>
+<a href="https://t.me/gramlymanager">Поддержка ↗</a>
+</nav>
+<a class="m-back-top" href="#top" aria-label="Наверх">↑</a>
+</footer>
+</div>
+</section>
+</main>
+<script type="module" src="{% static 'dist/assets/landing.js' %}">
+</script>
 </body>
 </html>

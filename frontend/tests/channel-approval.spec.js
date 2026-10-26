@@ -78,7 +78,7 @@ test("@visual channel settings and mobile sheet fit both themes", async ({ page 
   for (const theme of ["dark", "light"]) for (const width of [390,430,1440]) {
     await page.setViewportSize({ width, height: 900 });
     await setup(page, { theme });
-    await expect(page.getByText(/Автоприём: 1 из 3/)).toBeVisible();
+    await expect(page.locator(".workspace-detail-strip").getByText("1 из 3 каналов",{exact:true})).toBeVisible();
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
     await page.getByRole("switch", { name: /Принимать заявки автоматически: Канал/ }).click();
     await expect(page.getByRole("dialog")).toBeVisible();

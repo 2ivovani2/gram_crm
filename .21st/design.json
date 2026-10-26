@@ -16,7 +16,10 @@
     "components": [
       "frontend/welcome/src/editor/exit-dialog.tsx",
       "frontend/welcome/src/admin-shell.css",
-      "frontend/welcome/src/miniapp-refresh.css"
+      "frontend/welcome/src/miniapp-refresh.css",
+      "frontend/ui/marketing-components.js",
+      "frontend/welcome/src/admin-ui.tsx",
+      "frontend/welcome/src/miniapp-workspace.tsx"
     ],
     "assets": [],
     "instructions": [
@@ -24,7 +27,7 @@
     ]
   },
   "design": {
-    "colorMode": "Telegram-adaptive product; dark/paper marketing",
+    "colorMode": "Paper marketing/admin workspace with ink brand rail; live Telegram light/dark Mini App",
     "colors": {
       "ink": "#070908",
       "surface": "#111411",
@@ -59,8 +62,12 @@
       "native semantic controls"
     ],
     "patterns": [
-      "21st Klyv Animated Beam measured connector",
-      "21st Badge Tabs7885 moving active pill"
+      "Interactive Hello/View workbench",
+      "Asymmetric product bento + spotlight",
+      "Sticky workflow timeline + measured beam",
+      "Interactive hover CTA + numbered accordion",
+      "21st Sidebar9748 + BadgeTabs7885",
+      "Magic UI BlurFade, NumberTicker, AnimatedList"
     ]
   },
   "constraints": {
@@ -83,6 +90,29 @@
       "sources": [
         "https://21st.dev/@ruixen.ui/components/badge-tabs",
         "https://21st.dev/@klyv-ui/components/klyv-animated-beam"
+      ]
+    },
+    {
+      "decision": "Full component rebuild across landing, admin and Mini App",
+      "reason": "User explicitly requested a global redesign beyond visual polish",
+      "components": [
+        "AdminShell",
+        "AdminPageHeader",
+        "AdminMetricCard",
+        "AdminSectionPanel",
+        "AdminDataToolbar",
+        "AdminStatus",
+        "AdminSegmented",
+        "HomeOverview",
+        "PageIntro",
+        "SetupJourney",
+        "MessageSnapshot",
+        "MetricCard",
+        "ActionTile",
+        "DetailStrip",
+        "MotionGroup",
+        "AnimatedNumber",
+        "EditorStageRail"
       ]
     }
   ],
