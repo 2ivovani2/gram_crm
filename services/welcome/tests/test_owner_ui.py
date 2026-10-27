@@ -245,6 +245,7 @@ async def test_payment_notification_is_separate_and_does_not_require_ui_state(
 
     await OwnerUiMiddleware()(handler, event, {})
     assert send.await_count == 1
+    assert "<b>Оплата получена</b>" in send.call_args.args[1]
 
 
 class TextOnly(HTMLParser):

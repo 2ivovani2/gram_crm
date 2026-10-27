@@ -389,7 +389,7 @@ async def render_owner_ui(
         markup = reply_markup or InlineKeyboardMarkup(inline_keyboard=[])
         if not stage_screen({"notification": True, "chat_id": message.chat.id, "anchor": None,
                              "text": owner_screen_text(text), "markup": markup.model_dump(mode="json", exclude_none=True)}):
-            await answer_with_ui_fallback(message, text, reply_markup=reply_markup)
+            await answer_with_ui_fallback(message, owner_screen_text(text), reply_markup=reply_markup)
     else:
         await current.render(text, reply_markup, operation_key=operation_key)
 
