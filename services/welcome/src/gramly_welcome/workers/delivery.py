@@ -83,9 +83,10 @@ from ..models import (
     JoinRequest,
     JoinRequestActivation,
     ManagedBot,
+    Owner,
     RotationRecommendation,
 )
-from ..owner_bot import _one_button, interface_bot, interface_dispatcher
+from ..owner_bot import interface_bot, interface_dispatcher
 from ..owner_repository import complete_album_notification, finalize_due_albums
 from ..rate_limit import RateLimitUnavailable, TelegramRateLimiter
 from ..repository import (
@@ -1195,11 +1196,15 @@ async def album_notifications_loop(stopping: asyncio.Event, settings: Settings) 
                             )
                             # Do not erase a newer PostgreSQL-backed owner composer.
                             await context.clear()
-                        await interface_bot().send_message(
-                            owner_telegram_id, f"✅ Альбом сохранён · версия {version}",
-                            reply_markup=_one_button("⏱ Настроить задержку", f"show-wdelay:{bot_id}"),
-                        )
+                        from ..private_subscriptions import queue_notice
                         async with session_factory() as session:
+                            owner_id = await session.scalar(select(Owner.id).where(Owner.telegram_id == owner_telegram_id))
+                            if owner_id is None:
+                                raise LookupError("Album owner unavailable")
+                            await queue_notice(session, owner_id=owner_id, key=f"album-ready:{draft_id}:{version}",
+                                title="Альбом сохранён", body=f"Версия {version}. Настройте задержку перед отправкой.",
+                                ui={"temporary": True, "emoji_key": "success", "navigation": [
+                                    {"text": "Настроить задержку", "callback_data": f"show-wdelay:{bot_id}"}]})
                             await complete_album_notification(session, draft_id)
                 except Exception as exc:
                     # The draft/version remains durable until delivery is acknowledged.

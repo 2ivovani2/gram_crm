@@ -434,9 +434,21 @@ async def test_durable_action_stages_screen_without_waiting_for_previous_cleanup
         })
     finally:
         current_action.reset(token)
-    assert context.screen and context.screen["text"].endswith("Ready")
+    assert context.screen and "<b>Ready</b>" in context.screen["text"]
     saved = json.loads(redis.values[ui.key])
     assert saved["preview_ids"] == [] and saved["retired_preview_ids"] == [60]
     assert saved["retired_control_ids"] == [61]
     assert saved["input_ids"] == [62, 70]
     client.delete_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_restored_legacy_keyboard_gets_premium_icons() -> None:
+    client = bot()
+    ui = OwnerUiSession(client, MemoryRedis(), 11, 11)
+    ui.data.update(message_id=42, pages=["Меню"], markup={"inline_keyboard": [[
+        {"text": "Баланс", "callback_data": "menu:wallet"},
+    ]]})
+    await ui.display_page(0)
+    button = client.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard[0][0]
+    assert button.icon_custom_emoji_id and button.text == "Баланс"

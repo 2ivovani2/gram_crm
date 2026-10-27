@@ -150,3 +150,15 @@ Staging is not an active product contour. Its workloads default to zero, schedul
 ### Scenario recipe presentation
 
 `ScenarioRecipe` in `scenarios.tsx` is the canonical read-only When/Then view. It renders all four event types using the actual channel title or inactivity interval and the current scenario name; unknown channels are explicitly unavailable. Form changes update the preview without saving or dispatching. Empty/loading/error, paused state, availability reason, revision conflicts and destructive confirmation retain their current behavior. Semantic Telegram colors, wrapped Russian labels and reduced motion apply in both themes.
+
+
+## Owner bot message and receipt contract · 28 October 2026
+
+- Product screens use the existing Premium Emoji theme, bold heading, short paragraphs and ordinary blockquotes for instructions/terms. Important prices, results and renewal consent remain expanded. Customer-authored chain content/previews are preserved.
+- Actions are inline. The sole agreed reply-keyboard exception is Telegram request_chat with the channel premium icon. On leaving selection, the keyboard and known picker messages are removed after the replacement screen is delivered.
+- Wallet navigation is a read-only route. Old notification buttons may open balance/history/subscription; financial mutations still require the current consumed screen token.
+- One permanent Gramly receipt per successful wallet operation or direct payment. Telegram's own Stars service receipt remains. Creation notices are suppressed, immediate intermediate UI stays in one control message, temporary review/expiry messages are retired on navigation.
+- Financial notices carry receipt_key/event/temporary metadata in existing JSON. Same-receipt claims are ordered; known message IDs are edited. Initial sends persist a sending marker and unknown outcomes are not blindly replayed. No database migration or monetary contract changes.
+- A confirmed receipt retires only its matching invoice control, serialised with owner actions. A late payment never deletes a different open section. Message deletion follows delivery/commit and retains bounded retry intent; old messages without known IDs or outside Telegram deletion limits cannot be recovered from chat history.
+- The existing notification queue also owns subscription reminders and legacy album completion notices. Author-written notification entities retain UTF-16 offsets and links. Decoration fallback leaves readable content and actions.
+- Validation: test_owner_message_contract, test_owner_receipts_postgres, wallet/private billing, owner reliability/preview cleanup and notification lease regression suites. Physical iOS/Android rendering remains separately recorded and is never inferred from mocked Telegram calls.

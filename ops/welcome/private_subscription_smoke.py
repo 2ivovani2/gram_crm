@@ -6,6 +6,7 @@ import json
 import os
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
@@ -125,8 +126,8 @@ async def check() -> dict[str, object]:
             assert row.ends_at == now + timedelta(days=7)
             stored = await session.get(Payment, weekly.id)
             assert stored.original_currency == "USD" and stored.original_amount == 15 and stored.exchange_rate_rub == 90
-            assert await session.scalar(select(func.count(OwnerNotification.id))) == 2
-            assert set((await session.scalars(select(OwnerNotification.owner_id))).all()) == {1, 2}
+            assert await session.scalar(select(func.count(OwnerNotification.id)).where(OwnerNotification.dedupe_key.startswith("private"))) == 2
+            assert set((await session.scalars(select(OwnerNotification.owner_id).where(OwnerNotification.dedupe_key.startswith("private")))).all()) == {1, 2}
             assert (await access_for_owner(session, 1)).plan_slug == "business"
             await private_subscriptions.set_private_renewal(session, 1, False)
             await session.rollback()
@@ -136,7 +137,7 @@ async def check() -> dict[str, object]:
             await session.commit()
             await private_subscriptions.set_private_renewal(session, 1, False)
             await session.commit()
-            assert await session.scalar(select(func.count(OwnerNotification.id))) == 4
+            assert await session.scalar(select(func.count(OwnerNotification.id)).where(OwnerNotification.dedupe_key.startswith("private"))) == 4
             assert row.ends_at == now + timedelta(days=7)
             await private_subscriptions.set_private_renewal(session, 1, True)
             await session.commit()
@@ -182,6 +183,7 @@ async def check() -> dict[str, object]:
             async def send_message(self, chat_id, *args, **kwargs):
                 assert engine.pool.checkedout() == 0, "Notification held DB connection"
                 sent_to.append(chat_id)
+                return SimpleNamespace(message_id=len(sent_to))
 
             async def edit_user_star_subscription(self, **kwargs):
                 assert engine.pool.checkedout() == 0, "Cancellation held DB transaction"
@@ -189,8 +191,11 @@ async def check() -> dict[str, object]:
         with patch.object(worker, "session_factory", sessions), patch.object(worker, "interface_bot", return_value=Telegram()):
             assert await worker.process_stars_cancellation("cancel-worker")
         with patch.object(notifications, "session_factory", sessions), patch.object(notifications, "interface_bot", return_value=Telegram()):
-            assert await notifications.process_one()
-            assert await notifications.process_one()
+            for _ in range(30):
+                if not await notifications.process_one():
+                    break
+            else:
+                raise AssertionError("Notification queue did not drain")
         assert set(sent_to) == {1, 2}
         async with sessions() as session:
             assert (await session.get(StarsRenewalCancellation, "first-month")).status == "sent"

@@ -6,6 +6,7 @@ import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -71,6 +72,7 @@ async def subscription_db(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Fixt
 async def notification_count(session: AsyncSession, owner_id: int) -> int:
     return int(await session.scalar(select(func.count(OwnerNotification.id)).where(
         OwnerNotification.owner_id == owner_id,
+        OwnerNotification.dedupe_key.startswith("business-expired:"),
     )) or 0)
 
 
@@ -154,6 +156,8 @@ async def test_payment_renewal_and_expiry_preserve_paid_period(
 
         assert not (await settle()).duplicate
         assert (await settle()).duplicate
+        assert await payment_session.scalar(select(func.count(OwnerNotification.id)).where(
+            OwnerNotification.dedupe_key == f"payment-receipt:{payment.id}")) == 1
         subscription = await payment_session.get(Subscription, subscription_id, populate_existing=True)
         assert subscription is not None and subscription.ends_at == NOW + timedelta(days=30)
         assert (await access_for_owner(payment_session, owner_id, now=NOW)).plan_slug == "business"
@@ -168,6 +172,7 @@ async def test_expiry_notification_worker_sends_with_fake_telegram(
     async with sessions() as session:
         assert await billing.expire_one_business_subscription(session)
     sender = AsyncMock()
+    sender.send_message.return_value = SimpleNamespace(message_id=999)
     monkeypatch.setattr(notifications, "session_factory", sessions)
     monkeypatch.setattr(notifications, "interface_bot", lambda: sender)
 

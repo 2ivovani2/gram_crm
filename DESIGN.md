@@ -73,3 +73,8 @@ The public landing uses an asymmetric opening: outcome-led copy on the left, a l
 Hello and View have separate full-width chapters: Hello pairs the chain sample with an interactive message; View pairs its data explanation with a report. The established join-to-message beam joins the product story to the workflow. Pricing, all14 Academy lessons, balance terms and FAQ keep their behavior. The final scene offers distinct Hello and View actions. Existing paper/ink/lime/cyan, Manrope/Onest and server rendering remain canonical.
 
 Hero fan and Trigger to Action sources/provenance are retained in `docs/implementation/mascot-landing-20261027/`. Existing GSAP/CSS and WorkspaceIcon replace extra upstream dependencies. ScenarioRecipe owns only the When/Then presentation; scenario APIs, editor, event processing and delivery keep their existing owners.
+
+
+## Owner bot copy · 28 October 2026
+
+Use the existing Telegram-native premium icon set with one semantic heading icon, bold title and amounts, short paragraphs, and expanded blockquotes for conditions/instructions. Keep alert popups short plain text. Use icon_custom_emoji_id for inline buttons and the sole native channel-picker exception, with a readable fallback. Financial receipts are durable; intermediate screens and temporary statuses are not a chat transcript. See the owner message catalogue and UX-CONTRACT.md.

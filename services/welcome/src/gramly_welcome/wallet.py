@@ -48,7 +48,15 @@ async def account(session: AsyncSession, owner_id: int) -> WalletAccount:
 
 
 async def notice(session: AsyncSession, op: WalletOperation, event: str, body: str) -> None:
-    await queue_notice(session, owner_id=op.owner_id, key=f"wallet:{op.id}:{event}", title="Баланс USDT", body=body)
+    if event == "created" or (event in {"insufficient", "unavailable"} and not op.snapshot.get("renewal")):
+        return
+    titles = {"paid": "Баланс пополнен", "active": "Подписка оплачена", "review": "Платёж на проверке",
+              "expired": "Срок счёта истёк", "adjusted": "Баланс изменён"}
+    await queue_notice(session, owner_id=op.owner_id, key=f"wallet:{op.id}:{event}",
+        title=titles.get(event, "Баланс USDT"), body=f"{body}\nОперация: {op.id}",
+        ui={"receipt_key": f"wallet:{op.id}", "event": event,
+            "temporary": event not in {"paid", "active", "adjusted"},
+            "emoji_key": "success" if event in {"paid", "active", "adjusted"} else "warning"})
 
 
 async def incident(session: AsyncSession, op: WalletOperation, error: str) -> None:
@@ -276,7 +284,7 @@ async def activate(session: AsyncSession, op_id: uuid.UUID) -> WalletOperation:
                 if isinstance(subscription, Subscription):
                     subscription.auto_renew = renewal.enabled
                 op.activation = "active"
-                await notice(session, op, "active", f"Оплачено: {op.description}. Списано {-op.amount:.2f} USDT. Автопродление {'включено' if renewal.enabled else 'выключено'}.")
+                await notice(session, op, "active", f"{op.description}.\nСписано: {-op.amount:.2f} USDT.\nДоступ до {subscription.ends_at:%d.%m.%Y %H:%M} UTC.\nАвтопродление: {'включено' if renewal.enabled else 'выключено'}.")
                 await session.flush()
             finally:
                 owner_transaction.reset(token)

@@ -311,6 +311,16 @@ async def settle_payment(
         subscription.auto_renew = auto_renew
         subscription.external_reference = provider_invoice_id
     await schedule_subscription_reminders(session, subscription, ends_at)
+    if payment.provider != "wallet":
+        from zoneinfo import ZoneInfo
+
+        from .private_subscriptions import queue_notice
+        until = ends_at.astimezone(ZoneInfo("Europe/Minsk")).strftime("%d.%m.%Y %H:%M (Минск)")
+        amount_text = f"{original_amount:.0f} Stars" if original_currency == "XTR" else f"{original_amount:.2f} {original_currency}"
+        await queue_notice(session, owner_id=payment.owner_id, key=f"payment-receipt:{payment.id}",
+            title="Business оплачен", body=f"Оплачено: {amount_text}.\nДоступ до {until}.\n"
+                f"Автопродление: {'включено в Telegram Stars' if auto_renew else 'выключено'}.\nОплата №{payment.id}.",
+            ui={"receipt_key": f"payment:{payment.id}", "event": "paid", "emoji_key": "success"})
 
     payment.provider_invoice_id = provider_invoice_id
     payment.status = "paid"

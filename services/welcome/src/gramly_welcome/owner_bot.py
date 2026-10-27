@@ -208,10 +208,11 @@ async def owner_answer(
     text: str,
     *,
     reply_markup: InlineKeyboardMarkup | None = None,
+    operation_key: str | None = None,
 ) -> None:
     """Send owner UI copy with one semantic Premium Emoji and safe fallback."""
 
-    await answer_with_ui_fallback(message, text, reply_markup=reply_markup)
+    await answer_with_ui_fallback(message, text, reply_markup=reply_markup, operation_key=operation_key)
 
 
 def catalog_button(bot_id: int = 0, theme: Any = None) -> TelegramInlineKeyboardButton:
@@ -1109,6 +1110,12 @@ async def _get_owned(owner: Owner, raw_id: str) -> ManagedBot | None:
         return await owned_bot(session, owner.id, bot_id)
 
 
+async def _channel_picker_icon() -> str:
+    async with session_factory() as session:
+        theme = await load_bot_ui_theme(session)
+    return theme.premium_emoji["channel"]
+
+
 async def start_channel_selection(message: Message, owner: Owner, state: FSMContext, bot_id: int,
                                   *, keep_selection: bool = False) -> None:
     bot = await _get_owned(owner, str(bot_id))
@@ -1128,7 +1135,7 @@ async def start_channel_selection(message: Message, owner: Owner, state: FSMCont
         "Бот должен быть администратором с правом добавления подписчиков. "
         "После выбора покажем список для подтверждения.",
         ReplyKeyboardMarkup(keyboard=[[KeyboardButton(
-            text="Выбрать канал", request_chat=KeyboardButtonRequestChat(
+            text="Выбрать канал", icon_custom_emoji_id=(await _channel_picker_icon()), request_chat=KeyboardButtonRequestChat(
                 request_id=request_id, chat_is_channel=True, request_title=True, request_username=True,
             ),
         )]], resize_keyboard=True, one_time_keyboard=True),
@@ -3670,9 +3677,10 @@ async def send_crypto_checkout(message: Message, owner: Owner, *, months: int, o
     await owner_answer(
         message,
         "💎 <b>Счёт Crypto Pay</b>\n\n"
-        f"{_checkout_offer_details(payment, method='crypto_pay')}\n\n"
+        f"<blockquote>{_checkout_offer_details(payment, method='crypto_pay')}</blockquote>\n\n"
         "Доступ обновится после подтверждения оплаты.\n"
         f"Счёт действует до <b>{payment.expires_at.astimezone(ZoneInfo('Europe/Minsk')):%H:%M} (Минск)</b>.",
+        operation_key=f"payment:{payment.id}",
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[
                 [owner_button(text="💎 Оплатить в Crypto Bot", url=payment.invoice_url)],
@@ -3744,9 +3752,10 @@ async def pay_stars(callback: CallbackQuery, owner: Owner) -> None:
     await owner_answer(
         message,
         "⭐ <b>Счёт Telegram Stars</b>\n\n"
-        f"{_checkout_offer_details(payment, method='telegram_stars')}\n\n"
+        f"<blockquote>{_checkout_offer_details(payment, method='telegram_stars')}</blockquote>\n\n"
         "Telegram покажет сумму перед подтверждением. Доступ обновится после оплаты.\n"
         f"Счёт действует до <b>{payment.expires_at.astimezone(ZoneInfo('Europe/Minsk')):%H:%M} (Минск)</b>.",
+        operation_key=f"payment:{payment.id}",
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[
                 [owner_button(text=f"Оплатить {_subscription_amount(payment.original_amount)} ⭐", url=invoice_url)],
@@ -3807,18 +3816,15 @@ async def stars_paid(message: Message, owner: Owner) -> None:
             )
     except FinanceError:
         logger.exception("Stars payment reconciliation failed owner_id=%s", owner.id)
-        await owner_answer(
-            message,
-            "⚠️ Платёж получен, но требует сверки. Мы уже сохранили его идентификатор.",
-            reply_markup=InlineKeyboardMarkup(inline_keyboard=[_home_row()]),
-        )
+        from .private_subscriptions import queue_notice
+        async with session_factory() as session:
+            await queue_notice(session, owner_id=owner.id, key=f"stars-review:{payment.telegram_payment_charge_id}",
+                title="Платёж на проверке", body="Платёж получен, но требует сверки. Его идентификатор сохранён. Повторно платить не нужно.",
+                ui={"temporary": True, "emoji_key": "warning"})
+            await session.commit()
         return
-    await owner_answer(
-        message,
-        f"✅ <b>{_owner_display_name(owner)}, Business активирован</b>\n\n"
-        "Оплата подтверждена, оплаченный срок добавлен к Business.",
-        reply_markup=await main_keyboard(),
-    )
+    # The settlement transaction queues the single durable financial receipt.
+    return
 
 
 @router.message(F.text == "🤝 Партнёрская программа")

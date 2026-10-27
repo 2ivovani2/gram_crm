@@ -35,9 +35,9 @@ def markup(rows: list[list[tuple[str, str]]]) -> InlineKeyboardMarkup:
     return InlineKeyboardMarkup(inline_keyboard=[[owner_button(text=label, callback_data=data) for label, data in row] for row in rows])
 
 
-async def send(message: Message, text: str, rows: list[list[tuple[str, str]]]) -> None:
+async def send(message: Message, text: str, rows: list[list[tuple[str, str]]], *, operation_key: str | None = None) -> None:
     from .owner_bot import owner_answer
-    await owner_answer(message, text, reply_markup=markup(rows))
+    await owner_answer(message, text, reply_markup=markup(rows), operation_key=operation_key)
 
 
 @router.callback_query(F.data == "menu:wallet")
@@ -68,7 +68,7 @@ async def top_up_menu(callback: CallbackQuery) -> None:
             values.append(value)
     rows = [[(f"{value:.2f} USDT", f"wallet:add:{value:.2f}")] for value in values[:8]]
     rows.extend([[("Ввести сумму вручную", "wallet:manual")], [("К балансу", "menu:wallet")]])
-    await send(_callback_message(callback), "<b>Пополнение USDT</b>\nМинимум 3 USDT, до двух знаков после запятой.", rows)
+    await send(_callback_message(callback), "<b>Пополнить баланс</b>\n\n<blockquote>От 3 USDT. Укажите сумму с точностью до двух знаков после запятой.</blockquote>", rows)
     await callback.answer()
 
 
@@ -76,7 +76,7 @@ async def top_up_menu(callback: CallbackQuery) -> None:
 async def manual(callback: CallbackQuery, state: FSMContext) -> None:
     from .owner_bot import _callback_message
     await state.set_state(TopUpState.amount)
-    await send(_callback_message(callback), "Введите сумму от 3 USDT, например 3,50.", [[("Отмена", "menu:wallet")]])
+    await send(_callback_message(callback), "<b>Своя сумма пополнения</b>\n\n<blockquote>Введите сумму от 3 USDT, например <code>3,50</code>.</blockquote>", [[("Отмена", "menu:wallet")]])
     await callback.answer()
 
 
@@ -91,9 +91,9 @@ async def invoice(message: Message, owner: Owner, raw: str, key: str) -> bool:
     if not op.invoice_url:
         await send(message, f"Создание счёта №{op.id} пока не подтверждено. Операция сохранена и передана на проверку; повторно платить не нужно.", [[("История", "wallet:history:all:0")]])
     else:
-        await owner_answer(message, f"Пополнение {op.amount:.2f} USDT · в обработке. Счёт действует 15 минут. Зачислим после подтверждения оплаты.", reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+        await owner_answer(message, f"<b>Счёт на пополнение</b>\n\nСумма: <b>{op.amount:.2f} USDT</b>\n\n<blockquote>Счёт действует 15 минут. Баланс пополнится после подтверждения оплаты.</blockquote>", operation_key=f"wallet:{op.id}", reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [owner_button(text="Оплатить в Crypto Pay", url=op.invoice_url)],
-            [owner_button(text="История", callback_data="wallet:history:all:0")],
+            [owner_button(text="История", callback_data="wallet:history:all:0"), owner_button(text="К балансу", callback_data="menu:wallet")],
         ]))
     return True
 
@@ -148,7 +148,7 @@ async def purchase_quote(callback: CallbackQuery, owner: Owner) -> None:
     try:
         async with independent_session() as session:
             op = await wallet.quote(session, owner.id, int(months), offer, f"quote:{callback.id}", client())
-        await send(_callback_message(callback), f"<b>{html.escape(op.description)}</b>\nСтоимость: <b>{-op.amount:.2f} USDT</b>\nКурс: 1 USDT = {op.snapshot['rate']} RUB. Котировка действует 15 минут.\n\nПодтверждая покупку, вы включаете автопродление с баланса по действующей цене. Его можно отключить в меню подписки; оплаченный срок сохранится. При нехватке средств — повторы раз в час до 72 часов после окончания периода.", [[("Подтвердить оплату", f"wallet:pay:{op.id}")], [("Отмена", "menu:subscription")]])
+        await send(_callback_message(callback), f"<b>{html.escape(op.description)}</b>\nСтоимость: <b>{-op.amount:.2f} USDT</b>\nКурс: 1 USDT = {op.snapshot['rate']} RUB. Котировка действует 15 минут.\n\n<blockquote>Подтверждая покупку, вы включаете автопродление с баланса по действующей цене. Его можно отключить в меню подписки; оплаченный срок сохранится. При нехватке средств — повторы раз в час до 72 часов после окончания периода.</blockquote>", [[("Подтвердить оплату", f"wallet:pay:{op.id}")], [("Отмена", "menu:subscription")]], operation_key=f"wallet:{op.id}")
     except (FinanceError, CryptoPayError, ValueError) as exc:
         await send(_callback_message(callback), html.escape(str(exc)), [[("К подписке", "menu:subscription")]])
 
@@ -159,8 +159,12 @@ async def purchase(callback: CallbackQuery, owner: Owner) -> None:
     try:
         async with independent_session() as session:
             op = await wallet.pay(session, owner.id, uuid.UUID((callback.data or "").split(":")[2]))
+        if op.activation == "active":
+            from .owner_bot import subscription_menu
+            await subscription_menu(_callback_message(callback), owner)
+            await callback.answer()
+            return
         text = ("Операция компенсирована. Подробности — в истории баланса." if op.activation == "compensated" else
-            "Подписка оплачена и активирована." if op.activation == "active" else
             "Платёж принят и передан администрации на проверку. Повторное списание не требуется." if op.status == "succeeded" else
             "Недостаточно средств. Пополните баланс и оформите покупку снова." if op.error == "insufficient_funds" else
             "Котировка истекла или продление отменено. Откройте подписку заново.")

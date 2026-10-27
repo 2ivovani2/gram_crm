@@ -60,10 +60,12 @@ def private_payload(row: PrivateSubscription | None, *, now: datetime | None = N
 
 
 async def queue_notice(session: AsyncSession, *, owner_id: int, key: str,
-                       title: str, body: str, button_text: str = "", button_url: str = "", subject_owner_id: int | None = None) -> None:
+                       title: str, body: str, button_text: str = "", button_url: str = "", subject_owner_id: int | None = None,
+                       ui: dict[str, Any] | None = None) -> None:
     await session.execute(insert(OwnerNotification).values(
         owner_id=owner_id, kind="subscription_change", dedupe_key=key, sequence=0,
-        payload={"title": title, "body": body, "button_text": button_text, "button_url": button_url, "subject_owner_id": subject_owner_id},
+        payload={"title": title, "body": body, "button_text": button_text, "button_url": button_url, "subject_owner_id": subject_owner_id,
+                 "ui": {"quote_body": True, **(ui or {})}},
         status="pending", attempts=0, due_at=datetime.now(UTC),
     ).on_conflict_do_nothing(constraint="uq_owner_notification_dedupe"))
 
@@ -89,10 +91,17 @@ async def private_notices(session: AsyncSession, row: PrivateSubscription, event
     from .config import get_settings
     bot_name = get_settings().interface_bot_username
     reminder_url = f"https://t.me/{bot_name}?start=private" if bot_name else get_settings().mini_app_url
-    await queue_notice(session, owner_id=row.owner_id, key=key+":client", title="Business+", subject_owner_id=row.owner_id,
-                       body=f"{customer}\nОплачено до {until} (Минск).",
-                       button_text="Оплатить неделю" if event in {"reminder", "unpaid"} else "Написать менеджеру",
-                       button_url=reminder_url if event in {"reminder", "unpaid"} else "https://t.me/gramlymanager")
+    payment = await session.get(Payment, payment_id) if payment_id else None
+    if event != "paid" or payment is None or payment.provider != "wallet":
+        receipt = f"payment:{payment_id}" if event == "paid" and payment_id else None
+        body = f"{customer}\nОплачено до {until} (Минск)."
+        if receipt:
+            body += f"\nСтоимость: 15.00 USD. Оплата №{payment_id}.\nПродление: вручную."
+        await queue_notice(session, owner_id=row.owner_id, key=key+":client", title="Business+", subject_owner_id=row.owner_id,
+                           body=body,
+                           button_text="Оплатить неделю" if event in {"reminder", "unpaid"} else "Написать менеджеру",
+                           button_url=reminder_url if event in {"reminder", "unpaid"} else "https://t.me/gramlymanager",
+                           ui={"receipt_key": receipt, "event": event, "emoji_key": "success" if receipt else "subscription"})
     if event == "reminder":
         return
     manager = {"paid": "Клиент оплатил Business+. Свяжитесь с ним и настройте приветственного бота и приветственную цепочку.",

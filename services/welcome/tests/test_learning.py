@@ -40,10 +40,10 @@ def test_notification_entities_shift_by_utf16_units() -> None:
         }
     )
 
-    assert text == "Обновление 🚀\n\n🙂 совет"
+    assert text == "🎯 Обновление 🚀\n\n🙂 совет"
     assert entities[0].type == "bold"
-    assert entities[1].offset == len("Обновление 🚀\n\n".encode("utf-16-le")) // 2
-    assert entities[1].custom_emoji_id == "5368324170671202286"
+    assert entities[2].offset == len("🎯 Обновление 🚀\n\n".encode("utf-16-le")) // 2
+    assert entities[2].custom_emoji_id == "5368324170671202286"
 
 
 def test_colored_premium_button_has_plain_fallback() -> None:

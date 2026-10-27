@@ -21,13 +21,22 @@ from typing import Any, cast
 from aiogram import BaseMiddleware, Bot
 from aiogram.dispatcher.event.bases import UNHANDLED
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import CallbackQuery, InlineKeyboardMarkup, Message, ReplyKeyboardMarkup, TelegramObject
+from aiogram.types import (
+    CallbackQuery,
+    InlineKeyboardMarkup,
+    Message,
+    ReplyKeyboardMarkup,
+    ReplyKeyboardRemove,
+    TelegramObject,
+)
 
 from .bot_ui import (
     answer_with_ui_fallback,
     button_label,
+    infer_emoji_key,
     inline_button,
     plain_markup,
+    plain_reply_markup,
     plain_text,
     premium_text,
 )
@@ -60,9 +69,9 @@ async def cleanup_owner_inputs(bot: Bot, chat_id: int, message_ids: list[int]) -
 def _navigation(raw: str) -> bool:
     return (
         re.fullmatch(
-            r"(?:menu:(?:home|bots|subscription|referrals|analytics)|help:[a-z_-]+|"
+            r"(?:menu:(?:home|bots|subscription|referrals|analytics|wallet)|help:[a-z_-]+|"
             r"(?:bots|bot|guide|requests|stats|show-wdelay|approval-delay|rotation|connect|connect-check|msg|farewell):\d+|"
-            r"requests:\d+:\d+|approval-channel:\d+|toggle-approval:\d+|"
+            r"wallet:(?:topup|history:(?:all|topups|charges):\d+)|requests:\d+:\d+|approval-channel:\d+|toggle-approval:\d+|"
             r"chain:editor:\d+|chain:step:\d+:\d+|chain:assign:\d+(?::\d+)?)",
             raw,
         )
@@ -123,6 +132,31 @@ def screen_pages(text: str) -> list[str]:
     return parser.pages or [text]
 
 
+def owner_screen_text(text: str) -> str:
+    """Decorate product copy only; actual customer previews bypass this renderer."""
+    if "<tg-emoji" in text:
+        return text
+    key = infer_emoji_key(text)
+    if text.startswith(("Нет доступа", "Не удалось", "Ошибка", "Недостаточно", "Некоррект")):
+        key = "warning"
+    elif text.startswith(("Готово", "Сохранено", "Каналы подключены", "Оплата подтверждена")):
+        key = "success"
+    first, separator, rest = text.partition("\n")
+    if "<b>" not in first and "<blockquote" not in first:
+        if len(first) <= 110:
+            text = f"<b>{first}</b>" + (separator + rest if separator else "")
+        else:
+            text = "<b>Gramly Hello</b>\n\n" + text
+    if "<blockquote" not in text:
+        paragraphs = text.split("\n\n")
+        for index in range(1, len(paragraphs)):
+            visible = re.sub("<[^>]+>", "", paragraphs[index]).strip()
+            if visible.startswith(("Введите", "Отправьте", "Выберите", "Важно:", "Чтобы ", "Бот должен", "Добавьте")):
+                paragraphs[index] = f"<blockquote>{paragraphs[index]}</blockquote>"
+        text = "\n\n".join(paragraphs)
+    return premium_text(text, key)
+
+
 class OwnerUiSession:
     def __init__(self, bot: Bot, redis: Any, chat_id: int, user_id: int) -> None:
         self.bot, self.redis, self.chat_id = bot, redis, chat_id
@@ -143,7 +177,7 @@ class OwnerUiSession:
         for key in ("actions",):
             if not isinstance(self.data.get(key, {}), dict):
                 self.data.pop(key, None)
-        for key in ("history", "pages", "preview_ids", "retired_preview_ids", "retired_control_ids", "input_ids"):
+        for key in ("history", "pages", "preview_ids", "retired_preview_ids", "retired_control_ids", "input_ids", "picker_ids"):
             if not isinstance(self.data.get(key, []), list):
                 self.data.pop(key, None)
         if not isinstance(self.data.get("message_id", 0), int):
@@ -204,7 +238,7 @@ class OwnerUiSession:
         self.data["preview_ids"] = list(dict.fromkeys([*self.data.get("preview_ids", []), *message_ids]))
         await self.save()
 
-    async def render(self, text: str, markup: InlineKeyboardMarkup | None) -> None:
+    async def render(self, text: str, markup: InlineKeyboardMarkup | None, *, operation_key: str | None = None) -> None:
         if markup is None:
             self.notices.append(text)
             # Error/input feedback keeps the current actionable controls.
@@ -213,8 +247,8 @@ class OwnerUiSession:
         elif self.notices:
             text = "\n\n".join([*self.notices, text])
             self.notices.clear()
-        if "<tg-emoji" not in text:
-            text = premium_text(text, "message")
+        text = owner_screen_text(text)
+        self.data["operation_key"] = operation_key
         rows = [list(row) for row in markup.inline_keyboard] if markup else []
         if not any(
             button.callback_data
@@ -262,7 +296,12 @@ class OwnerUiSession:
             encoded = []
             for button in row:
                 # Old UI sessions can contain labels generated before this release.
-                button = button.model_copy(update={"text": button_label(button.text)})
+                button = button.model_copy(update={
+                    "text": button_label(button.text),
+                    "icon_custom_emoji_id": button.icon_custom_emoji_id or inline_button(
+                        button.text, callback_data=button.callback_data, url=button.url,
+                    ).icon_custom_emoji_id,
+                })
                 if button.callback_data:
                     token = f"ui:{revision}:{len(actions)}"
                     actions[token] = button.callback_data
@@ -302,6 +341,15 @@ class OwnerUiSession:
             self.data["retired_control_ids"] = [*self.data.get("retired_control_ids", []), self.replace_anchor]
             self.replace_anchor = None
         await self.save()
+        if self.data.get("remove_keyboard"):
+            notice = owner_screen_text("Выбор канала закрыт.")
+            try:
+                closed = await self.bot.send_message(self.chat_id, notice, reply_markup=ReplyKeyboardRemove())
+            except TelegramBadRequest:
+                closed = await self.bot.send_message(self.chat_id, plain_text(notice), reply_markup=ReplyKeyboardRemove())
+            self.data["retired_control_ids"] = [*self.data.get("retired_control_ids", []), closed.message_id]
+            self.data.pop("remove_keyboard", None)
+            await self.save()
         if self.data.get("retired_control_ids"):
             await self.cleanup_preview(include_current=False)
 
@@ -331,7 +379,8 @@ class OwnerUiSession:
 
 
 async def render_owner_ui(
-    message: Message, text: str, *, reply_markup: InlineKeyboardMarkup | None = None
+    message: Message, text: str, *, reply_markup: InlineKeyboardMarkup | None = None,
+    operation_key: str | None = None,
 ) -> None:
     current = _current.get()
     if current is None:
@@ -339,10 +388,10 @@ async def render_owner_ui(
         # send intent too, without replacing the current control anchor.
         markup = reply_markup or InlineKeyboardMarkup(inline_keyboard=[])
         if not stage_screen({"notification": True, "chat_id": message.chat.id, "anchor": None,
-                             "text": text, "markup": markup.model_dump(mode="json", exclude_none=True)}):
+                             "text": owner_screen_text(text), "markup": markup.model_dump(mode="json", exclude_none=True)}):
             await answer_with_ui_fallback(message, text, reply_markup=reply_markup)
     else:
-        await current.render(text, reply_markup)
+        await current.render(text, reply_markup, operation_key=operation_key)
 
 
 async def track_preview(message_ids: tuple[int, ...]) -> None:
@@ -353,9 +402,18 @@ async def track_preview(message_ids: tuple[int, ...]) -> None:
 
 async def answer_with_reply_keyboard(message: Message, text: str, markup: ReplyKeyboardMarkup) -> None:
     # Telegram chat selection needs a new message; edits only support inline keyboards.
+    current = _current.get()
     if not stage_screen({"notification": True, "chat_id": message.chat.id, "anchor": None,
-                         "text": text, "markup": markup.model_dump(mode="json", exclude_none=True)}):
-        await message.answer(text, reply_markup=markup)
+                         "text": owner_screen_text(text), "markup": markup.model_dump(mode="json", exclude_none=True),
+                         "picker": True, "storage_key": current.key if current else None}):
+        try:
+            sent = await message.answer(owner_screen_text(text), reply_markup=markup)
+        except TelegramBadRequest:
+            sent = await message.answer(plain_text(owner_screen_text(text)), reply_markup=plain_reply_markup(markup))
+        current = _current.get()
+        if current is not None:
+            current.data["picker_ids"] = list(dict.fromkeys([*current.data.get("picker_ids", []), sent.message_id]))
+            await current.save()
 
 
 async def show_owner_ui_page(index: int) -> None:
@@ -420,6 +478,14 @@ class OwnerUiMiddleware(BaseMiddleware):
             }.get(command if command.startswith("/") else (event.text or ""), "input")
             session.navigate(route)
             data["owner_ui_leave_form"] = route != "input"
+        leaving_picker = isinstance(event, CallbackQuery) and not (event.data or "").startswith(
+            ("connect:", "connect-check:", "connect-more:")
+        ) or isinstance(event, Message) and (event.text or "").startswith(("/start", "/help"))
+        if leaving_picker and session.data.get("picker_ids"):
+            session.data["remove_keyboard"] = True
+            session.data["retired_control_ids"] = list(dict.fromkeys([
+                *session.data.get("retired_control_ids", []), *session.data.pop("picker_ids", []),
+            ]))
         # Only a new accepted user action retires the preceding preview.
         session.data["retired_preview_ids"] = list(dict.fromkeys([
             *session.data.get("retired_preview_ids", []), *session.data.get("preview_ids", []),
@@ -427,7 +493,8 @@ class OwnerUiMiddleware(BaseMiddleware):
         session.data["preview_ids"] = []
         await session.save()
         if current_action.get() is None:
-            await session.cleanup_preview(include_current=False)
+            if not session.data.get("remove_keyboard"):
+                await session.cleanup_preview(include_current=False)
             pending_inputs = [
                 item for item in session.data.get("input_ids", [])
                 if isinstance(item, int) and item != session.data.get("message_id")
