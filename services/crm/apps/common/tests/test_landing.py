@@ -149,3 +149,15 @@ def test_landing_explains_wallet_funding_and_real_access_terms(client):
     assert 'href="https://t.me/gramly_welcome_bot"' in content
     assert "startapp=subscription" not in content and "startapp=wallet" not in content
     assert "Открыть подписку" not in content
+
+
+def test_landing_keeps_two_animated_mascots_and_current_message_limits(client):
+    content = client.get(reverse("landing")).content.decode()
+    assert content.count("data-brand-stage") == 2
+    assert content.count("data-mascot-animation") == 2
+    assert content.count("brand/crocosaurus-wave.json") == 2
+    assert "Встречайте <br>новых читателей" in content
+    assert "до 20 на Business и Business+" in content
+    assert "до 10 на Business" not in content
+    assert 'data-component="hero-with-cards"' in content
+    assert content.count("data-hero-card") == 3

@@ -46,206 +46,51 @@
 </span>
 <section class="m-hero" aria-labelledby="hero-title">
 <div class="m-wrap">
+<div class="m-hero__layout">
 <div class="m-hero__intro">
-<p class="m-eyebrow" data-reveal>
-<span class="m-live" aria-hidden="true">
-</span>HELLO + VIEW · ДЛЯ TELEGRAM-КАНАЛОВ</p>
-<h1 id="hero-title">
-<span data-hero-line>Ближе к людям.</span>
-<span data-hero-line>Точнее <em>в решениях.</em>
-</span>
-</h1>
-<p class="m-hero__lead" data-reveal>Встречайте подписчиков лично.<br>Понимайте канал по данным. Всё — внутри Telegram.</p>
-<div class="m-hero__actions" data-reveal>{% include 'landing/components/action.html' with label='Настроить Hello' product='hello' tone='ink' %}{% include 'landing/components/action.html' with label='Анализировать канал' product='view' tone='paper' %}</div>
+<p class="m-eyebrow"><span class="m-live" aria-hidden="true"></span>GRAMLY · HELLO + VIEW</p>
+<h1 id="hero-title"><span data-hero-line>Встречайте <br>новых читателей. </span><span data-hero-line>Знайте, <br><em>что работает.</em></span></h1>
+<p class="m-hero__lead">Hello знакомит людей с вашим каналом.<br>View превращает охваты в понятную картину.<br>Ваши инструменты — прямо в Telegram.</p>
+<div class="m-hero__actions">{% include 'landing/components/action.html' with label='Настроить Hello' product='hello' tone='ink' %}{% include 'landing/components/action.html' with label='Анализировать канал' product='view' tone='paper' %}</div>
+<p class="m-hero__note">Начните бесплатно. Со своим ботом и своим каналом.</p>
 </div>
-<div class="m-workbench" data-reveal data-product-demo data-component="bento-grid">
-<div class="m-workbench__top">
-<div class="m-window-dots" aria-hidden="true">
-<i>
-</i>
-<i>
-</i>
-<i>
-</i>
+<div class="m-brand-scene" aria-label="Hello и View помогают вашему каналу" data-component="hero-with-cards">
+<div class="m-scene-orbit" aria-hidden="true"></div>
+<span class="m-scene-caption" aria-hidden="true">ЕСТЬ КОНТАКТ!</span>
+<div class="m-mascot m-mascot--hero" data-brand-stage>{% include 'landing/components/mascot.html' with priority='high' %}</div>
+<div class="m-scene-card m-scene-card--hello" data-hero-card>
+<div class="m-scene-card__label"><span class="m-product-dot"></span>HELLO · ЛИЧНОЕ ЗНАКОМСТВО</div>
+{% include 'landing/components/message.html' with message_class='m-message--hero' %}
 </div>
-<div class="m-segments" role="tablist" aria-label="Посмотреть продукт" data-product-tabs>
-<button type="button" role="tab" id="demo-tab-hello" aria-controls="demo-hello" aria-selected="true" data-demo-tab="hello">
-<i class="m-product-dot" aria-hidden="true">
-</i>Hello<span>Приветствия</span>
-</button>
-<button type="button" role="tab" id="demo-tab-view" aria-controls="demo-view" aria-selected="false" tabindex="-1" data-demo-tab="view">
-<i class="m-product-dot m-product-dot--cyan" aria-hidden="true">
-</i>View<span>Аналитика</span>
-</button>
+<div class="m-scene-card m-scene-card--view" data-hero-card>
+<div class="m-scene-card__label"><span class="m-product-dot m-product-dot--cyan"></span>VIEW · ВАША КАРТИНА</div>
+<p class="m-scene-metric">10 920 <span>просмотров за 72 ч</span></p>
+<div class="m-mini-chart" aria-label="Пример максимального охвата поста"><div><span>24 ч</span><i style="--bar:47%"></i><b>5 840</b></div><div><span>48 ч</span><i style="--bar:68%"></i><b>8 460</b></div><div><span>72 ч</span><i style="--bar:88%"></i><b>10 920</b></div></div>
+<p class="m-scene-footnote">Пример отчёта · без выдуманных метрик</p>
 </div>
-<span class="m-workbench__example">ИНТЕРАКТИВНЫЙ ПРИМЕР</span>
-</div>
-<div id="demo-hello" class="m-demo m-demo--hello" role="tabpanel" aria-labelledby="demo-tab-hello" data-demo-panel="hello">
-<div class="m-demo__editor">
-<p class="m-label">ВАШ ПУТЬ ЗНАКОМСТВА</p>
-<h2>Не просто «привет».<br>Начало разговора.</h2>
-<p class="m-demo__copy">Соберите сообщения в цепочку.<br>Имя, нужные ссылки и ваш характер.</p>
-<ol class="m-chain" aria-label="Пример цепочки">
-<li class="is-active">
-<span class="m-chain__icon">↗</span>
-<div>
-<b>Знакомство с каналом</b>
-<small>Сразу после заявки</small>
-</div>
-<span class="m-chip">Медиа</span>
-</li>
-<li>
-<span class="m-chain__icon">≡</span>
-<div>
-<b>Самое интересное</b>
-<small>Через 15 минут</small>
-</div>
-<span class="m-chain__number">02</span>
-</li>
-<li>
-<span class="m-chain__icon">✦</span>
-<div>
-<b>Остаться на связи</b>
-<small>Через 1 день</small>
-</div>
-<span class="m-chain__number">03</span>
-</li>
-</ol>
-<p class="m-demo__note">
-<span aria-hidden="true">✓</span>Свой бот. Ваши слова. Без кода.</p>
-</div>
-<div class="m-demo__preview">
-<span class="m-preview-label">ТАК УВИДИТ ПОДПИСЧИК</span>{% include 'landing/components/message.html' with message_class='m-message--hero' %}<span class="m-delivered">
-<i aria-hidden="true">✓</i>Личное сообщение доставлено</span>
-</div>
-</div>
-<div id="demo-view" class="m-demo m-demo--view" role="tabpanel" aria-labelledby="demo-tab-view" data-demo-panel="view" hidden>
-<div class="m-demo__editor">
-<p class="m-label">ПОЛНАЯ КАРТИНА КАНАЛА</p>
-<h2>Цифры, в которых<br>есть смысл.</h2>
-<p class="m-demo__copy">Одна ссылка или целая сетка.<br>Охваты, ER и отчёт, который можно отправить.</p>
-<div class="m-view-benefits">
-<p>
-<span>↗</span>Максимальные охваты за 24 / 48 / 72 ч</p>
-<p>
-<span>◉</span>Покрытие без выдуманных данных</p>
-<p>
-<span>↓</span>Карточки и PNG-отчёты</p>
-</div>{% include 'landing/components/action.html' with label='Открыть бесплатный View' product='view' tone='cyan' %}</div>
-<div class="m-demo__report">{% include 'landing/components/report.html' %}</div>
-</div>
-<div class="m-mascot" data-brand-stage>
-<div data-mascot-art data-animation-src="{% static 'brand/crocosaurus-wave.json' %}" role="img" aria-label="Крокодил Crocosaurus — маскот Gramly">
-<img data-mascot-poster src="{% static 'brand/crocosaurus-wave.png' %}" alt="" width="512" height="512" fetchpriority="high">
-<div data-mascot-animation aria-hidden="true" hidden>
+<div class="m-scene-card m-scene-card--recipe" data-hero-card>
+<p class="m-label">ВАШ СЦЕНАРИЙ</p><div><span>↗</span><p><small>КОГДА</small><b>Заявка в канал</b></p></div><i aria-hidden="true">↓</i><div><span>G/</span><p><small>ТОГДА</small><b>Личное «привет»</b></p></div>
 </div>
 </div>
 </div>
-</div>
-<div class="m-trust-strip" data-reveal>
-<span>
-<i aria-hidden="true">↗</i>Внутри Telegram</span>
-<span>
-<i aria-hidden="true">◇</i>Ваш бот и ваш канал</span>
-<span>
-<i aria-hidden="true">✦</i>Настройка без кода</span>
-<a href="#prices">Бесплатный старт <span aria-hidden="true">↘</span>
-</a>
-</div>
+<div class="m-trust-strip"><span>Внутри Telegram</span><span>Настройка без кода</span><span>Ваш характер. Ваши данные.</span><a href="#hello">Познакомиться с продуктами <span aria-hidden="true">↓</span></a></div>
 </div>
 </section>
 <section class="m-products m-section" id="hello">
 <div class="m-wrap">
-<header class="m-section-head">
-<div>
-<p class="m-eyebrow" data-reveal>ДВА ПРОДУКТА. ОДИН РИТМ.</p>
-<h2 data-reveal>Меньше рутины.<br>Больше <span class="m-underline">своего канала.</span>
-</h2>
-</div>
-<p data-reveal>От первого «привет» до понятного отчёта.<br>Hello и View решают разные задачи<br>и хорошо работают рядом.</p>
-</header>
-<div class="m-bento" data-component="bento-grid" data-reveal-group>
-<article class="m-bento-card m-bento-card--hello" data-spotlight data-reveal>
-<div class="m-bento-card__copy">
-<span class="m-chip m-chip--lime">GRAMLY HELLO</span>
-<h3>Встречайте<br>подписчиков.</h3>
-<p>Первое сообщение — от вашего бота.<br>Имя, медиа, кнопки и нужный момент.</p>{% include 'landing/components/action.html' with label='Открыть Hello' product='hello' tone='paper' %}</div>
-<div class="m-bento-card__visual m-hello-stack" aria-hidden="true">
-<div class="m-stack-layer m-stack-layer--back">
-</div>
-<div class="m-stack-layer m-stack-layer--mid">
-</div>{% include 'landing/components/message.html' with message_class='m-message--bento' %}</div>
-</article>
-<article class="m-bento-card m-bento-card--view" id="view" data-spotlight data-reveal>
-<span class="m-chip m-chip--cyan">GRAMLY VIEW</span>
-<h3>Понимайте<br>канал.</h3>
-<p>Охваты, ER, сильные публикации.<br>Одна ссылка или до 20 каналов.</p>
-<div class="m-mini-chart" aria-label="Пример охвата поста">
-<div>
-<span>24 ч</span>
-<i style="--bar:47%">
-</i>
-<b>5 840</b>
-</div>
-<div>
-<span>48 ч</span>
-<i style="--bar:68%">
-</i>
-<b>8 460</b>
-</div>
-<div>
-<span>72 ч</span>
-<i style="--bar:88%">
-</i>
-<b>10 920</b>
-</div>
-</div>{% include 'landing/components/action.html' with label='Проверить канал' product='view' tone='cyan' %}</article>
-<article class="m-bento-card m-bento-card--format" data-spotlight data-reveal>
-<div class="m-format-demo" aria-hidden="true">
-<span>
-<b>Ваш</b> стиль <i>общения</i> ✦</span>
-<div>
-<i>Начать</i>
-<i>Рубрики ↗</i>
-<i>Правила</i>
-</div>
-</div>
-<div>
-<p class="m-label">КОНТЕНТ БЕЗ КОМПРОМИССОВ</p>
-<h3>Как в Telegram.<br>Только ваше.</h3>
-<p>Форматирование, альбомы, Premium-эмодзи, link preview и отдельный цвет каждой кнопки.</p>
+<header class="m-section-head"><div><p class="m-eyebrow">ДВА ИНСТРУМЕНТА. ВАШ КАНАЛ.</p><h2>Людям — внимание.<br>Вам — <em>ясность.</em></h2></div><p>Hello отвечает за первое знакомство.<br>View помогает понять, что происходит дальше.</p></header>
+<article class="m-product-chapter m-product-chapter--hello">
+<div class="m-product-copy"><span class="m-chip m-chip--lime">GRAMLY HELLO</span><h3>Встречайте подписчиков.<br>По-своему.</h3><p>Первое сообщение — от вашего бота. Имя, медиа, кнопки и нужный момент. Соберите знакомство, которое хочется продолжить.</p><ul class="m-product-points"><li>Текст, альбомы и Premium-эмодзи</li><li>Общий стиль или отдельный цвет каждой кнопки</li><li>До 5 сообщений на Free, до 20 на Business и Business+</li></ul>{% include 'landing/components/action.html' with label='Открыть Hello' product='hello' tone='ink' %}</div>
+<div class="m-hello-demo" data-hello-demo>
+<div class="m-demo-controls" aria-label="Выберите шаг примера"><button type="button" aria-pressed="true" data-example-step="intro">Знакомство</button><button type="button" aria-pressed="false" data-example-step="guide">Полезное</button><button type="button" aria-pressed="false" data-example-step="contact">На связи</button></div>
+{% include 'landing/components/message.html' with message_class='m-message--chapter' %}
+<p class="m-demo-caption" data-example-caption>Сразу после заявки · пример приветствия</p>
 </div>
 </article>
-<article class="m-bento-card m-bento-card--timing" data-spotlight data-reveal>
-<div class="m-rhythm" aria-hidden="true">
-<span>Сразу</span>
-<i>
-</i>
-<span>15 мин.</span>
-<i>
-</i>
-<span>1 день</span>
-</div>
-<div>
-<p class="m-label">ОБЩАЯ ВРЕМЕННАЯ ЛИНИЯ</p>
-<h3>Ваш темп.<br>Своя история.</h3>
-<p>До 5 сообщений на Free и до 10 на Business. Задержки — в нужной последовательности.</p>
-</div>
+<article class="m-product-chapter m-product-chapter--view" id="view">
+<div class="m-product-copy"><span class="m-chip m-chip--cyan">GRAMLY VIEW</span><h3>Понимайте канал.<br>Без догадок.</h3><p>Одна ссылка или целая сетка. Охваты, ER и сильные публикации — в отчёте, который удобно показать команде.</p><ul class="m-product-points"><li>До 20 каналов в одном запросе</li><li>Максимальные охваты за 24 / 48 / 72 часа</li><li>Покрытие данных и готовые PNG-отчёты</li></ul>{% include 'landing/components/action.html' with label='Проверить канал' product='view' tone='cyan' %}<p class="m-product-free">View — бесплатно.</p></div>
+<div class="m-product-report">{% include 'landing/components/report.html' %}</div>
 </article>
-<article class="m-bento-card m-bento-card--audience" data-spotlight data-reveal>
-<div class="m-avatars" aria-hidden="true">
-<span>М</span>
-<span>А</span>
-<span>Д</span>
-<i>+</i>
-</div>
-<div>
-<p class="m-label">СВЯЗЬ С АУДИТОРИЕЙ</p>
-<h3>Читатели,<br>а не счётчик.</h3>
-<p>Личные запуски собираются в базу бота. Рассылки — только контактам с действующим согласием.</p>
-</div>
-</article>
-</div>
 </div>
 </section>
 <section class="m-workflow m-section" id="how" data-workflow data-component="timeline">
@@ -540,34 +385,13 @@
     </section>
 <section class="m-final" id="choose">
 <div class="m-wrap">
-<div class="m-final__card" data-reveal>
-<div class="m-final__copy">
-<p class="m-eyebrow">ВАШ КАНАЛ. ВАШ СЛЕДУЮЩИЙ ШАГ.</p>
-<h2>Пусть первое «привет»<br>станет <em>началом.</em>
-</h2>
-<p>Выберите свой инструмент. Начните бесплатно.</p>
-<div>{% include 'landing/components/action.html' with label='Встретить подписчика' product='hello' tone='ink' %}{% include 'landing/components/action.html' with label='Проверить канал' product='view' tone='paper' %}</div>
+<div class="m-final__card">
+<div class="m-final__copy"><p class="m-eyebrow">У ВАШЕГО КАНАЛА ЕСТЬ ХАРАКТЕР</p><h2>Покажите его.<br><em>Остальное — Gramly.</em></h2><p>Начните с первого «привет».<br>Или посмотрите на свой канал по-новому.</p>
+<div class="m-final__actions"><div>{% include 'landing/components/action.html' with label='Настроить приветствия' product='hello' tone='ink' %}<small>Hello · свой бот, ваши сообщения</small></div><div>{% include 'landing/components/action.html' with label='Посмотреть аналитику' product='view' tone='paper' %}<small>View · бесплатный отчёт в Telegram</small></div></div></div>
+<div class="m-final__art"><span class="m-final__hello" aria-hidden="true">ПРИВЕТ,<br>ЭТО GRAMLY.</span><div class="m-mascot m-mascot--final" data-brand-stage>{% include 'landing/components/mascot.html' with priority='low' %}</div></div>
 </div>
-<div class="m-final__art" aria-hidden="true">
-<span>HELLO<br>
-<i>THERE.</i>
-</span>
-<img src="{% static 'brand/crocosaurus-wave.png' %}" alt="" width="512" height="512" loading="lazy">
-</div>
-</div>
-<footer class="m-footer">
-<a class="m-brand" href="#top">
-<span aria-hidden="true">G/</span>gramly</a>
-<p>© 2026 Gramly.<br>Hello + View для Telegram-каналов.</p>
-<nav aria-label="Дополнительная навигация">
-<a href="#hello">Hello</a>
-<a href="#view">View</a>
-<a href="https://t.me/gramlymanager">Поддержка ↗</a>
-</nav>
-<a class="m-back-top" href="#top" aria-label="Наверх">↑</a>
-</footer>
-</div>
-</section>
+<footer class="m-footer"><div><a class="m-brand" href="#top"><span aria-hidden="true">G/</span>gramly</a><p>Hello + View для Telegram-каналов.<br>© 2026 Gramly.</p></div><nav aria-label="Дополнительная навигация"><a href="#hello">Hello</a><a href="#view">View</a><a href="#learn">Обучение</a><a href="https://t.me/gramlymanager">Поддержка ↗</a></nav><a class="m-back-top" href="#top" aria-label="Наверх">↑</a></footer>
+</div></section>
 </main>
 <script type="module" src="{% static 'dist/assets/landing.js' %}">
 </script>

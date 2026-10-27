@@ -136,7 +136,7 @@ Staging is not an active product contour. Its workloads default to zero, schedul
 - Delegate content is isolated from published versions and the owner's ordinary drafts. The only editable resources are request-mapped chains; the restricted response omits auto-approval controls. Closing immediately rejects edits, uploads and cached save replays. Closed comparisons use frozen history, never future live content.
 - The owner reviews the entire submitted package before atomic acceptance. The action pins package revision and current configuration; a conflict preserves input and requires another comparison. Ordinary owner drafts remain and need an explicit comparison before publication.
 - History shows role, timestamp, immutable comments and status/access events. Full closed content lasts30days; compact audit90days. Active timers and referenced media are protected from routine cleanup.
-- New screens reuse PageIntro, DetailStrip, WorkspaceIcon, DelayField, ChainComposer/ChainPreview, FlowDialog and ExitDialog. Native selects/checkboxes retain keyboard behavior, Telegram light/dark tokens and200ms motion with static reduced-motion states. The optional21st replacements are in the backlog by the user's explicit instruction.
+- New screens reuse PageIntro, DetailStrip, WorkspaceIcon, DelayField, ChainComposer/ChainPreview, FlowDialog and ExitDialog. Native selects/checkboxes retain keyboard behavior, Telegram light/dark tokens and200ms motion with static reduced-motion states. ScenarioRecipe adapts the21st Trigger to Action presentation to actual trigger, channel/idle interval and chain name in both saved cards and the live form preview. Controls, validation and API contracts keep their existing owners. Timeline and Edit Tool remain in the backlog.
 
 ### Canonical UI Map — scenarios and setup requests
 
@@ -146,3 +146,7 @@ Staging is not an active product contour. Its workloads default to zero, schedul
 | Select/Listbox | Native HTML select and checkbox | Existing Mini App controls | bot, channel, trigger, included content | keyboard and390px light/dark browser tests |
 | CRUD | `api`, revision/idempotency checks, `ExitDialog` | Setup/scenario APIs and existing editor | create, isolated edit, compare, return, accept, revoke | test_setup_requests_postgres.py and browser regression |
 | Toast | Inline live regions and existing composer error/notice | Current request state | pending, saved, stale, retry | Browser failure paths |
+
+### Scenario recipe presentation
+
+`ScenarioRecipe` in `scenarios.tsx` is the canonical read-only When/Then view. It renders all four event types using the actual channel title or inactivity interval and the current scenario name; unknown channels are explicitly unavailable. Form changes update the preview without saving or dispatching. Empty/loading/error, paused state, availability reason, revision conflicts and destructive confirmation retain their current behavior. Semantic Telegram colors, wrapped Russian labels and reduced motion apply in both themes.

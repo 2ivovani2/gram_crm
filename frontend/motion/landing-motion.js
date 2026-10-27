@@ -53,41 +53,28 @@ function initMeasuredBeam(scene) {
   return () => resize.disconnect();
 }
 
-export function initLandingMotion() {
-  const preference = matchMedia("(prefers-reduced-motion: reduce)");
-  const scene = document.querySelector("[data-brand-stage]");
-  const beamScenes = [...document.querySelectorAll("[data-beam-scene]")];
-  const cleanupBeams = beamScenes.map(initMeasuredBeam);
-  const beamVisibility = new IntersectionObserver((entries) => entries.forEach((entry) => { entry.target.dataset.visible = String(entry.isIntersecting); sync(); }));
-  beamScenes.forEach((node) => beamVisibility.observe(node));
-  const art = scene?.querySelector("[data-mascot-art]");
-  const poster = scene?.querySelector("[data-mascot-poster]");
-  const canvas = scene?.querySelector("[data-mascot-animation]");
-  let context;
-  let observer;
-  let player;
-  let loading = false;
-  let visible = false;
-  let disposed = false;
-  let request;
-  let generation = 0;
-  const showPoster = () => {
-    if (canvas) canvas.hidden = true;
-    if (poster) poster.hidden = false;
-  };
+// Each Telegram sticker owns its player: a hidden footer never keeps the hero running.
+function initSticker(scene, preference) {
+  const art = scene.querySelector("[data-mascot-art]");
+  const poster = scene.querySelector("[data-mascot-poster]");
+  const canvas = scene.querySelector("[data-mascot-animation]");
+  if (!art || !poster || !canvas) return () => {};
+  let player, request;
+  let loading = false, visible = false, disposed = false, generation = 0;
+  const showPoster = () => { canvas.hidden = true; poster.hidden = false; };
   const sync = () => {
-    beamScenes.forEach((node) => node.classList.toggle("is-visible", node.dataset.visible === "true" && !document.hidden && !preference.matches));
     if (player) visible && !document.hidden && !preference.matches ? player.play() : player.pause();
-    else if (visible && !document.hidden && !preference.matches) loadSticker();
+    else if (visible && !document.hidden && !preference.matches) void loadSticker();
   };
   const loadSticker = async () => {
-    if (loading || disposed || !canvas || !art?.dataset.animationSrc) return;
+    if (loading || disposed) return;
     loading = true;
     const attempt = generation;
     request = new AbortController();
     try {
       const [module, response] = await Promise.all([
-        import("lottie-web/build/player/lottie_light.js"), fetch(art.dataset.animationSrc, { signal: request.signal, credentials: "omit" }),
+        import("lottie-web/build/player/lottie_light.js"),
+        fetch(art.dataset.animationSrc, { signal: request.signal, credentials: "omit" }),
       ]);
       if (!response.ok) throw new Error("Mascot unavailable");
       const animationData = await response.json();
@@ -102,15 +89,40 @@ export function initLandingMotion() {
     } catch {
       if (attempt === generation) showPoster();
     }
-    // One bounded attempt per preference generation; a failed asset stays static.
+    // One attempt per preference generation; failed assets leave the visible poster.
   };
+  const reset = () => {
+    generation += 1; request?.abort(); player?.destroy(); player = null;
+    loading = false; showPoster(); sync();
+  };
+  const observer = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; sync(); });
+  observer.observe(scene);
+  document.addEventListener("visibilitychange", sync);
+  preference.addEventListener("change", reset);
+  return () => {
+    disposed = true; generation += 1; request?.abort(); player?.destroy(); observer.disconnect();
+    document.removeEventListener("visibilitychange", sync);
+    preference.removeEventListener("change", reset);
+  };
+}
+
+export function initLandingMotion() {
+  const preference = matchMedia("(prefers-reduced-motion: reduce)");
+  const cleanupStickers = [...document.querySelectorAll("[data-brand-stage]")].map((scene) => initSticker(scene, preference));
+  const beamScenes = [...document.querySelectorAll("[data-beam-scene]")];
+  const cleanupBeams = beamScenes.map(initMeasuredBeam);
+  const sync = () => beamScenes.forEach((node) => node.classList.toggle("is-visible", node.dataset.visible === "true" && !document.hidden && !preference.matches));
+  const beamVisibility = new IntersectionObserver((entries) => {
+    entries.forEach((entry) => { entry.target.dataset.visible = String(entry.isIntersecting); }); sync();
+  });
+  beamScenes.forEach((node) => beamVisibility.observe(node));
+  let context;
   const mount = () => {
-    generation += 1;
-    request?.abort(); player?.destroy(); player = null; loading = false;
-    context?.revert(); observer?.disconnect(); showPoster();
-    if (preference.matches || disposed) { sync(); return; }
+    context?.revert(); sync();
+    if (preference.matches) return;
     context = gsap.context(() => {
       gsap.from("[data-hero-line]", { y: 38, opacity: 0, duration: .95, stagger: .12, ease: "power4.out" });
+      gsap.from("[data-hero-card]", { y: 45, opacity: 0, duration: .65, stagger: .12, ease: "power3.out" });
       gsap.utils.toArray("[data-reveal]").forEach((element) => {
         if (element.closest("[data-reveal-group]")) return;
         gsap.from(element, { y: element.matches(".m-workbench") ? 45 : 26,
@@ -138,17 +150,14 @@ export function initLandingMotion() {
           ease: "power3.out", scrollTrigger: { trigger: chart, start: "top 90%", once: true } });
       });
     }, document.querySelector(".gramly-home"));
-    if (scene) {
-      observer = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; sync(); });
-      observer.observe(scene);
-    }
+
   };
   mount();
   document.addEventListener("visibilitychange", sync);
   preference.addEventListener("change", mount);
   return () => {
-    disposed = true; generation += 1; request?.abort();
-    observer?.disconnect(); player?.destroy(); context?.revert(); cleanupBeams.forEach((cleanup) => cleanup()); beamVisibility.disconnect();
+    cleanupStickers.forEach((cleanup) => cleanup());
+    context?.revert(); cleanupBeams.forEach((cleanup) => cleanup()); beamVisibility.disconnect();
     document.removeEventListener("visibilitychange", sync);
     preference.removeEventListener("change", mount);
   };

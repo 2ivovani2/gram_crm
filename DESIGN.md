@@ -65,3 +65,11 @@ Hello-admin uses a light semantic adapter in `admin-studio.css`: paper canvas, w
 The Mini App workspace is1120px maximum on desktop and fluid on mobile. `miniapp-workspace.tsx` owns HomeOverview, PageIntro, SetupJourney, MessageSnapshot, MetricCard, ActionTile, DetailStrip, MotionGroup, AnimatedNumber and EditorStageRail. The new compositions reach greeting/editor, audience, broadcasts, subscription, learning and settings as well as home. Numeric animation is limited to nonfinancial metrics; assistive technology receives the exact final value immediately.
 
 Motion sources inspected through21st include Animated Beam, Bento/Spotlight, Timeline, Interactive Hover Button, Badge Tabs, Sidebar, Blur Fade, Number Ticker and Animated List. They are adapted to existing GSAP/CSS/React, with no new animation dependencies. All real list content is immediately accessible; motion never gates data or actions. Reduced motion, off-screen/hidden-tab pause, keyboard focus and stable state geometry are required.
+
+## Mascot and product composition · 27 October 2026
+
+The public landing uses an asymmetric opening: outcome-led copy on the left, a large animated Crocosaurus and a fan of three genuine product examples on the right. The character is a Telegram sticker, never a CSS drawing or replacement illustration. It also animates in the closing section in a reserved square, without clipping or overlapping actions. Each instance loads only when visible, pauses off-screen/hidden and falls back to its poster on errors or reduced motion.
+
+Hello and View have separate full-width chapters: Hello pairs the chain sample with an interactive message; View pairs its data explanation with a report. The established join-to-message beam joins the product story to the workflow. Pricing, all14 Academy lessons, balance terms and FAQ keep their behavior. The final scene offers distinct Hello and View actions. Existing paper/ink/lime/cyan, Manrope/Onest and server rendering remain canonical.
+
+Hero fan and Trigger to Action sources/provenance are retained in `docs/implementation/mascot-landing-20261027/`. Existing GSAP/CSS and WorkspaceIcon replace extra upstream dependencies. ScenarioRecipe owns only the When/Then presentation; scenario APIs, editor, event processing and delivery keep their existing owners.
