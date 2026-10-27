@@ -7,7 +7,7 @@ import uuid
 from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
@@ -291,3 +291,37 @@ async def test_navigation_deleting_old_review_cannot_delete_the_new_receipt(stor
     assert await notifications.process_one()
     assert all(call.args[1] != 901 for call in client.delete_message.await_args_list)
     client.edit_message_text.assert_not_awaited()
+
+
+
+@pytest.mark.asyncio
+async def test_long_announcement_parts_are_durable_and_each_sent_once(store: Any) -> None:
+    sessions, owner, actor, client = store
+    async with sessions() as session:
+        row = OwnerNotification(owner_id=owner, kind="announcement", dedupe_key="announcement:long",
+            due_at=datetime.now(UTC), payload={"title": "Обновление", "body": "x" * 4096})
+        session.add(row)
+        await session.commit()
+        root_id = row.id
+    async with sessions() as session:
+        claimed = await cast(Any, notifications).claim_notification(session, notifications.WORKER_ID, lease_seconds=60)
+    assert claimed
+    payload = await notifications._announcement_payload(claimed[0])
+    assert payload and payload["pagination"]["parts"] == 2
+    # Simulate reclaim after a restart between page creation and the first Telegram call.
+    async with sessions() as session:
+        row = await session.get(OwnerNotification, root_id)
+        assert row
+        row.status = "retry"
+        await session.commit()
+    assert await notifications.process_one()
+    client.send_message.return_value = SimpleNamespace(message_id=901)
+    assert await notifications.process_one()
+    assert not await notifications.process_one()
+    assert client.send_message.await_count == 2
+    assert "".join(c.args[1].split("\n\n", 1)[1] for c in client.send_message.await_args_list) == "x" * 4096
+    async with sessions() as session:
+        rows = (await session.scalars(select(OwnerNotification).where(OwnerNotification.owner_id == owner).order_by(OwnerNotification.id))).all()
+        assert len(rows) == 2 and all(r.status == "sent" for r in rows)
+        assert [r.sequence for r in rows] == [0, 1]
+        assert [r.payload["delivery"]["message_id"] for r in rows] == [900, 901]

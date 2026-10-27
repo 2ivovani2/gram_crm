@@ -163,3 +163,58 @@ def test_stars_currency_stays_readable_when_emoji_decoration_is_removed() -> Non
     assert button.text == "Оплатить 101 Stars" and button.icon_custom_emoji_id
     formatted = owner_screen_text("⭐ <b>Счёт Telegram Stars</b>\n\nСтоимость: 101 Stars")
     assert "⭐" not in formatted and formatted.count("<tg-emoji") == 1
+
+
+
+def test_long_announcement_keeps_all_text_inside_telegram_limits() -> None:
+    from gramly_welcome.workers.notifications import announcement_pages
+    body = "🙂" * 4096
+    payload = {"title": "Обновление" * 15, "body": body, "button_text": "Подробнее", "button_url": "https://gramly.tech"}
+    pages = announcement_pages(payload)
+    assert len(pages) == 3 and "".join(str(p["body"]) for p in pages) == body
+    assert all(len(notification_text_and_entities(p)[0].encode("utf-16-le")) // 2 <= 4096 for p in pages)
+    assert all("button_url" not in p for p in pages[:-1]) and pages[-1]["button_url"] == payload["button_url"]
+
+
+def test_announcement_pages_keep_utf16_entities_links_and_separate_delivery_ids() -> None:
+    from gramly_welcome.workers.notifications import announcement_pages
+    body = "a" * 3399 + "🙂" + "z" * 1000
+    pages = announcement_pages({"title": "Обновление", "body": body, "delivery": {"message_id": 11}, "entities": [
+        {"type": "custom_emoji", "offset": 3399, "length": 2, "custom_emoji_id": "123"},
+        {"type": "bold", "offset": 3398, "length": 8},
+        {"type": "text_link", "offset": 3398, "length": 8, "url": "https://gramly.tech"},
+    ]})
+    assert "".join(str(p["body"]) for p in pages) == body
+    assert pages[0]["delivery"]["message_id"] == 11 and "delivery" not in pages[1]
+    icon = next(e for e in pages[1]["entities"] if e["type"] == "custom_emoji")
+    assert icon["offset"] == 0 and icon["length"] == 2
+    assert sum(e["length"] for p in pages for e in p["entities"] if e["type"] == "bold") == 8
+    assert all(e["url"] == "https://gramly.tech" for p in pages for e in p["entities"] if e["type"] == "text_link")
+
+
+def test_announcement_page_boundary_keeps_a_url_whole() -> None:
+    from gramly_welcome.workers.notifications import announcement_pages
+    link = "https://gramly.tech/help"
+    pages = announcement_pages({"title": "Обновление", "body": "x" * 3390 + link + " " + "y" * 1000,
+        "entities": [{"type": "url", "offset": 3390, "length": len(link)}]})
+    assert pages[1]["body"].startswith(link)
+    assert pages[1]["entities"] == [{"type": "url", "offset": 0, "length": len(link)}]
+
+
+def test_announcement_pages_prefer_word_boundaries_and_drop_invalid_utf16_entities() -> None:
+    from gramly_welcome.workers.notifications import announcement_pages
+    body = "🙂" + "слово " * 900
+    pages = announcement_pages({"title": "Обновление", "body": body,
+        "entities": [{"type": "custom_emoji", "offset": 1, "length": 1, "custom_emoji_id": "123"}]})
+    assert "".join(str(p["body"]) for p in pages) == body
+    assert all(str(p["body"]).endswith(" ") for p in pages[:-1])
+    assert all(not p["entities"] for p in pages)
+
+
+async def test_unknown_legacy_announcement_send_is_not_split_or_replayed() -> None:
+    from types import SimpleNamespace
+
+    from gramly_welcome.workers import notifications
+    payload = {"title": "Обновление", "body": "x" * 4096, "delivery": {"phase": "sending", "message_id": None}}
+    notice = SimpleNamespace(kind="announcement", payload=payload)
+    assert await notifications._announcement_payload(cast(Any, notice)) == payload

@@ -78,6 +78,87 @@ def notification_text_and_entities(payload: dict[str, Any], theme: BotUiTheme | 
     return prefix + body, [*entities, *body_entities]
 
 
+def announcement_pages(payload: dict[str, Any]) -> list[dict[str, Any]]:
+    body = str(payload.get("body") or "")
+    title = str(payload.get("title") or "Gramly Hello")
+    if _utf16_length(body) + _utf16_length(title) + 16 <= 4096:
+        return [payload]
+    raw = body.encode("utf-16-le")
+    size = len(raw) // 2
+    entities = []
+    for value in payload.get("entities") or []:
+        try:
+            entity = MessageEntity.model_validate(value)
+        except (ValueError, TypeError):
+            continue
+        if 0 <= entity.offset < entity.offset + entity.length <= size:
+            boundaries = (entity.offset, entity.offset + entity.length)
+            if not any(0xDC00 <= int.from_bytes(raw[pos*2:(pos+1)*2], "little") <= 0xDFFF for pos in boundaries):
+                entities.append(entity)
+    spans: list[tuple[int, int]] = []
+    start = 0
+    atomic = {"custom_emoji", "url", "mention", "email", "phone_number", "hashtag", "cashtag", "bot_command"}
+    while start < size:
+        end = min(size, start + 3400)
+        if 0xD800 <= int.from_bytes(raw[(end-1)*2:end*2], "little") <= 0xDBFF:
+            end -= 1
+        part = raw[start*2:end*2].decode("utf-16-le")
+        separator = max(part.rfind("\n", max(0, len(part)-200)), part.rfind(" ", max(0, len(part)-200)))
+        if separator >= 0 and end < size:
+            end = start + _utf16_length(part[:separator+1])
+        for entity in entities:
+            if entity.type in atomic and start < entity.offset < end < entity.offset + entity.length:
+                end = entity.offset
+        spans.append((start, end))
+        start = end
+    pages = []
+    for index, (start, end) in enumerate(spans):
+        clipped = []
+        for entity in entities:
+            a, b = max(start, entity.offset), min(end, entity.offset + entity.length)
+            if a >= b:
+                continue
+            updates: dict[str, Any] = {"offset": a-start, "length": b-a}
+            if entity.type == "url" and b-a != entity.length:
+                updates.update(type="text_link", url=raw[entity.offset*2:(entity.offset+entity.length)*2].decode("utf-16-le"))
+            clipped.append(entity.model_copy(update=updates).model_dump(mode="json", exclude_none=True))
+        page = {**payload, "title": f"{title} · {index+1}/{len(spans)}",
+                "body": raw[start*2:end*2].decode("utf-16-le"), "entities": clipped}
+        if index:
+            page.pop("delivery", None)
+        if index < len(spans)-1:
+            page.pop("button_text", None)
+            page.pop("button_url", None)
+        pages.append(page)
+    return pages
+
+
+async def _announcement_payload(notification: OwnerNotification) -> dict[str, Any] | None:
+    payload = dict(notification.payload)
+    delivery = payload.get("delivery") or {}
+    if delivery.get("phase") == "sending" and not delivery.get("message_id"):
+        return payload
+    pages = announcement_pages(payload) if notification.kind == "announcement" else [payload]
+    if len(pages) == 1:
+        return payload
+    async with session_factory() as session:
+        row = await session.get(OwnerNotification, notification.id, with_for_update=True, populate_existing=True)
+        if row is None or row.status != "processing" or row.lease_owner != WORKER_ID or row.attempts != notification.attempts:
+            return None
+        # Commit all parts before the first send; reclaim sees the shortened parent and cannot enqueue them twice.
+        if row.payload.get("pagination"):
+            return dict(row.payload)
+        for index, page in enumerate(pages):
+            page["pagination"] = {"parent_id": row.id, "part": index+1, "parts": len(pages)}
+            if index:
+                session.add(OwnerNotification(owner_id=row.owner_id, announcement_id=row.announcement_id,
+                    kind=row.kind, dedupe_key=f"announcement-page:{row.id}:{index+1}",
+                    sequence=row.sequence+index, due_at=row.due_at, payload=page))
+        row.payload = pages[0]
+        await session.commit()
+    return pages[0]
+
+
 async def _prepare(notification: OwnerNotification, worker_id: str) -> tuple[int | None, bool, int | None]:
     async with session_factory() as session:
         row = await session.get(OwnerNotification, notification.id, with_for_update=True, populate_existing=True)
@@ -153,7 +234,9 @@ async def process_one() -> bool:
             await _cleanup(pending)
         return False
     notification, telegram_id = claimed
-    payload = dict(notification.payload)
+    payload = await _announcement_payload(notification)
+    if payload is None:
+        return True
     if notification.dedupe_key.startswith("wallet:") and notification.dedupe_key.endswith(":created"):
         # Old queued creation notices are superseded by the invoice control screen.
         async with session_factory() as session:
