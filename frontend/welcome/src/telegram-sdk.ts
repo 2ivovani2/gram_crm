@@ -1,4 +1,4 @@
-/** Load Telegram without letting an unavailable third-party host block HTML parsing. */
+/** Keep Telegram startup on the same origin as the Mini App. */
 export async function loadTelegramSdk(timeoutMs = 8000): Promise<void> {
   if (window.Telegram?.WebApp) return;
   const parameters = new URLSearchParams(location.hash.slice(1));
@@ -17,7 +17,7 @@ export async function loadTelegramSdk(timeoutMs = 8000): Promise<void> {
     const unavailable = () => new Error("Не удалось подключиться к Telegram. Проверьте соединение и повторите запуск Mini App. Ваши настройки сохранены.");
     const timer = window.setTimeout(() => finish(unavailable()), timeoutMs);
     script.async = true;
-    script.src = "https://telegram.org/js/telegram-web-app.js?63";
+    script.src = new URL("./vendor/telegram-web-app.js", import.meta.url).href;
     script.onload = () => finish(window.Telegram?.WebApp ? undefined : unavailable());
     script.onerror = () => finish(unavailable());
     document.head.append(script);

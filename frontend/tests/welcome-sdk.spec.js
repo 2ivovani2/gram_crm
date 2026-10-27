@@ -11,21 +11,42 @@ test("outside Telegram does not depend on the external SDK",async({page})=>{
   expect(sdkRequests).toBe(0);
 });
 
+test("blocked third-party hosts do not block native Telegram readiness or sign-in", async ({page}) => {
+  let sessionRequests=0, externalRequests=0;
+  await page.addInitScript(()=>{
+    window.nativeReadyCalls=0;
+    window.TelegramWebviewProxy={postEvent(event){if(event==="web_app_ready")window.nativeReadyCalls++;}};
+  });
+  for(const host of ["fonts.googleapis.com","fonts.gstatic.com","telegram.org"]){
+    await page.route(`https://${host}/**`,route=>{externalRequests++;return route.abort();});
+  }
+  await page.route("**/api/v1/public-config",r=>r.fulfill({json:{interface_bot_username:"GramlyHelloBot"}}));
+  await page.route("**/api/v1/session/telegram",r=>{
+    sessionRequests++;
+    return r.fulfill({status:401,json:{detail:"Synthetic session rejected"}});
+  });
+  await page.goto(`${process.env.WELCOME_CATALOG_TEST_URL}/app.html#tgWebAppData=synthetic&tgWebAppVersion=8.0&tgWebAppPlatform=ios`,{waitUntil:"commit"});
+  await expect(page.getByText("Synthetic session rejected",{exact:true})).toBeVisible({timeout:3000});
+  expect(sessionRequests).toBeGreaterThan(0);
+  expect(await page.evaluate(()=>window.nativeReadyCalls)).toBeGreaterThan(0);
+  expect(externalRequests).toBe(0);
+});
+
 test("hung Telegram SDK ends with an actionable error, not endless loading",async({page})=>{
-  await page.route("https://telegram.org/js/**",()=>{});
+  await page.route("**/telegram-web-app*.js*",()=>{});
   await page.goto(`${process.env.WELCOME_CATALOG_TEST_URL}/app.html#tgWebAppVersion=8.0`,{waitUntil:"domcontentloaded"});
   await expect(page.getByRole("heading",{name:"Telegram не отвечает."})).toBeVisible({timeout:12000});
   await expect(page.getByRole("button",{name:"Повторить",exact:true})).toBeVisible();
 });
 
 test("failed Telegram SDK is not mistaken for opening outside Telegram",async({page})=>{
-  await page.route("https://telegram.org/js/**",route=>route.abort());
+  await page.route("**/telegram-web-app*.js*",route=>route.abort());
   await page.goto(`${process.env.WELCOME_CATALOG_TEST_URL}/app.html#tgWebAppData=test`,{waitUntil:"domcontentloaded"});
   await expect(page.getByRole("heading",{name:"Telegram не отвечает."})).toBeVisible();
 });
 
 test("loaded Telegram SDK reaches server-side session validation",async({page})=>{
-  await page.route("https://telegram.org/js/**",route=>route.fulfill({contentType:"application/javascript",body:'window.Telegram={WebApp:{initData:"test-only",ready(){},expand(){}}};'}));
+  await page.route("**/telegram-web-app*.js*",route=>route.fulfill({contentType:"application/javascript",body:'window.Telegram={WebApp:{initData:"test-only",ready(){},expand(){}}};'}));
   await page.route("**/api/v1/public-config",route=>route.fulfill({json:{interface_bot_username:"GramlyHelloBot"}}));
   let validated=false;
   await page.route("**/api/v1/session/telegram",route=>{validated=true;return route.fulfill({status:401,json:{detail:"Test session rejected"}});});
