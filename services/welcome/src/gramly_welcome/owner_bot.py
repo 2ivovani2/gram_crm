@@ -3551,7 +3551,7 @@ def _checkout_offer_details(payment: Payment, *, method: str) -> str:
     private = payment.offer == "private_weekly"
     amount = snapshot.get("amount", payment.amount_rub) if method == "crypto_pay" else payment.original_amount
     currency = str(snapshot.get("fiat", "RUB")) if method == "crypto_pay" else "XTR"
-    symbol = {"RUB": "₽", "USD": "$", "XTR": "⭐"}.get(currency, currency)
+    symbol = {"RUB": "₽", "USD": "$", "XTR": "Stars"}.get(currency, currency)
     title = "Business+" if private else "Business"
     result = f"<b>{title} · {payment.period_days} дней</b>\nСтоимость: <b>{_subscription_amount(amount)} {html.escape(symbol)}</b>."
     discount = int(snapshot.get("discount_percent", BUSINESS_DISCOUNTS.get(payment.period_days // 30, 0))) if not private else 0
@@ -3587,7 +3587,7 @@ async def subscription_menu(message: Message, owner: Owner) -> None:
             period_rows = []
             label = f"{months} мес."
             if stars_enabled and payment_method_ready(plan, "telegram_stars"):
-                period_rows.append(owner_button(text=f"{label} · {quote['xtr']} ⭐", callback_data=f"pay:stars:{months}"))
+                period_rows.append(owner_button(text=f"{label} · {quote['xtr']} Stars", callback_data=f"pay:stars:{months}"))
             if crypto_enabled and payment_method_ready(plan, "crypto_pay"):
                 period_rows.append(owner_button(text=f"{label} · {_subscription_amount(quote['rub'])} ₽", callback_data=f"pay:crypto:{months}"))
 
@@ -3626,7 +3626,7 @@ async def subscription_menu(message: Message, owner: Owner) -> None:
         message,
         "💎 <b>Подписка</b>\n\n"
         f"{status_text}\n\n"
-        + ("Выберите срок Business.\n⭐ — Telegram Stars · ₽ — Crypto Pay." if rows else "Оплата сейчас недоступна. Попробуйте позже.")
+        + ("Выберите срок Business.\nStars — Telegram Stars · ₽ — Crypto Pay." if rows else "Оплата сейчас недоступна. Попробуйте позже.")
         + ("\n\nBusiness+ · $15 за 7 дней: все возможности Business и настройка приветственного бота и цепочки менеджером. Продление вручную." if private_enabled and crypto_enabled else ""),
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[*rows, _home_row()]),
     )
@@ -3758,7 +3758,7 @@ async def pay_stars(callback: CallbackQuery, owner: Owner) -> None:
         operation_key=f"payment:{payment.id}",
         reply_markup=InlineKeyboardMarkup(
             inline_keyboard=[
-                [owner_button(text=f"Оплатить {_subscription_amount(payment.original_amount)} ⭐", url=invoice_url)],
+                [owner_button(text=f"Оплатить {_subscription_amount(payment.original_amount)} Stars", url=invoice_url)],
                 [owner_button(text="↩️ К способам оплаты", callback_data="menu:subscription")],
             ]
         ),

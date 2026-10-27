@@ -142,6 +142,8 @@ def owner_screen_text(text: str) -> str:
     elif text.startswith(("Готово", "Сохранено", "Каналы подключены", "Оплата подтверждена")):
         key = "success"
     first, separator, rest = text.partition("\n")
+    first = button_label(first)
+    text = first + separator + rest
     if "<b>" not in first and "<blockquote" not in first:
         if len(first) <= 110:
             text = f"<b>{first}</b>" + (separator + rest if separator else "")

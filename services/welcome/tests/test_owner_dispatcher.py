@@ -545,7 +545,7 @@ def test_checkout_copy_discloses_frozen_amount_discount_term_and_renewal(
             "discount_percent": discount, "recurring": recurring})
     text = owner_bot._checkout_offer_details(payment, method=method)
     assert f"{months * 30} дней" in text
-    assert ("321 ⭐" if method == "telegram_stars" else "4273,8 ₽") in text
+    assert ("321 Stars" if method == "telegram_stars" else "4273,8 ₽") in text
     if discount:
         assert f"Скидка {discount}% уже учтена" in text
     if method == "telegram_stars" and recurring:

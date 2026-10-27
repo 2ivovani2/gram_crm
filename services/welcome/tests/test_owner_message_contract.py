@@ -146,3 +146,20 @@ async def test_ambiguous_invoice_still_tracks_its_operation(monkeypatch: pytest.
     monkeypatch.setattr(wallet_bot, "send", sender)
     assert await wallet_bot.invoice(cast(Any, object()), Owner(id=1), "3", "key")
     assert sender.call_args.kwargs["operation_key"] == "wallet:operation-1"
+
+
+
+def test_stars_currency_stays_readable_when_emoji_decoration_is_removed() -> None:
+    from decimal import Decimal
+
+    from gramly_welcome.models import Payment
+    from gramly_welcome.owner_bot import _checkout_offer_details, owner_button
+
+    payment = Payment(offer="business", period_days=30, original_amount=Decimal(101), original_currency="XTR",
+        purchase_snapshot={"xtr": 101, "recurring": True})
+    text = _checkout_offer_details(payment, method="telegram_stars")
+    assert "Stars" in text and "⭐" not in text
+    button = owner_button(text="Оплатить 101 Stars", callback_data="pay:stars:1")
+    assert button.text == "Оплатить 101 Stars" and button.icon_custom_emoji_id
+    formatted = owner_screen_text("⭐ <b>Счёт Telegram Stars</b>\n\nСтоимость: 101 Stars")
+    assert "⭐" not in formatted and formatted.count("<tg-emoji") == 1
