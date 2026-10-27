@@ -1,0 +1,29 @@
+{
+  "retrieved_at": "2026-10-27",
+  "retrieval": "21st MCP, free quota2/2 consumed",
+  "license_notes": "sources/LICENSE-NOTICES.md",
+  "components": [
+    {
+      "name": "Hero Section with Cards",
+      "catalog_id": 31460,
+      "author": "ScrollX UI",
+      "listing": "https://21st.dev/@scrollxui/components/hero-with-cards",
+      "source": "sources/hero-with-cards.tsx.txt",
+      "adaptation": "Fan geometry, staggered entrance and rotated cards translated to server-rendered product cards and installed GSAP. Existing Gramly actions replace OrbButton; no Motion/React runtime added to landing.",
+      "sha256": "bdbebfe85004a934004c18f903738d82a5ba4dfab0001f16208c572e8a7e25f4"
+    },
+    {
+      "name": "Trigger to Action",
+      "catalog_id": 22041,
+      "author": "uğur sözen / Beste UI",
+      "listing": "https://21st.dev/@ziegfiroyt/components/automation1",
+      "source": "sources/trigger-to-action.tsx.txt",
+      "adaptation": "When/Then rows and connector become ScenarioRecipe shared by cards and form. Real scenario/channel data and existing WorkspaceIcon replace vendor integrations; no lucide dependency added.",
+      "sha256": "2f27a961f5ec0fabc7eedbba2d02153263de9dab2ae9bf1d94b19b81e6d44149"
+    }
+  ],
+  "backlog": [
+    "Timeline",
+    "Edit Tool"
+  ]
+}

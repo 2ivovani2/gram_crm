@@ -500,3 +500,41 @@ test("scenario validation keeps an unnamed draft instead of sending it", async (
   await expect(page.getByRole("alert")).toContainText("Укажите название");
   expect(writes).toBe(0);
 });
+
+
+for (const theme of ["light", "dark"]) {
+  test(`four scenario recipes use real data and live form preview in ${theme}`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 });
+    await ownerSetup(page, { theme });
+    const types = ["idle", "join_request", "joined", "text"];
+    const scenarios = types.map((trigger, index) => ({
+      id: 40 + index, flow_id: 1000 + index, bot_id: 8, revision: 1,
+      name: `Цепочка ${index + 1}`, trigger, channel_id: trigger === "joined" || trigger === "join_request" ? 10 : null,
+      idle_seconds: 3600, repeat: true, continue_after_subscription: false, enabled: true, availability_error: "",
+    }));
+    await page.route("**/api/v1/bots/8/scenarios", route => route.fulfill({ json: {
+      enabled: true, scenarios, channels: [{ id: 10, title: "Наш канал с длинным названием" }],
+    }}));
+    await enter(page, "Сценарии");
+    const cards = page.locator(".scenario-card");
+    await expect(cards).toHaveCount(4);
+    for (let index = 0; index < 4; index++) {
+      await expect(cards.nth(index).locator(".scenario-recipe")).toContainText(`Цепочка ${index + 1}`);
+      await expect(cards.nth(index).locator(".scenario-recipe")).toContainText("Когда");
+      await expect(cards.nth(index).locator(".scenario-recipe")).toContainText("Тогда");
+    }
+    await expect(cards.nth(1)).toContainText("Наш канал с длинным названием");
+    await expect(cards.nth(2)).toContainText("Наш канал с длинным названием");
+    await cards.nth(0).getByRole("button", { name: "Настройки", exact: true }).click();
+    await page.getByLabel("Название сценария", { exact: true }).fill("Вечернее знакомство");
+    const preview = page.locator("form .scenario-recipe");
+    await expect(preview).toContainText("Вечернее знакомство");
+    for (const type of types) {
+      await page.getByRole("combobox", { name: "Событие запуска", exact: true }).selectOption(type);
+      if (type === "joined" || type === "join_request")
+        await page.getByRole("combobox", { name: /^Канал события/ }).selectOption("10");
+      await expect(preview).toContainText(type === "text" ? "Новое личное текстовое сообщение" : type === "idle" ? "Через" : "Наш канал с длинным названием");
+    }
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+  });
+}

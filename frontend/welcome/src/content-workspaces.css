@@ -211,30 +211,32 @@
   flex-direction: column;
   gap: 12px;
 }
-.mini-app .scenario-route {
+.mini-app .scenario-recipe {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 20px minmax(0, 1fr);
-  gap: 12px;
-  align-items: center;
-  padding: 16px 0;
-  border-block: 1px solid var(--app-separator);
+  gap: 6px;
+  min-width: 0;
 }
-.mini-app .scenario-route > span {
-  display: grid;
-  justify-items: start;
-  gap: 8px;
-  font-size: 13px;
-  line-height: 1.45;
+.mini-app .scenario-recipe__row {
+  display: flex;
+  align-items: flex-start;
+  gap: 14px;
+  padding: 18px;
+  border: 1px solid var(--app-separator);
+  border-radius: 16px;
+  background: var(--app-surface);
 }
-.mini-app .scenario-route > span > svg {
-  width: 22px;
-  height: 22px;
-  color: var(--acid);
+.mini-app .scenario-recipe__row > div { min-width: 0; overflow-wrap: anywhere; }
+.mini-app .scenario-recipe__icon {
+  display: grid; place-items: center; flex: 0 0 40px; width: 40px; height: 40px;
+  border: 1px solid var(--app-separator); border-radius: 12px; color: var(--app-text);
 }
-.mini-app .scenario-route small {
-  color: var(--app-muted);
-  font-size: 11px;
-}
+.mini-app .scenario-recipe__icon svg { width: 20px; height: 20px; }
+.mini-app .scenario-recipe__row--action .scenario-recipe__icon { background: var(--gramly-lime); color: var(--gramly-ink); border-color: transparent; }
+.mini-app .scenario-recipe small { display: block; color: var(--app-muted); font-size: 10px; line-height: 1.5; text-transform: uppercase; letter-spacing: .09em; }
+.mini-app .scenario-recipe strong { display: block; font-size: 14px; line-height: 1.6; margin-top: 3px; }
+.mini-app .scenario-recipe p { margin: 4px 0 0; font-size: 12px; line-height: 1.6; color: var(--app-muted); }
+.mini-app .scenario-recipe__connector { display: grid; place-items: center; justify-self: center; width: 28px; height: 28px; border: 1px solid var(--app-separator); border-radius: 50%; color: var(--app-muted); }
+.mini-app .feature-config > .scenario-recipe { margin-block: 24px; }
 .mini-app .scenario-card > footer,
 .mini-app .setup-flow-card > footer {
   margin-top: auto;

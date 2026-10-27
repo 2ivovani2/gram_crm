@@ -52,6 +52,26 @@ export function scenarioProblem(value: ScenarioValues): string {
   return "";
 }
 
+// Trigger to Action by uğur sözen (21st / Beste, MIT), adapted to Gramly data and icons.
+export function ScenarioRecipe({ value, channels }: { value: ScenarioValues; channels: ChannelChoice[] }) {
+  const channel = channels.find((item) => item.id === value.channel_id)?.title;
+  const detail = value.trigger === "idle" ? `Через ${delayLabel(value.idle_seconds)}`
+    : value.channel_id ? channel || "Канал недоступен" : value.trigger === "text" ? "Новое личное текстовое сообщение" : "Выберите канал события";
+  return (
+    <div className="scenario-recipe" aria-label="Событие и действие сценария">
+      <div className="scenario-recipe__row">
+        <span className="scenario-recipe__icon"><WorkspaceIcon name={value.trigger === "text" ? "message" : value.trigger === "idle" ? "spark" : "people"} /></span>
+        <div><small>Когда</small><strong>{triggerNames[value.trigger]}</strong><p>{detail}</p></div>
+      </div>
+      <span className="scenario-recipe__connector" aria-hidden="true">↓</span>
+      <div className="scenario-recipe__row scenario-recipe__row--action">
+        <span className="scenario-recipe__icon"><WorkspaceIcon name="send" /></span>
+        <div><small>Тогда</small><strong>{value.name.trim() || "Новая цепочка"}</strong><p>Запустить цепочку сообщений</p></div>
+      </div>
+    </div>
+  );
+}
+
 export function ScenarioFields({
   value,
   onChange,
@@ -213,6 +233,7 @@ function ScenarioForm({
           {problem || error}
         </p>
       )}
+      <ScenarioRecipe value={value} channels={channels} />
       <fieldset disabled={busy}>
         <ScenarioFields
           value={value}
@@ -464,26 +485,7 @@ export function ScenariosPage({
                       </span>
                       <h3>{item.name}</h3>
                     </header>
-                    <div className="scenario-route">
-                      <span>
-                        <WorkspaceIcon name="spark" />
-                        {triggerNames[item.trigger]}
-                        {item.trigger === "idle" && (
-                          <small>Через {delayLabel(item.idle_seconds)}</small>
-                        )}
-                        {item.channel_id && (
-                          <small>
-                            {data.channels.find((c) => c.id === item.channel_id)
-                              ?.title || "Выберите канал"}
-                          </small>
-                        )}
-                      </span>
-                      <span aria-hidden="true">→</span>
-                      <span>
-                        <WorkspaceIcon name="message" />
-                        Цепочка сообщений
-                      </span>
-                    </div>
+                    <ScenarioRecipe value={item} channels={data.channels} />
                     {item.availability_error && (
                       <p className="composer-error" role="status">
                         {item.availability_error}

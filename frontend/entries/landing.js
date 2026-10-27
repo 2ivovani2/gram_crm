@@ -1,10 +1,8 @@
 import "../styles/landing.css";
-import { initMarketingAccordion, initProductDemo, initSpotlightCards } from "../ui/marketing-components.js";
+import { initMarketingAccordion } from "../ui/marketing-components.js";
 import { initLandingMotion } from "../motion/landing-motion.js";
 
-initProductDemo();
 initMarketingAccordion();
-initSpotlightCards();
 const nav = document.querySelector("[data-landing-nav]");
 const toggle = document.querySelector("[data-nav-toggle]");
 const links = document.querySelector("[data-nav-links]");
@@ -84,4 +82,23 @@ if (offers.length) selectPeriod(offers[0].dataset.priceOffer);
 periods?.addEventListener("click", (event) => {
   const button = event.target.closest("[data-price-months]");
   if (button && periods.contains(button)) selectPeriod(button.dataset.priceMonths);
+});
+
+// The sample only swaps illustrative copy; it never sends Telegram messages.
+const example = document.querySelector("[data-hello-demo]");
+const exampleSteps = {
+  intro: ["Рады<br>знакомству", "Привет, <mark>Мария</mark>!<br>Теперь вы часть нашего канала.", "Вот главное, с чего стоит начать.", "Сразу после заявки · пример приветствия"],
+  guide: ["Начните<br>с главного", "Мария, собрали полезное в одном месте.", "Рубрики, лучшие материалы и ответы на частые вопросы.", "Через 15 минут · пример следующего сообщения"],
+  contact: ["Останемся<br>на связи", "Как вам первые материалы, <mark>Мария</mark>?", "Если остались вопросы — напишите нам. Мы рядом.", "Через 1 день · пример следующего сообщения"],
+};
+example?.querySelectorAll("[data-example-step]").forEach((button) => {
+  button.addEventListener("click", () => {
+    const values = exampleSteps[button.dataset.exampleStep];
+    if (!values) return;
+    example.querySelectorAll("[data-example-step]").forEach((item) => item.setAttribute("aria-pressed", String(item === button)));
+    example.querySelector(".m-message__media > span").innerHTML = values[0];
+    example.querySelector(".m-message > p").innerHTML = values[1];
+    example.querySelector(".m-message blockquote").textContent = values[2];
+    example.querySelector("[data-example-caption]").textContent = values[3];
+  });
 });
