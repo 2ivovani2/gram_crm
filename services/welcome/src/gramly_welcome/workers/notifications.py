@@ -29,7 +29,7 @@ from ..bot_ui import (
 )
 from ..config import get_settings
 from ..db import session_factory
-from ..learning import claim_notification, finish_notification
+from ..learning import WALLET_NOTICE_EVENTS, claim_notification, finish_notification
 from ..metrics import OWNER_NOTIFICATIONS, WORKER_ACTIVE
 from ..models import OwnerNotification
 from ..owner_bot import interface_bot
@@ -37,6 +37,7 @@ from ..owner_reply import register_notification_screen
 
 logger = logging.getLogger(__name__)
 WORKER_ID = f"{os.getenv('HOSTNAME', 'local')}:{uuid.uuid4().hex[:8]}"
+_cleanup_cursor = 0
 
 
 def _utf16_length(value: str) -> int:
@@ -77,28 +78,34 @@ def notification_text_and_entities(payload: dict[str, Any], theme: BotUiTheme | 
     return prefix + body, [*entities, *body_entities]
 
 
-async def _prepare(notification: OwnerNotification, worker_id: str) -> tuple[int | None, bool]:
+async def _prepare(notification: OwnerNotification, worker_id: str) -> tuple[int | None, bool, int | None]:
     async with session_factory() as session:
         row = await session.get(OwnerNotification, notification.id, with_for_update=True, populate_existing=True)
         if row is None or row.status != "processing" or row.lease_owner != worker_id or row.attempts != notification.attempts:
-            return None, False
+            return None, False, None
         delivery = dict(row.payload.get("delivery") or {})
         anchor = delivery.get("message_id")
+        retired = delivery.get("retire_message_id")
         if delivery.get("phase") == "sending" and not anchor:
-            return None, False  # Outcome unknown: do not blindly replay an initial send.
+            return None, False, None  # Outcome unknown: do not blindly replay an initial send.
         group = (row.payload.get("ui") or {}).get("receipt_key")
         if not anchor and group:
             previous = await session.scalar(select(OwnerNotification).where(
                 OwnerNotification.owner_id == row.owner_id,
                 OwnerNotification.id < row.id,
-                OwnerNotification.payload["ui"]["receipt_key"].astext == group,
+                OwnerNotification.dedupe_key.in_([f"{group}:{event}" for event in WALLET_NOTICE_EVENTS]),
                 OwnerNotification.payload["delivery"]["message_id"].astext.is_not(None),
             ).order_by(OwnerNotification.id.desc()).limit(1))
             if previous is not None:
-                anchor = (previous.payload.get("delivery") or {}).get("message_id")
-        row.payload = {**row.payload, "delivery": {"phase": "sending", "message_id": anchor}}
+                previous_id = (previous.payload.get("delivery") or {}).get("message_id")
+                if (previous.payload.get("ui") or {}).get("temporary") and not (row.payload.get("ui") or {}).get("temporary"):
+                    # Navigation may already be deleting a temporary message; never promote its ID into a receipt.
+                    retired = previous_id
+                else:
+                    anchor = previous_id
+        row.payload = {**row.payload, "delivery": {"phase": "sending", "message_id": anchor, "retire_message_id": retired}}
         await session.commit()
-        return anchor if isinstance(anchor, int) else None, True
+        return anchor if isinstance(anchor, int) else None, True, retired if isinstance(retired, int) else None
 
 
 async def _cleanup(notification_id: int) -> bool:
@@ -113,7 +120,7 @@ async def _cleanup(notification_id: int) -> bool:
     message_id = payload["delivery"].get("message_id")
     if telegram_id is None or not isinstance(message_id, int):
         return False
-    if not await register_notification_screen(interface_bot(), int(telegram_id), message_id, payload.get("ui") or {}):
+    if not await register_notification_screen(interface_bot(), int(telegram_id), message_id, {**(payload.get("ui") or {}), "retire_message_id": payload["delivery"].get("retire_message_id")}):
         return False
     async with session_factory() as session:
         row = await session.get(OwnerNotification, notification_id, with_for_update=True)
@@ -123,16 +130,25 @@ async def _cleanup(notification_id: int) -> bool:
     return True
 
 
+async def _next_cleanup_id() -> int | None:
+    global _cleanup_cursor
+    # Seek through bounded metadata pages; never scan all sent history on an idle tick.
+    async with session_factory() as session:
+        rows = (await session.execute(select(OwnerNotification.id,
+            OwnerNotification.payload["delivery"]["cleanup_pending"].as_boolean()).where(
+                OwnerNotification.id > _cleanup_cursor,
+            ).order_by(OwnerNotification.id).limit(100))).all()
+    pending = next((identity for identity, flag in rows if flag is True), None)
+    _cleanup_cursor = pending if pending is not None else rows[-1][0] if len(rows) == 100 else 0
+    return pending
+
+
 async def process_one() -> bool:
     settings = get_settings()
     async with session_factory() as session:
         claimed = await claim_notification(session, WORKER_ID, lease_seconds=settings.lease_seconds)
     if claimed is None:
-        async with session_factory() as session:
-            pending = await session.scalar(select(OwnerNotification.id).where(
-                OwnerNotification.status == "sent",
-                OwnerNotification.payload["delivery"]["cleanup_pending"].as_boolean().is_(True),
-            ).order_by(OwnerNotification.id).limit(1))
+        pending = await _next_cleanup_id()
         if pending is not None:
             await _cleanup(pending)
         return False
@@ -160,9 +176,9 @@ async def process_one() -> bool:
         rows.append([inline_button("Баланс", callback_data="menu:wallet", emoji_key="subscription", theme=theme),
                      inline_button("Подписка", callback_data="menu:subscription", theme=theme)])
     markup = InlineKeyboardMarkup(inline_keyboard=rows) if rows else None
-    anchor, ready = await _prepare(notification, WORKER_ID)
+    anchor, ready, retired = await _prepare(notification, WORKER_ID)
     error = None
-    delivery: dict[str, object] = {"phase": "retry", "message_id": anchor}
+    delivery: dict[str, object] = {"phase": "retry", "message_id": anchor, "retire_message_id": retired}
     if not ready:
         error = "initial_send_outcome_unknown"
     else:
@@ -197,7 +213,7 @@ async def process_one() -> bool:
                         entities=[e for e in entities if e.type != "custom_emoji"], parse_mode=None,
                         reply_markup=plain_markup(markup), request_timeout=15)
                 anchor = sent.message_id
-            delivery = {"phase": "delivered", "message_id": anchor,
+            delivery = {"phase": "delivered", "message_id": anchor, "retire_message_id": retired,
                         "cleanup_pending": bool(ui.get("receipt_key") or ui.get("temporary"))}
         except TelegramRetryAfter:
             error = "telegram_429"

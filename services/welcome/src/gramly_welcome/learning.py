@@ -23,6 +23,7 @@ from .models import (
 )
 
 OPEN_NOTIFICATION_STATUSES = ("pending", "processing", "retry")
+WALLET_NOTICE_EVENTS = ("created", "paid", "active", "review", "expired", "adjusted", "insufficient", "unavailable")
 
 
 @dataclass(frozen=True)
@@ -134,7 +135,10 @@ async def claim_notification(
                     or_(earlier.sequence < OwnerNotification.sequence,
                         and_(earlier.id < OwnerNotification.id,
                              OwnerNotification.payload["ui"]["receipt_key"].astext.is_not(None),
-                             earlier.payload["ui"]["receipt_key"].astext == OwnerNotification.payload["ui"]["receipt_key"].astext)),
+                             earlier.dedupe_key.in_([
+                                 OwnerNotification.payload["ui"]["receipt_key"].astext + ":" + event
+                                 for event in WALLET_NOTICE_EVENTS
+                             ]))),
                     earlier.status.in_(OPEN_NOTIFICATION_STATUSES),
                 )
             ),

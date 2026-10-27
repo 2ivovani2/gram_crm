@@ -60,11 +60,11 @@ async def store(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[Any, int
 
 async def notice(sessions: Any, owner: int, event: str, *, temporary: bool = False) -> int:
     async with sessions() as session:
-        await queue_notice(session, owner_id=owner, key=f"test:{owner}:{event}", title="Баланс USDT", body="Сумма 5.00 USDT",
+        await queue_notice(session, owner_id=owner, key=f"wallet:{owner}:{event}", title="Баланс USDT", body="Сумма 5.00 USDT",
             ui={"receipt_key": f"wallet:{owner}", "event": event, "temporary": temporary})
         await session.commit()
         return int(await session.scalar(select(OwnerNotification.id).where(OwnerNotification.owner_id == owner,
-            OwnerNotification.dedupe_key == f"test:{owner}:{event}")))
+            OwnerNotification.dedupe_key == f"wallet:{owner}:{event}")))
 
 
 @pytest.mark.asyncio
@@ -111,15 +111,15 @@ async def test_late_payment_does_not_delete_other_open_section(store: Any) -> No
 
 
 @pytest.mark.asyncio
-async def test_review_becomes_one_receipt_instead_of_another_send(store: Any) -> None:
+async def test_review_is_replaced_after_one_final_receipt_is_confirmed(store: Any) -> None:
     sessions, owner, actor, client = store
     await notice(sessions, owner, "review", temporary=True)
     assert await notifications.process_one()
     await notice(sessions, owner, "paid")
+    client.send_message.return_value = SimpleNamespace(message_id=901)
     assert await notifications.process_one()
-    assert client.send_message.await_count == 1
-    assert client.edit_message_text.await_count == 1
-    assert client.edit_message_text.call_args.kwargs["message_id"] == 900
+    assert client.send_message.await_count == 2
+    client.edit_message_text.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -201,12 +201,13 @@ async def test_temporary_review_id_is_removed_from_cleanup_when_it_becomes_final
         state = await session.get(OwnerControlState, actor)
         assert state and json.loads(state.storage[key])["retired_preview_ids"] == [900]
     await notice(sessions, owner, "paid")
+    client.send_message.return_value = SimpleNamespace(message_id=901)
     assert await notifications.process_one()
     async with sessions() as session:
         state = await session.get(OwnerControlState, actor)
         assert state and json.loads(state.storage[key])["retired_preview_ids"] == []
-    assert client.send_message.await_count == 1
-    client.delete_message.assert_not_awaited()
+    assert client.send_message.await_count == 2
+    client.delete_message.assert_awaited_once_with(actor, 900, request_timeout=1)
 
 
 @pytest.mark.asyncio
@@ -220,7 +221,7 @@ async def test_deleted_review_gets_one_new_confirmed_receipt(store: Any) -> None
     client.send_message.return_value = SimpleNamespace(message_id=901)
     assert await notifications.process_one()
     assert client.send_message.await_count == 2
-    assert client.edit_message_text.await_count == 1
+    client.edit_message_text.assert_not_awaited()
     assert not await notifications.process_one()
 
 
@@ -253,4 +254,40 @@ async def test_two_operations_keep_two_distinct_receipts(store: Any) -> None:
     client.send_message.return_value = SimpleNamespace(message_id=901)
     assert await notifications.process_one()
     assert client.send_message.await_count == 2
+    client.edit_message_text.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_cleanup_metadata_scan_is_bounded_and_resumes_without_skipping(store: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    sessions, owner, _actor, _client = store
+    async with sessions() as session:
+        rows = [OwnerNotification(owner_id=owner, kind="subscription_change", dedupe_key=f"seek:{owner}:{i}",
+            payload={"delivery": {"cleanup_pending": i == 100}}, status="sent", due_at=datetime.now(UTC))
+            for i in range(103)]
+        session.add_all(rows)
+        await session.commit()
+        start, target, end = rows[0].id, rows[100].id, rows[-1].id
+    monkeypatch.setattr(notifications, "_cleanup_cursor", start - 1)
+    assert await notifications._next_cleanup_id() is None
+    assert notifications._cleanup_cursor == start + 99
+    assert await notifications._next_cleanup_id() == target
+    assert notifications._cleanup_cursor == target
+    assert await notifications._next_cleanup_id() is None
+    assert notifications._cleanup_cursor == 0
+    assert end > target
+
+
+@pytest.mark.asyncio
+async def test_navigation_deleting_old_review_cannot_delete_the_new_receipt(store: Any) -> None:
+    sessions, owner, actor, client = store
+    await notice(sessions, owner, "review", temporary=True)
+    assert await notifications.process_one()
+    await notice(sessions, owner, "paid")
+    async def send_final(*args: Any, **kwargs: Any) -> Any:
+        # An already-started navigation cleanup owns the old temporary ID.
+        await client.delete_message(actor, 900, request_timeout=1)
+        return SimpleNamespace(message_id=901)
+    client.send_message.side_effect = send_final
+    assert await notifications.process_one()
+    assert all(call.args[1] != 901 for call in client.delete_message.await_args_list)
     client.edit_message_text.assert_not_awaited()

@@ -106,12 +106,16 @@ async def register_notification_screen(bot: Bot, actor: int, message_id: int, ui
                     await session.execute(text("SET LOCAL statement_timeout = '2s'"))
                     state = await session.get(OwnerControlState, actor, with_for_update=True)
                     if state is None:
-                        return True
+                        state = OwnerControlState(actor_id=actor, storage={})
+                        session.add(state)
                     values = dict(state.storage)
                     key = f"welcome:owner-ui:{bot.id}:{actor}:{actor}"
                     screen = json.loads(values.get(key) or "{}")
                     receipt = ui.get("receipt_key")
                     retired = list(screen.get("retired_control_ids") or [])
+                    old_notice = ui.get("retire_message_id")
+                    if isinstance(old_notice, int) and old_notice != message_id:
+                        retired.append(old_notice)
                     old_anchor = screen.get("message_id")
                     if receipt and screen.get("operation_key") == receipt:
                         if isinstance(old_anchor, int) and old_anchor != message_id:
@@ -133,7 +137,9 @@ async def register_notification_screen(bot: Bot, actor: int, message_id: int, ui
                     state = await session.get(OwnerControlState, actor, with_for_update=True, populate_existing=True)
                     if state is not None:
                         latest = json.loads(state.storage.get(key) or "{}")
+                        removed = set(screen["retired_control_ids"]) - set(remaining)
                         latest["retired_control_ids"] = remaining
+                        latest["retired_preview_ids"] = [i for i in latest.get("retired_preview_ids", []) if i not in removed]
                         state.storage = {**state.storage, key: json.dumps(latest)}
                 return not remaining
         except Exception:

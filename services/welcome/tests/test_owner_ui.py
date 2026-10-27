@@ -453,3 +453,14 @@ async def test_restored_legacy_keyboard_gets_premium_icons() -> None:
     await ui.display_page(0)
     button = client.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard[0][0]
     assert button.icon_custom_emoji_id and button.text == "Баланс"
+
+
+@pytest.mark.asyncio
+async def test_later_screen_pages_keep_the_premium_heading() -> None:
+    client = bot()
+    ui = OwnerUiSession(client, MemoryRedis(), 11, 11)
+    await ui.render("<b>История операций</b>\n\n" + "Строка истории. " * 600, keyboard())
+    await ui.display_page(1)
+    text = client.edit_message_text.call_args.args[0]
+    assert text.startswith("<tg-emoji") and "<b>История операций</b>" in text
+    assert "Страница 2" in text

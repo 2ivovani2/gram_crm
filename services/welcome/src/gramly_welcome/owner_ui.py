@@ -271,6 +271,9 @@ class OwnerUiSession:
         pages = list(self.data.get("pages") or ["Откройте меню командой /start."])
         index = max(0, min(index, len(pages) - 1))
         text = pages[index]
+        if "<tg-emoji" not in text:
+            title = re.search(r"<b>(.*?)</b>", pages[0])
+            text = owner_screen_text(f"<b>{title.group(1) if title else 'Gramly Hello'}</b>\n\n{text}" if index else text)
         raw_markup = InlineKeyboardMarkup.model_validate(self.data.get("markup") or {"inline_keyboard": []})
         rows = [list(row) for row in raw_markup.inline_keyboard]
         if len(pages) > 1:
