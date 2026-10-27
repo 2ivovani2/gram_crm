@@ -89,7 +89,7 @@ async def invoice(message: Message, owner: Owner, raw: str, key: str) -> bool:
         await send(message, html.escape(str(exc)), [[("К пополнению", "wallet:topup")]])
         return False
     if not op.invoice_url:
-        await send(message, f"Создание счёта №{op.id} пока не подтверждено. Операция сохранена и передана на проверку; повторно платить не нужно.", [[("История", "wallet:history:all:0")]])
+        await send(message, f"Создание счёта №{op.id} пока не подтверждено. Операция сохранена и передана на проверку; повторно платить не нужно.", [[("История", "wallet:history:all:0")]], operation_key=f"wallet:{op.id}")
     else:
         await owner_answer(message, f"<b>Счёт на пополнение</b>\n\nСумма: <b>{op.amount:.2f} USDT</b>\n\n<blockquote>Счёт действует 15 минут. Баланс пополнится после подтверждения оплаты.</blockquote>", operation_key=f"wallet:{op.id}", reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [owner_button(text="Оплатить в Crypto Pay", url=op.invoice_url)],
@@ -168,7 +168,7 @@ async def purchase(callback: CallbackQuery, owner: Owner) -> None:
             "Платёж принят и передан администрации на проверку. Повторное списание не требуется." if op.status == "succeeded" else
             "Недостаточно средств. Пополните баланс и оформите покупку снова." if op.error == "insufficient_funds" else
             "Котировка истекла или продление отменено. Откройте подписку заново.")
-        await send(_callback_message(callback), text, [[("Баланс", "menu:wallet"), ("Подписка", "menu:subscription")]])
+        await send(_callback_message(callback), text, [[("Баланс", "menu:wallet"), ("Подписка", "menu:subscription")]], operation_key=f"wallet:{op.id}")
     except (FinanceError, ValueError) as exc:
         await send(_callback_message(callback), html.escape(str(exc)), [[("К балансу", "menu:wallet")]])
     await callback.answer()

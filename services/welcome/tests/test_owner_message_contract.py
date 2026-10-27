@@ -3,7 +3,7 @@ from __future__ import annotations
 import ast
 from collections.abc import AsyncIterator
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from aiogram.types import KeyboardButton, KeyboardButtonRequestChat, ReplyKeyboardMarkup
@@ -125,3 +125,24 @@ def test_receipt_amount_is_bold_without_losing_quote_or_authored_entities() -> N
     raw = text.encode("utf-16-le")
     assert raw[amount.offset*2:(amount.offset+amount.length)*2].decode("utf-16-le") == "+5.00 USDT"
     assert any(e.type == "blockquote" for e in entities)
+
+
+async def test_ambiguous_invoice_still_tracks_its_operation(monkeypatch: pytest.MonkeyPatch) -> None:
+    from contextlib import asynccontextmanager
+    from decimal import Decimal
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from gramly_welcome import wallet, wallet_bot
+    from gramly_welcome.models import Owner
+
+    @asynccontextmanager
+    async def sessions() -> AsyncIterator[Any]:
+        yield object()
+    monkeypatch.setattr(wallet_bot, "independent_session", sessions)
+    monkeypatch.setattr(wallet_bot, "client", lambda: object())
+    monkeypatch.setattr(wallet, "create_top_up", AsyncMock(return_value=SimpleNamespace(id="operation-1", amount=Decimal(3), invoice_url=None)))
+    sender = AsyncMock()
+    monkeypatch.setattr(wallet_bot, "send", sender)
+    assert await wallet_bot.invoice(cast(Any, object()), Owner(id=1), "3", "key")
+    assert sender.call_args.kwargs["operation_key"] == "wallet:operation-1"
