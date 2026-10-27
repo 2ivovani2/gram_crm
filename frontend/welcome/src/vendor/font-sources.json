@@ -1,0 +1,26 @@
+[
+  {
+    "file": "manrope.ttf",
+    "source": "https://raw.githubusercontent.com/google/fonts/main/ofl/manrope/Manrope[wght].ttf",
+    "bytes": 164700,
+    "sha256": "3ae11c49db0455a3cc33e37d380f20fdb8c7f8b41dc07625c177e3d87a9d6ae6"
+  },
+  {
+    "file": "manrope-OFL.txt",
+    "source": "https://raw.githubusercontent.com/google/fonts/main/ofl/manrope/OFL.txt",
+    "bytes": 4387,
+    "sha256": "58172e0c0fac2cda8a37b348164bb55e44b0e69051e557e92b1d3f6910141f7b"
+  },
+  {
+    "file": "onest.ttf",
+    "source": "https://raw.githubusercontent.com/google/fonts/main/ofl/onest/Onest[wght].ttf",
+    "bytes": 193056,
+    "sha256": "966c5c29b4755da84b6854d5c21dd4eaa2420225d0e9874de602de176d4a9f31"
+  },
+  {
+    "file": "onest-OFL.txt",
+    "source": "https://raw.githubusercontent.com/google/fonts/main/ofl/onest/OFL.txt",
+    "bytes": 4384,
+    "sha256": "071195d8806e226faeee60259c28ca67b458227af5195a73f5cfcab06e3003bc"
+  }
+]
