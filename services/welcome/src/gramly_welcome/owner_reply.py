@@ -16,16 +16,16 @@ from typing import Any
 
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
-from aiogram.types import InlineKeyboardMarkup, ReplyKeyboardMarkup
+from aiogram.types import InlineKeyboardMarkup, ReplyKeyboardMarkup, ReplyKeyboardRemove
 from sqlalchemy import and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .bot_ui import plain_markup, plain_text
+from .bot_ui import plain_markup, plain_reply_markup, plain_text
 from .db import owner_engine
 from .metrics import OWNER_REPLIES, OWNER_RESPONSE_LATENCY, RESPONSE_STAGE_DURATION
 from .models import InboxEvent, OwnerControlState, OwnerReply
 from .owner_actions import ACTOR_LOCK
-from .owner_ui import cleanup_owner_inputs
+from .owner_ui import cleanup_owner_inputs, owner_screen_text
 
 logger = logging.getLogger(__name__)
 
@@ -66,6 +66,16 @@ async def cleanup_delivered_screen(bot: Bot, actor: int, key: str, anchor: int, 
         fields = ("input_ids", "retired_preview_ids", "retired_control_ids")
         ids = list(dict.fromkeys(item for field in fields for item in screen.get(field, [])
                                  if isinstance(item, int) and item != anchor))
+        remove_keyboard = bool(screen.get("remove_keyboard"))
+    keyboard_notice = None
+    if remove_keyboard:
+        notice = owner_screen_text("Выбор канала закрыт.")
+        try:
+            sent = await bot.send_message(chat_id, notice, reply_markup=ReplyKeyboardRemove(), request_timeout=3)
+        except TelegramBadRequest:
+            sent = await bot.send_message(chat_id, plain_text(notice), reply_markup=ReplyKeyboardRemove(), request_timeout=3)
+        keyboard_notice = sent.message_id
+        ids.append(keyboard_notice)
     remaining = set(await cleanup_owner_inputs(bot, chat_id, ids))
     removed = set(ids) - remaining
     async with AsyncSession(owner_engine(), expire_on_commit=False) as session, session.begin():
@@ -74,9 +84,73 @@ async def cleanup_delivered_screen(bot: Bot, actor: int, key: str, anchor: int, 
         state = await session.get(OwnerControlState, actor, with_for_update=True)
         if state is None or state.revision != revision or state.storage.get(key) != raw:
             return  # New navigation owns its state; retained intent is harmless.
+        if remove_keyboard:
+            screen.pop("remove_keyboard", None)
+            if keyboard_notice in remaining:
+                screen["retired_control_ids"] = [*screen.get("retired_control_ids", []), keyboard_notice]
         for field in fields:
             screen[field] = [item for item in screen.get(field, []) if item not in removed and item != anchor]
         state.storage = {**state.storage, key: json.dumps(screen)}
+
+
+async def register_notification_screen(bot: Bot, actor: int, message_id: int, ui: dict[str, Any]) -> bool:
+    async with owner_engine().connect() as connection:
+        locked = False
+        try:
+            locked = bool(await connection.scalar(text(f"SELECT pg_try_advisory_lock({ACTOR_LOCK})"), {"actor": actor}))
+            await connection.commit()
+            if not locked:
+                return False
+            async with AsyncSession(bind=connection, expire_on_commit=False) as session:
+                async with session.begin():
+                    await session.execute(text("SET LOCAL statement_timeout = '2s'"))
+                    state = await session.get(OwnerControlState, actor, with_for_update=True)
+                    if state is None:
+                        state = OwnerControlState(actor_id=actor, storage={})
+                        session.add(state)
+                    values = dict(state.storage)
+                    key = f"welcome:owner-ui:{bot.id}:{actor}:{actor}"
+                    screen = json.loads(values.get(key) or "{}")
+                    receipt = ui.get("receipt_key")
+                    retired = list(screen.get("retired_control_ids") or [])
+                    old_notice = ui.get("retire_message_id")
+                    if isinstance(old_notice, int) and old_notice != message_id:
+                        retired.append(old_notice)
+                    old_anchor = screen.get("message_id")
+                    if receipt and screen.get("operation_key") == receipt:
+                        if isinstance(old_anchor, int) and old_anchor != message_id:
+                            retired.append(old_anchor)
+                        screen.pop("message_id", None)
+                        screen.pop("operation_key", None)
+                        screen["actions"] = {}
+                        state.revision += 1  # Fence a pending, not-yet-delivered invoice screen too.
+                    for field in ("retired_preview_ids", "input_ids", "retired_control_ids"):
+                        screen[field] = [i for i in screen.get(field, []) if i != message_id]
+                    if ui.get("temporary"):
+                        screen["retired_preview_ids"] = list(dict.fromkeys([*screen["retired_preview_ids"], message_id]))
+                    screen["retired_control_ids"] = list(dict.fromkeys(i for i in retired if i != message_id))
+                    values[key] = json.dumps(screen)
+                    state.storage = values
+                # Receipt is committed/delivered before obsolete invoice deletion, with no financial transaction.
+                remaining = await cleanup_owner_inputs(bot, actor, screen["retired_control_ids"])
+                async with session.begin():
+                    state = await session.get(OwnerControlState, actor, with_for_update=True, populate_existing=True)
+                    if state is not None:
+                        latest = json.loads(state.storage.get(key) or "{}")
+                        removed = set(screen["retired_control_ids"]) - set(remaining)
+                        latest["retired_control_ids"] = remaining
+                        latest["retired_preview_ids"] = [i for i in latest.get("retired_preview_ids", []) if i not in removed]
+                        state.storage = {**state.storage, key: json.dumps(latest)}
+                return not remaining
+        except Exception:
+            logger.warning("Notification screen cleanup deferred")
+            return False
+        finally:
+            if locked:
+                if connection.in_transaction():
+                    await connection.rollback()
+                await connection.execute(text(f"SELECT pg_advisory_unlock({ACTOR_LOCK})"), {"actor": actor})
+                await connection.commit()
 
 
 async def _deliver_next_reply(bot: Bot, cleanup: list[tuple[int, str, int, int]]) -> bool:
@@ -175,7 +249,7 @@ async def _deliver_next_reply(bot: Bot, cleanup: list[tuple[int, str, int, int]]
                                     plain_text(payload["text"]),
                                     chat_id=payload["chat_id"],
                                     message_id=anchor,
-                                    reply_markup=plain_markup(markup) if isinstance(markup, InlineKeyboardMarkup) else markup,
+                                    reply_markup=plain_markup(markup) if isinstance(markup, InlineKeyboardMarkup) else plain_reply_markup(markup),
                                     request_timeout=15,
                                 )
                     if not anchor:
@@ -188,7 +262,7 @@ async def _deliver_next_reply(bot: Bot, cleanup: list[tuple[int, str, int, int]]
                             sent = await bot.send_message(
                                 payload["chat_id"],
                                 plain_text(payload["text"]),
-                                reply_markup=plain_markup(markup) if isinstance(markup, InlineKeyboardMarkup) else markup,
+                                reply_markup=plain_markup(markup) if isinstance(markup, InlineKeyboardMarkup) else plain_reply_markup(markup),
                                 request_timeout=15,
                             )
                         anchor = sent.message_id
@@ -211,6 +285,11 @@ async def _deliver_next_reply(bot: Bot, cleanup: list[tuple[int, str, int, int]]
                         )
                 response_latency = None
                 async with session.begin():
+                    if status == "delivered" and payload.get("picker") and payload.get("storage_key"):
+                        key = payload["storage_key"]
+                        screen = json.loads(state.storage.get(key) or "{}")
+                        screen["picker_ids"] = list(dict.fromkeys([*screen.get("picker_ids", []), anchor]))
+                        state.storage = {**state.storage, key: json.dumps(screen)}
                     if status == "delivered" and not payload.get("notification"):
                         values = dict(state.storage)
                         key = payload["storage_key"]

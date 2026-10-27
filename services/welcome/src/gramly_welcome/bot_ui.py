@@ -5,7 +5,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from aiogram.exceptions import TelegramBadRequest
-from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message, WebAppInfo
+from aiogram.types import InlineKeyboardButton, InlineKeyboardMarkup, Message, ReplyKeyboardMarkup, WebAppInfo
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .models import FeatureFlag
@@ -117,7 +117,7 @@ def infer_emoji_key(text: str, callback_data: str | None = None, url: str | None
         (("cancel", "отмена", "нет"), "error"),
         (("help", "помощ", "совет", "инструк"), "help"),
         (("analytics", "stats", "статист", "аналит"), "analytics"),
-        (("subscription", "pay:", "подпис", "оплат"), "subscription"),
+        (("subscription", "pay:", "подпис", "оплат", "wallet", "баланс", "пополн", "business"), "subscription"),
         (("referral", "партн"), "referral"),
         (("rotation", "ротац"), "rotation"),
         (("request", "заяв"), "requests"),
@@ -197,6 +197,12 @@ def plain_markup(markup: InlineKeyboardMarkup | None) -> InlineKeyboardMarkup | 
             plain_row.append(InlineKeyboardButton(**values))
         rows.append(plain_row)
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def plain_reply_markup(markup: ReplyKeyboardMarkup) -> ReplyKeyboardMarkup:
+    return markup.model_copy(update={"keyboard": [[
+        button.model_copy(update={"icon_custom_emoji_id": None, "style": None}) for button in row
+    ] for row in markup.keyboard]})
 
 
 async def answer_with_ui_fallback(

@@ -205,7 +205,8 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
     monkeypatch.setattr(owner_bot, "ObjectStorage", lambda settings: object())
     mutation = AsyncMock()
     monkeypatch.setattr(owner_bot, "set_step_delay", mutation)
-    monkeypatch.setattr(owner_bot, "settle_stars_payment", AsyncMock())
+    settlement = AsyncMock()
+    monkeypatch.setattr(owner_bot, "settle_stars_payment", settlement)
     async def captcha_setting(_session: Any, *, owner_id: int, bot_id: int, enabled: bool) -> ManagedBot:
         assert owner_id == owner.id and bot_id == managed.id
         managed.audience_captcha_enabled = enabled
@@ -307,8 +308,8 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
     assert await fsm.get_state() is None
     assert state()["message_id"] == anchor
 
-    # A successful payment remains an independent notification, not a new UI
-    # anchor, and doesn't erase another in-progress owner form.
+    # Settlement queues the single receipt; the handler neither sends a second
+    # confirmation nor erases an in-progress owner form.
     await click("chain:step:9:10")
     await click("chain:delay-input:9:10")
     prior_state = await fsm.get_data()
@@ -355,7 +356,8 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
     assert state()["message_id"] == anchor
     assert await fsm.get_data() == prior_state
     assert not membership.called
-    assert any(
+    assert settlement.await_count == 1
+    assert not any(
         isinstance(call, SendMessage) and "Business активирован" in call.text for call in telegram.calls
     )
     assert all(call.message_id == anchor for call in telegram.calls if isinstance(call, EditMessageText))
@@ -389,10 +391,8 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
         ),
     )
     assert state()["message_id"] == anchor
-    assert (
-        sum(isinstance(call, SendMessage) and "Business активирован" in call.text for call in telegram.calls)
-        == 2
-    )
+    assert settlement.await_count == 2
+    assert not any(isinstance(call, SendMessage) and "Business активирован" in call.text for call in telegram.calls)
     await send_text("неизвестный текст")
     assert "Выберите действие" in (telegram.messages[anchor].text or "")
     assert state()["message_id"] == anchor
@@ -545,7 +545,7 @@ def test_checkout_copy_discloses_frozen_amount_discount_term_and_renewal(
             "discount_percent": discount, "recurring": recurring})
     text = owner_bot._checkout_offer_details(payment, method=method)
     assert f"{months * 30} дней" in text
-    assert ("321 ⭐" if method == "telegram_stars" else "4273,8 ₽") in text
+    assert ("321 Stars" if method == "telegram_stars" else "4273,8 ₽") in text
     if discount:
         assert f"Скидка {discount}% уже учтена" in text
     if method == "telegram_stars" and recurring:

@@ -9,12 +9,18 @@ import pytest
 
 @pytest.mark.asyncio
 @pytest.mark.skipif(not os.getenv("WELCOME_TEST_DATABASE_URL"), reason="PostgreSQL required")
-async def test_private_billing_lifecycle() -> None:
+async def test_private_billing_lifecycle(monkeypatch: pytest.MonkeyPatch) -> None:
     path = Path(__file__).resolve().parents[3] / "ops/welcome/private_subscription_smoke.py"
     spec = importlib.util.spec_from_file_location("private_smoke", path)
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    from gramly_welcome import owner_reply
+
+    def global_pool_forbidden() -> None:
+        raise AssertionError("Smoke test escaped its isolated PostgreSQL schema")
+
+    monkeypatch.setattr(owner_reply, "owner_engine", global_pool_forbidden)
     result = await module.check()
     assert result["external_provider_calls"] == 0
 

@@ -200,17 +200,21 @@ async def process_one_reminder() -> bool:
     reminder, telegram_id, bot_names = claimed
     error: str | None = None
     try:
+        from ..private_subscriptions import queue_notice
         affected = ", ".join(bot_names) if bot_names else "подключённые боты"
-        await interface_bot().send_message(
-            telegram_id,
-            "⏳ Подписка GramlyHello Business закончится через "
-            f"{reminder.days_before} дн.\n\n"
-            f"Затронуто: {affected}. После окончания приветствия продолжат работать на Free, "
-            "но в них вернётся реклама, а ротация будет приостановлена. "
-            "Продлите Business в разделе «💎 ПОДПИСКА».",
-        )
-    except TelegramAPIError as exc:
-        error = str(exc)
+        async with session_factory() as session:
+            reminder_owner_id = await session.scalar(select(Owner.id).where(Owner.telegram_id == telegram_id))
+            if reminder_owner_id is None:
+                raise LookupError("Reminder owner unavailable")
+            await queue_notice(session, owner_id=reminder_owner_id, key=f"subscription-reminder:{reminder.id}",
+                title="Скоро продление Business",
+                body=f"Оплаченный срок заканчивается через {reminder.days_before} дн.\n"
+                     f"Боты: {affected}.\nПосле окончания доступ продолжится на Free: реклама вернётся, ротация приостановится.\n"
+                     "Проверьте баланс и условия продления в разделе «Подписка».",
+                ui={"emoji_key": "timer"})
+            await session.commit()
+    except Exception as exc:
+        error = type(exc).__name__
     async with session_factory() as session:
         await finish_reminder(session, reminder.id, error=error)
     BILLING_OPERATIONS.labels("renewal_reminder", "retry" if error else "sent").inc()

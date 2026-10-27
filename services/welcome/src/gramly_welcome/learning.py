@@ -23,6 +23,7 @@ from .models import (
 )
 
 OPEN_NOTIFICATION_STATUSES = ("pending", "processing", "retry")
+WALLET_NOTICE_EVENTS = ("created", "paid", "active", "review", "expired", "adjusted", "insufficient", "unavailable")
 
 
 @dataclass(frozen=True)
@@ -131,7 +132,13 @@ async def claim_notification(
             ~exists(
                 select(earlier.id).where(
                     earlier.owner_id == OwnerNotification.owner_id,
-                    earlier.sequence < OwnerNotification.sequence,
+                    or_(earlier.sequence < OwnerNotification.sequence,
+                        and_(earlier.id < OwnerNotification.id,
+                             OwnerNotification.payload["ui"]["receipt_key"].astext.is_not(None),
+                             earlier.dedupe_key.in_([
+                                 OwnerNotification.payload["ui"]["receipt_key"].astext + ":" + event
+                                 for event in WALLET_NOTICE_EVENTS
+                             ]))),
                     earlier.status.in_(OPEN_NOTIFICATION_STATUSES),
                 )
             ),
@@ -168,6 +175,7 @@ async def finish_notification(
     error: str | None = None,
     now: datetime | None = None,
     max_attempts: int = 8,
+    delivery: dict[str, object] | None = None,
 ) -> None:
     now = now or datetime.now(UTC)
     notification = await session.scalar(
@@ -185,7 +193,12 @@ async def finish_notification(
         return
     notification.lease_owner = None
     notification.lease_expires_at = None
-    if error is None:
+    if delivery is not None:
+        notification.payload = {**notification.payload, "delivery": delivery}
+    if error == "initial_send_outcome_unknown":
+        notification.status = "failed"
+        notification.last_error = error
+    elif error is None:
         notification.status = "sent"
         notification.sent_at = now
         notification.last_error = ""

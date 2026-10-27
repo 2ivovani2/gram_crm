@@ -124,7 +124,7 @@ async def test_announcements_are_durable_without_legacy_onboarding() -> None:
     assert DATABASE_URL is not None
     engine = create_async_engine(DATABASE_URL)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
-    now = datetime.now(UTC)
+    now = datetime(2000, 1, 1, tzinfo=UTC)
     async with sessions() as session:
         owner = Owner(telegram_id=-13001, username="learning-integration")
         announcement = Announcement(

@@ -245,6 +245,7 @@ async def test_payment_notification_is_separate_and_does_not_require_ui_state(
 
     await OwnerUiMiddleware()(handler, event, {})
     assert send.await_count == 1
+    assert "<b>Оплата получена</b>" in send.call_args.args[1]
 
 
 class TextOnly(HTMLParser):
@@ -434,9 +435,32 @@ async def test_durable_action_stages_screen_without_waiting_for_previous_cleanup
         })
     finally:
         current_action.reset(token)
-    assert context.screen and context.screen["text"].endswith("Ready")
+    assert context.screen and "<b>Ready</b>" in context.screen["text"]
     saved = json.loads(redis.values[ui.key])
     assert saved["preview_ids"] == [] and saved["retired_preview_ids"] == [60]
     assert saved["retired_control_ids"] == [61]
     assert saved["input_ids"] == [62, 70]
     client.delete_message.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_restored_legacy_keyboard_gets_premium_icons() -> None:
+    client = bot()
+    ui = OwnerUiSession(client, MemoryRedis(), 11, 11)
+    ui.data.update(message_id=42, pages=["Меню"], markup={"inline_keyboard": [[
+        {"text": "Баланс", "callback_data": "menu:wallet"},
+    ]]})
+    await ui.display_page(0)
+    button = client.edit_message_text.call_args.kwargs["reply_markup"].inline_keyboard[0][0]
+    assert button.icon_custom_emoji_id and button.text == "Баланс"
+
+
+@pytest.mark.asyncio
+async def test_later_screen_pages_keep_the_premium_heading() -> None:
+    client = bot()
+    ui = OwnerUiSession(client, MemoryRedis(), 11, 11)
+    await ui.render("<b>История операций</b>\n\n" + "Строка истории. " * 600, keyboard())
+    await ui.display_page(1)
+    text = client.edit_message_text.call_args.args[0]
+    assert text.startswith("<tg-emoji") and "<b>История операций</b>" in text
+    assert "Страница 2" in text

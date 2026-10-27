@@ -10,6 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 from redis.asyncio import Redis
 
+from gramly_welcome import private_subscriptions
 from gramly_welcome.crypto import TokenKeyring
 from gramly_welcome.metrics import OLDEST_PENDING_AGE, QUEUE_DEPTH, QUEUE_METRICS_UPDATED
 from gramly_welcome.telegram_client import telegram_clients
@@ -36,6 +37,9 @@ class Session:
 
     async def execute(self, _statement: Any) -> None:
         return None
+
+    async def scalar(self, _statement: Any) -> int:
+        return 1
 
 
 @pytest.mark.parametrize("metrics_fail", [False, True])
@@ -117,7 +121,7 @@ async def test_refill_uses_slots_and_rotates_continuously_busy_urgent_queues(
     monkeypatch.setattr(delivery, "session_factory", Session)
     monkeypatch.setattr(delivery, "finalize_due_albums", albums)
     monkeypatch.setattr(delivery, "interface_bot", lambda: SimpleNamespace(send_message=notify_album))
-    monkeypatch.setattr(delivery, "_one_button", lambda *_args: None)
+    monkeypatch.setattr(private_subscriptions, "queue_notice", notify_album)
     monkeypatch.setattr(delivery, "interface_dispatcher", lambda: SimpleNamespace(
         fsm=SimpleNamespace(get_context=lambda **_kwargs: SimpleNamespace(clear=AsyncMock())),
     ))

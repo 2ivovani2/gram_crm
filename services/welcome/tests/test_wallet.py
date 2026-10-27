@@ -327,6 +327,14 @@ async def test_private_wallet_uses_existing_manager_and_shared_renewal_switch(mo
             assert op.amount == Decimal(-15) and op.snapshot["period_days"] == 7
             op = await wallet.pay(session, owner_id, op.id)
             assert op.activation == "active", op.error
+            from gramly_welcome.models import OwnerNotification
+            receipts = list((await session.scalars(select(OwnerNotification).where(
+                OwnerNotification.owner_id == owner_id,
+                OwnerNotification.payload["ui"]["receipt_key"].astext == f"wallet:{op.id}",
+            ))).all())
+            assert len(receipts) == 1 and receipts[0].payload["ui"]["event"] == "active"
+            assert not await session.scalar(select(OwnerNotification.id).where(
+                OwnerNotification.dedupe_key == f"private-paid:{op.payment_id}:client"))
             private = await session.get(PrivateSubscription, owner_id)
             assert private is not None
             assert private.manager_owner_id == owner_id and private.renewal_enabled
