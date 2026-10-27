@@ -21,6 +21,7 @@ from aiogram.exceptions import (
 from prometheus_client import start_http_server
 from redis.asyncio import Redis
 from sqlalchemy import case, func, select, text, update
+from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from ..audience import (
     claim_client_messages,
@@ -484,18 +485,30 @@ async def _process_operation(
     operation_id: int, worker_id: str, settings: Settings, limiter: TelegramRateLimiter,
     storage: ObjectStorage, keyring: TokenKeyring,
 ) -> None:
-    if settings.flow_scenarios_enabled:
-        from ..scenarios import execution_lock
+    started = False
+    try:
+        if settings.flow_scenarios_enabled:
+            from ..scenarios import execution_lock
+            async with session_factory() as session:
+                row = (await session.execute(select(FlowDelivery.bot_id, Contact.telegram_id)
+                    .join(DeliveryOperation, DeliveryOperation.flow_delivery_id == FlowDelivery.id)
+                    .join(Contact, Contact.id == FlowDelivery.contact_id)
+                    .where(DeliveryOperation.id == operation_id))).one_or_none()
+            if row is not None:
+                async with execution_lock(row[0], row[1]):
+                    started = True
+                    await _process_operation_unlocked(operation_id, worker_id, settings, limiter, storage, keyring)
+                return
+        started = True
+        await _process_operation_unlocked(operation_id, worker_id, settings, limiter, storage, keyring)
+    except PoolTimeout as exc:
+        if started:
+            # An in-flight send may have succeeded; never blindly replay it.
+            raise
         async with session_factory() as session:
-            row = (await session.execute(select(FlowDelivery.bot_id, Contact.telegram_id)
-                .join(DeliveryOperation, DeliveryOperation.flow_delivery_id == FlowDelivery.id)
-                .join(Contact, Contact.id == FlowDelivery.contact_id)
-                .where(DeliveryOperation.id == operation_id))).one_or_none()
-        if row is not None:
-            async with execution_lock(row[0], row[1]):
-                await _process_operation_unlocked(operation_id, worker_id, settings, limiter, storage, keyring)
-            return
-    await _process_operation_unlocked(operation_id, worker_id, settings, limiter, storage, keyring)
+            await defer_operation(session, operation_id, worker_id, delay_seconds=1, error="database_capacity")
+        DELIVERY_ATTEMPTS.labels("operation_deferred").inc()
+        logger.warning("Delivery admission deferred class=%s category=connection_pool_timeout", type(exc).__name__)
 
 
 async def _process_operation_unlocked(
@@ -1281,6 +1294,13 @@ async def serve() -> None:
     ]
     queues = [queue for queue in queues if queue[0] in enabled_lanes]
     in_flight: set[asyncio.Task[None]] = set()
+    operation_tasks: set[asyncio.Task[None]] = set()
+    # Each scenario-fenced send holds a direct-primary connection through I/O;
+    # leave one connection for the timer loop instead of leasing work that cannot start.
+    operation_concurrency = (
+        settings.owner_database_pool_size - 1
+        if settings.flow_scenarios_enabled else settings.delivery_concurrency
+    )
     queue_cursors: dict[str, int] = {}
     timers = asyncio.create_task(scenario_timer_loop(stopping)) if "urgent" in enabled_lanes and settings.flow_scenarios_enabled else None
     sampling = asyncio.create_task(delivery_metrics_loop(stopping)) if "urgent" in enabled_lanes else None
@@ -1301,6 +1321,11 @@ async def serve() -> None:
                 available = settings.delivery_concurrency - len(in_flight)
                 if available <= 0:
                     break
+                if model is DeliveryOperation:
+                    operation_tasks.intersection_update(in_flight)
+                    available = min(available, operation_concurrency - len(operation_tasks))
+                    if available <= 0:
+                        continue
                 health.mark("delivery")
                 try:
                     async with session_factory() as session:
@@ -1318,11 +1343,10 @@ async def serve() -> None:
                         queue_cursors[lane] = (lane_models.index(model) + 1) % len(lane_models)
                     for item in items:
                         worked = True
-                        in_flight.add(
-                            asyncio.create_task(
-                                run_leased(handler(item.id), model, item.id, worker_id)
-                            )
-                        )
+                        task = asyncio.create_task(run_leased(handler(item.id), model, item.id, worker_id))
+                        in_flight.add(task)
+                        if model is DeliveryOperation:
+                            operation_tasks.add(task)
                     health.mark("delivery", healthy=True)
                 except Exception as exc:
                     health.mark("delivery", healthy=False)
