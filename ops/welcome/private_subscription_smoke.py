@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from uuid import uuid4
 
-from gramly_welcome import billing, finance, private_subscriptions
+from gramly_welcome import billing, finance, owner_reply, private_subscriptions
 from gramly_welcome.billing_offers import business_quote, stars_invoice_options
 from gramly_welcome.commercial import access_for_owner
 from gramly_welcome.config import get_settings
@@ -190,7 +190,7 @@ async def check() -> dict[str, object]:
                 assert kwargs["is_canceled"] is True
         with patch.object(worker, "session_factory", sessions), patch.object(worker, "interface_bot", return_value=Telegram()):
             assert await worker.process_stars_cancellation("cancel-worker")
-        with patch.object(notifications, "session_factory", sessions), patch.object(notifications, "interface_bot", return_value=Telegram()):
+        with patch.object(notifications, "session_factory", sessions), patch.object(notifications, "interface_bot", return_value=Telegram()), patch.object(owner_reply, "owner_engine", return_value=engine):
             for _ in range(30):
                 if not await notifications.process_one():
                     break
