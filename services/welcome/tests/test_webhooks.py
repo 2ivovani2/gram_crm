@@ -145,10 +145,12 @@ def test_database_outage_returns_503(client: TestClient, monkeypatch: pytest.Mon
     assert response.status_code == 503
 
 
+@pytest.mark.parametrize("source", ["interface", "view", "client"])
 def test_synchronous_commit_timeout_returns_503_and_rolls_back(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch,
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, source: str,
 ) -> None:
     rolled_back = False
+    public_id = uuid.uuid4()
 
     class WaitingSession(FakeSession):
         async def commit(self) -> None:
@@ -164,11 +166,23 @@ def test_synchronous_commit_timeout_returns_503_and_rolls_back(
     async def fake_insert(*_args: object, **_kwargs: object) -> bool:
         return True
 
+    async def fake_bot(*_args: object, **_kwargs: object) -> BotWebhookIdentity:
+        return BotWebhookIdentity(7, public_id, "path-secret", "header-secret")
+
     app.dependency_overrides[session_dependency] = session_override
+    app.dependency_overrides[get_settings] = lambda: Settings(
+        interface_webhook_secret="interface-secret", view_bot_token="123:token", view_webhook_secret="view-secret",
+    )
+    monkeypatch.setattr(api, "find_active_bot", fake_bot)
     monkeypatch.setattr(api, "insert_inbox_event", fake_insert)
     monkeypatch.setattr(api, "WEBHOOK_STORE_TIMEOUT_SECONDS", 0.02)
-    response = client.post("/welcome/webhook/",
-        headers={"X-Telegram-Bot-Api-Secret-Token": "interface-secret"}, json={"update_id": 101})
+    path, secret = {
+        "interface": ("/welcome/webhook/", "interface-secret"),
+        "view": ("/welcome/view/webhook/", "view-secret"),
+        "client": (f"/welcome/client/{public_id}/path-secret/", "header-secret"),
+    }[source]
+    response = client.post(path,
+        headers={"X-Telegram-Bot-Api-Secret-Token": secret}, json={"update_id": 101})
     assert response.status_code == 503 and rolled_back
 
 
@@ -199,3 +213,43 @@ def test_live_probe_does_not_depend_on_database(client: TestClient) -> None:
     response = client.get("/health/live")
     assert response.status_code == 200
     assert response.json() == {"status": "ok"}
+
+
+@pytest.mark.parametrize("lookup_delay,commit_delay", [(0.08, 0), (0.03, 0.03)])
+def test_client_identity_and_commit_share_one_deadline(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, lookup_delay: float, commit_delay: float,
+) -> None:
+    public_id = uuid.uuid4()
+    inserted = False
+    rolled_back = False
+
+    class WaitingSession(FakeSession):
+        async def commit(self) -> None:
+            await asyncio.sleep(commit_delay)
+
+        async def rollback(self) -> None:
+            nonlocal rolled_back
+            rolled_back = True
+
+    async def session_override() -> AsyncIterator[WaitingSession]:
+        yield WaitingSession()
+
+    async def fake_bot(*_args: object, **_kwargs: object) -> BotWebhookIdentity:
+        await asyncio.sleep(lookup_delay)
+        return BotWebhookIdentity(7, public_id, "path-secret", "header-secret")
+
+    async def fake_insert(*_args: object, **_kwargs: object) -> bool:
+        nonlocal inserted
+        inserted = True
+        return True
+
+    app.dependency_overrides[session_dependency] = session_override
+    monkeypatch.setattr(api, "find_active_bot", fake_bot)
+    monkeypatch.setattr(api, "insert_inbox_event", fake_insert)
+    monkeypatch.setattr(api, "WEBHOOK_STORE_TIMEOUT_SECONDS", 0.05)
+    response = client.post(
+        f"/welcome/client/{public_id}/path-secret/",
+        headers={"X-Telegram-Bot-Api-Secret-Token": "header-secret"}, json={"update_id": 102},
+    )
+    assert response.status_code == 503 and rolled_back
+    assert inserted == (lookup_delay < 0.05)

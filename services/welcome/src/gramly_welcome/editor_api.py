@@ -159,7 +159,7 @@ async def editor_document(flow_id: int, owner_id: int, author_telegram_id: int, 
     document["flow"].update(
         bot_id=flow.bot_id,
         bot_username=bot.username,
-        channel_ids=[c.id for c in channels] if flow.assignment_mode == "all" else selected,
+        channel_ids=[c.id for c in channels if flow.assignment_mode == "all" or c.id in selected],
         max_steps=await owner_flow_step_limit(session, owner_id, flow.kind),
         max_files=await owner_flow_attachment_limit(session, owner_id),
     )

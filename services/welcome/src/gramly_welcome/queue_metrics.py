@@ -96,10 +96,11 @@ async def metrics_loop(stopping: asyncio.Event) -> None:
         QUEUE_METRICS_UPDATED.labels(kind)
     try:
         while not stopping.is_set():
-            for sample, budget in ((sample_active, 3), (lambda: sample_terminal(redis), 14)):
+            for sample in (sample_active, lambda: sample_terminal(redis)):
                 try:
-                    async with asyncio.timeout(budget):
-                        await sample()
+                    # Samplers bound their queries; a second deadline can cancel
+                    # asyncpg's connection cleanup while handling the first one.
+                    await sample()
                 except Exception as exc:
                     logger.warning("Queue diagnostics unavailable class=%s", type(exc).__name__)
             try:

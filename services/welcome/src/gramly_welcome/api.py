@@ -4,6 +4,8 @@ import asyncio
 import hmac
 import json
 import uuid
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from time import monotonic
 from typing import Annotated
@@ -126,6 +128,18 @@ def _secret_valid(request: Request, expected: str) -> bool:
     return bool(expected) and hmac.compare_digest(supplied, expected)
 
 
+@asynccontextmanager
+async def _webhook_store(session: AsyncSession) -> AsyncIterator[None]:
+    try:
+        # One deadline includes connection admission, identity lookup and COMMIT.
+        # A timed-out commit remains uncertain; Telegram retries are idempotent.
+        async with asyncio.timeout(WEBHOOK_STORE_TIMEOUT_SECONDS):
+            yield
+    except (SQLAlchemyError, TimeoutError) as exc:
+        await session.rollback()
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Event store unavailable") from exc
+
+
 async def _accept(
     request: Request,
     session: AsyncSession,
@@ -138,22 +152,14 @@ async def _accept(
         update = TelegramUpdate.model_validate(await _bounded_json(request, settings.max_webhook_body_bytes))
     except ValidationError as exc:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "Invalid Telegram update") from exc
-    try:
-        # PostgreSQL's statement timeout does not bound synchronous COMMIT.
-        # A cancelled commit may already exist locally, so Telegram must retry
-        # and the duplicate path must also require synchronous confirmation.
-        async with asyncio.timeout(WEBHOOK_STORE_TIMEOUT_SECONDS):
-            inserted = await insert_inbox_event(
-                session,
-                source_key=source_key,
-                update_id=update.update_id,
-                payload=update.as_payload(),
-                bot_id=bot_id,
-            )
-            await session.commit()
-    except (SQLAlchemyError, TimeoutError) as exc:
-        await session.rollback()
-        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Event store unavailable") from exc
+    inserted = await insert_inbox_event(
+        session,
+        source_key=source_key,
+        update_id=update.update_id,
+        payload=update.as_payload(),
+        bot_id=bot_id,
+    )
+    await session.commit()
     return AcceptedResponse(duplicate=not inserted)
 
 
@@ -170,7 +176,8 @@ async def interface_webhook(
             raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Webhook ingestion is paused")
         if not _secret_valid(request, settings.interface_webhook_secret):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Invalid secret token")
-        response = await _accept(request, session, settings, source_key="interface", bot_id=None)
+        async with _webhook_store(session):
+            response = await _accept(request, session, settings, source_key="interface", bot_id=None)
         result = "duplicate" if response.duplicate else "accepted"
         return response
     except HTTPException as exc:
@@ -193,7 +200,8 @@ async def view_webhook(request: Request, session: SessionDep, settings: Settings
             raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "GramlyView is not configured")
         if not _secret_valid(request, settings.view_webhook_secret):
             raise HTTPException(status.HTTP_403_FORBIDDEN, "Invalid secret token")
-        response = await _accept(request, session, settings, source_key="view", bot_id=None)
+        async with _webhook_store(session):
+            response = await _accept(request, session, settings, source_key="view", bot_id=None)
         result = "duplicate" if response.duplicate else "accepted"
         return response
     except HTTPException as exc:
@@ -217,21 +225,19 @@ async def client_webhook(
     try:
         if not settings.accept_webhooks:
             raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Webhook ingestion is paused")
-        try:
+        async with _webhook_store(session):
             bot = await find_active_bot(session, public_id)
-        except SQLAlchemyError as exc:
-            raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "Event store unavailable") from exc
-        if bot is None or not hmac.compare_digest(path_secret, bot.path_secret):
-            raise HTTPException(status.HTTP_404_NOT_FOUND)
-        if not _secret_valid(request, bot.webhook_secret):
-            raise HTTPException(status.HTTP_403_FORBIDDEN, "Invalid secret token")
-        response = await _accept(
-            request,
-            session,
-            settings,
-            source_key=f"bot:{bot.public_id}",
-            bot_id=bot.id,
-        )
+            if bot is None or not hmac.compare_digest(path_secret, bot.path_secret):
+                raise HTTPException(status.HTTP_404_NOT_FOUND)
+            if not _secret_valid(request, bot.webhook_secret):
+                raise HTTPException(status.HTTP_403_FORBIDDEN, "Invalid secret token")
+            response = await _accept(
+                request,
+                session,
+                settings,
+                source_key=f"bot:{bot.public_id}",
+                bot_id=bot.id,
+            )
         result = "duplicate" if response.duplicate else "accepted"
         return response
     except HTTPException as exc:
