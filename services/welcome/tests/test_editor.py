@@ -361,6 +361,42 @@ async def test_bot_mutations_invalidate_revision_and_parallel_edit_has_one_winne
 
 @PG
 @pytest.mark.asyncio
+@pytest.mark.parametrize("mode", ["selected", "all"])
+async def test_editor_excludes_disconnected_assignments_without_selecting_other_channels(mode: str) -> None:
+    from gramly_welcome.models import FlowChannelAssignment
+
+    async with fixture() as (sessions, user, other, ids):
+        async with sessions() as session, session.begin():
+            flow = await session.get(ContentFlow, ids.flow)
+            assert flow is not None
+            flow.assignment_mode = mode
+            disconnected = Channel(bot_id=flow.bot_id, telegram_id=-99999, title="Disconnected",
+                                   connection_enabled=True, is_active=False, can_invite_users=False)
+            session.add(disconnected)
+            await session.flush()
+            session.add(FlowChannelAssignment(flow_id=flow.id, channel_id=disconnected.id))
+        async with sessions() as session:
+            document = await read_editor(ids.flow, user, session)
+            assert [c["id"] for c in document["channels"]] == [ids.channel]
+            assert document["flow"]["channel_ids"] == ([ids.channel] if mode == "all" else [])
+            expected = document["version"]["edit_revision"]
+        if mode == "selected":
+            async with sessions() as session:
+                with pytest.raises(HTTPException) as invalid:
+                    await launch_editor(ids.version,
+                        LaunchDraft(expected_revision=expected, channel_ids=[disconnected.id]),
+                        user, session, "disconnected-channel")
+                assert invalid.value.status_code == 422
+                assert "каналов" in str(invalid.value.detail)
+            async with sessions() as session:
+                result = await launch_editor(ids.version,
+                    LaunchDraft(expected_revision=expected, channel_ids=[ids.channel]),
+                    user, session, "connected-channel")
+                assert result["status"] == "published" and result["channel_ids"] == [ids.channel]
+
+
+@PG
+@pytest.mark.asyncio
 async def test_launch_rolls_back_assignment_failure_and_publication_failure_then_replays(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

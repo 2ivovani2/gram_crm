@@ -1224,7 +1224,10 @@ async def set_flow_assignments(
             )
         )
         if valid_ids != set(unique_ids):
-            raise ContentValidationError("One or more channels do not belong to this bot")
+            raise ContentValidationError(
+                "Один или несколько выбранных каналов отключены или недоступны этому боту. "
+                "Откройте цепочку заново и выберите доступные каналы."
+            )
         flow.assignment_mode = "selected"
         session.add_all([FlowChannelAssignment(flow_id=flow.id, channel_id=item) for item in unique_ids])
     await session.commit()

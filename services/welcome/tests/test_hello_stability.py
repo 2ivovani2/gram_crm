@@ -119,6 +119,43 @@ async def test_cold_failed_diagnostics_expose_staleness(monkeypatch: pytest.Monk
 
 
 @pytest.mark.asyncio
+async def test_diagnostic_timeout_does_not_cancel_connection_cleanup_twice(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stopping = asyncio.Event()
+    redis = SimpleNamespace(aclose=AsyncMock())
+    timeout = asyncio.timeout
+    second_cancellation = []
+    cleaned = False
+
+    async def sample() -> None:
+        nonlocal cleaned
+        try:
+            async with asyncio.timeout(2.5):
+                try:
+                    await asyncio.sleep(1)
+                finally:
+                    try:
+                        # Model asyncpg graceful close after the query deadline.
+                        await asyncio.sleep(0.02)
+                        cleaned = True
+                    except asyncio.CancelledError:
+                        second_cancellation.append(True)
+                        raise
+        finally:
+            stopping.set()
+
+    monkeypatch.setattr(asyncio, "timeout", lambda seconds: timeout(seconds / 100))
+    monkeypatch.setattr(queue_metrics, "diagnostic_redis", lambda: redis)
+    monkeypatch.setattr(queue_metrics, "sample_active", sample)
+    monkeypatch.setattr(queue_metrics, "sample_terminal", AsyncMock())
+    await queue_metrics.metrics_loop(stopping)
+    assert cleaned
+    assert not second_cancellation
+    redis.aclose.assert_awaited_once()
+
+
+@pytest.mark.asyncio
 async def test_failed_metrics_do_not_block_event_claim(monkeypatch: pytest.MonkeyPatch) -> None:
     claimed = asyncio.Event()
     sampled = asyncio.Event()
