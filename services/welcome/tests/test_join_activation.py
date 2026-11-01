@@ -46,13 +46,10 @@ def test_activation_token_is_bound_to_bot_and_stored_as_digest() -> None:
 
 
 @pytest.mark.asyncio
-async def test_activation_message_falls_back_when_web_app_button_is_rejected(
+async def test_join_captcha_uses_owner_text_and_signed_native_button(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     sent: list[dict[str, object]] = []
-
-    class RejectedWebApp(Exception):
-        pass
 
     class FakeBot:
         def __init__(self, *, token: str, session: object = None) -> None:
@@ -66,11 +63,8 @@ async def test_activation_message_falls_back_when_web_app_button_is_rejected(
 
         async def send_message(self, chat_id: int, text: str, **kwargs: object) -> None:
             sent.append({"chat_id": chat_id, "text": text, **kwargs})
-            if len(sent) == 1:
-                raise RejectedWebApp
 
     monkeypatch.setattr(telegram_delivery, "Bot", FakeBot)
-    monkeypatch.setattr(telegram_delivery, "TelegramBadRequest", RejectedWebApp)
     keyring = TokenKeyring(keys={1: Fernet(Fernet.generate_key())}, current_version=1)
     context = ActivationContext(
         activation=JoinRequestActivation(public_id=uuid.uuid4()),
@@ -79,6 +73,7 @@ async def test_activation_message_falls_back_when_web_app_button_is_rejected(
             public_id=uuid.uuid4(),
             path_secret="path-secret",
             username="customer_bot",
+            audience_captcha_text="Подтвердите <18+>", audience_captcha_button_text="Мне есть 18 лет",
             token_ciphertext=keyring.encrypt("plain-token"),
         ),
         channel=Channel(connection_enabled=True, is_active=True, title="Тестовый канал"),
@@ -89,8 +84,11 @@ async def test_activation_message_falls_back_when_web_app_button_is_rejected(
         context, keyring, activation_base_url="https://hello.gramly.tech/activate"
     )
 
-    assert len(sent) == 2
-    fallback_markup = cast(InlineKeyboardMarkup, sent[1]["reply_markup"])
-    button = fallback_markup.inline_keyboard[0][0]
-    assert button.web_app is None
-    assert button.url is not None and button.url.startswith("https://t.me/customer_bot?start=gramly_")
+    assert len(sent) == 1 and sent[0]["text"] == "Подтвердите <18+>"
+    assert sent[0].get("parse_mode") is None
+    markup = cast(InlineKeyboardMarkup, sent[0]["reply_markup"])
+    button = markup.inline_keyboard[0][0]
+    assert button.web_app is None and button.url is None
+    assert button.text == "Мне есть 18 лет"
+    assert button.callback_data is not None and button.callback_data.startswith("join:")
+    assert len(button.callback_data.encode()) <= 64

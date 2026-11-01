@@ -256,11 +256,11 @@ async def observe_event(session: AsyncSession, bot_id: int, update_id: int, payl
     message, join, member = (payload.get(k) or {} for k in ("message", "chat_join_request", "chat_member"))
     body = str(message.get("text") or "")
     command = body.split(maxsplit=1)[0].split("@", 1)[0].lower() if body else ""
-    if contact.consent_status in {"unsubscribed", "blocked"} or command == "/stop":
+    if contact.consent_status in {"unsubscribed", "blocked"}:
         await _cancel(session, bot, state, "user_stopped")
         state.phase, state.last_update_id = "stopped", update_id
         return
-    if state.phase == "stopped" and command not in {"/subscribe", "/start"}:
+    if state.phase == "stopped" and command != "/start":
         return
     trigger, channel_id = "", None
     if message.get("chat", {}).get("type") == "private":

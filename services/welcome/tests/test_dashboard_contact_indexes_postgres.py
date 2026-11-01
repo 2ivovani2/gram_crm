@@ -22,7 +22,7 @@ from gramly_welcome.models import Base, Contact, ContentFlow, ContentFlowVersion
 @pytest.mark.asyncio
 @pytest.mark.skipif(not os.getenv("WELCOME_TEST_DATABASE_URL"), reason="PostgreSQL required")
 async def test_covering_migration_preserves_exact_metrics_and_avoids_contact_heap() -> None:
-    path = Path(__file__).parents[1] / "alembic/versions/0058_dashboard_contact_indexes.py"
+    path = Path(__file__).parents[1] / "alembic/versions/0067_collected_audience_index.py"
     spec = importlib.util.spec_from_file_location("contact_index_migration", path)
     assert spec and spec.loader
     migration: Any = importlib.util.module_from_spec(spec)
@@ -48,7 +48,7 @@ async def test_covering_migration_preserves_exact_metrics_and_avoids_contact_hea
         async with engine.begin() as connection:
             await connection.execute(text(f'CREATE SCHEMA "{schema}"'))
             await connection.run_sync(Base.metadata.create_all)
-            for name in ("ix_contact_weekly_dashboard", "ix_contact_reachable_dashboard"):
+            for name in ("ix_contact_collected_audience",):
                 await connection.execute(text("DROP INDEX " + name))
         async with sessions() as session, session.begin():
             session.add(Owner(id=1, telegram_id=1))
@@ -78,7 +78,7 @@ async def test_covering_migration_preserves_exact_metrics_and_avoids_contact_hea
         audience = select(func.count(Contact.id), func.count(func.distinct(Contact.telegram_id)),
                           func.count(func.distinct(ManagedBot.owner_id))).join(
             ManagedBot, ManagedBot.id == Contact.bot_id).where(*reachable_contacts())
-        queries = ((audience, "ix_contact_reachable_dashboard"),
+        queries = ((audience, "ix_contact_collected_audience"),
                    (high_activity_owner_ids(now), "ix_contact_weekly_dashboard"))
         async with sessions() as session, session.begin():
             await session.execute(text("SET LOCAL enable_nestloop=off"))

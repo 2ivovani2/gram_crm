@@ -9,22 +9,21 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .audience import (
+    CONSENT_VERSION,
     answer_challenge,
+    captcha_required,
     ensure_audience_challenge,
-    resubscribe,
-    unsubscribe,
     verify_subscribe_token,
 )
 from .bot_diagnostics import record_incident
 from .channel_approval import approval_not_before, approval_settings, channel_approval_enabled
 from .config import get_settings
-from .flow_delivery import assigned_content_flow_timeline, close_temporary_delivery, schedule_content_flow
+from .flow_delivery import close_temporary_delivery, schedule_content_flow
 from .join_activation import (
     activation_token_valid,
     create_or_refresh_activation,
     grant_activation,
     load_activation_context,
-    long_activation_enabled,
 )
 from .join_request_policy import (
     JOIN_REQUEST_MAX_TIMELINE_SECONDS,
@@ -180,7 +179,8 @@ def _telegram_user(payload: dict[str, Any]) -> dict[str, Any] | None:
 
 
 async def _upsert_contact(
-    session: AsyncSession, bot_id: int, user: dict[str, Any], bot_started: bool = False
+    session: AsyncSession, bot_id: int, user: dict[str, Any], bot_started: bool = False,
+    source_channel_id: int | None = None,
 ) -> int:
     statement = (
         insert(Contact)
@@ -194,6 +194,8 @@ async def _upsert_contact(
             bot_started=bot_started,
             delivery_status="live" if bot_started else "unknown",
             personal_dialog_started_at=datetime.now(UTC) if bot_started else None,
+            source_channel_id=source_channel_id,
+            first_seen_at=datetime.now(UTC),
         )
         .on_conflict_do_update(
             constraint="uq_contact_bot_telegram",
@@ -213,6 +215,7 @@ async def _upsert_contact(
                     case((Contact.consent_status == "blocked", "none"), else_=Contact.consent_status)
                     if bot_started else Contact.consent_status
                 ),
+                "source_channel_id": func.coalesce(Contact.source_channel_id, source_channel_id),
                 "last_seen_at": datetime.now(UTC),
             },
         )
@@ -420,9 +423,19 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
     if isinstance(callback, dict):
         contact_id = await _upsert_contact(session, bot.id, user)
         data = str(callback.get("data") or "")
-        if data == "consent:stop":
-            await unsubscribe(session, bot_id=bot.id, contact_id=contact_id)
-        elif data.startswith("consent:"):
+        if data.startswith("join:"):
+            token = data[len("join:"):]
+            try:
+                activation_public_id = uuid.UUID(hex=token.split("_", 1)[0])
+            except ValueError:
+                return
+            context = await load_activation_context(session, public_id=activation_public_id, for_update=True)
+            if (context is not None and context.bot.id == bot.id and context.contact.id == contact_id
+                    and activation_token_valid(context.activation, context.bot, token)):
+                await grant_activation(session, context=context,
+                    event_key=f"join-request-confirmed:{context.request.telegram_update_id}", persistent_write=False)
+            return
+        if data.startswith("consent:"):
             try:
                 _, public_token, answer = data.split(":", 2)
             except ValueError:
@@ -454,13 +467,6 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
             contact_id = await _upsert_contact(session, bot.id, user, bot_started=True)
             text = str(message.get("text") or "").strip()
             parts = text.split(maxsplit=1)
-            if parts and parts[0].split("@", 1)[0].lower() == "/stop":
-                await unsubscribe(session, bot_id=bot.id, contact_id=contact_id)
-                return
-            if parts and parts[0].split("@", 1)[0].lower() == "/subscribe":
-                await resubscribe(session, bot_id=bot.id, contact_id=contact_id)
-                return
-            await ensure_audience_challenge(session, bot=bot, contact_id=contact_id)
             if len(parts) == 2 and parts[0].split("@", 1)[0] == "/start" and parts[1].startswith("sub_"):
                 subscribe_context = verify_subscribe_token(parts[1], bot.path_secret)
                 if subscribe_context is None:
@@ -481,8 +487,11 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
                 if owned_step is not None:
                     await session.execute(update(Contact).where(
                         Contact.id == contact_id, Contact.bot_id == bot.id,
-                    ).values(source_channel_id=channel_id))
+                    ).values(source_channel_id=channel_id, consent_status="active",
+                             consented_at=datetime.now(UTC), consent_version=CONSENT_VERSION,
+                             consent_source=f"step:{step_id}", unsubscribed_at=None))
                 return
+            await ensure_audience_challenge(session, bot=bot, contact_id=contact_id)
             if len(parts) == 2 and parts[0].split("@", 1)[0] == "/start" and parts[1].startswith("gramly_"):
                 token = parts[1][len("gramly_") :]
                 public_hex = token.split("_", 1)[0]
@@ -515,25 +524,18 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
         if connected_id is None:
             return
         channel_id = connected_id
-        contact_id = await _upsert_contact(session, bot.id, user)
+        contact_id = await _upsert_contact(session, bot.id, user, source_channel_id=channel_id)
         now = datetime.now(UTC)
         message_window_expires_at, approval_deadline = message_window(
             join.get("date"),
             now=now,
         )
         greetings_enabled = await _join_request_greetings_enabled(session, bot.id)
-        timeline = (
-            await assigned_content_flow_timeline(session, bot_id=bot.id, channel_id=channel_id)
-            if greetings_enabled
-            else None
-        )
-        requires_activation = bool(
-            timeline is not None
-            and timeline > JOIN_REQUEST_MAX_TIMELINE_SECONDS
-            and await long_activation_enabled(session, bot.id)
-        )
         contact = await session.get(Contact, contact_id)
-        needs_activation = requires_activation and (contact is None or not contact.bot_started)
+        assert contact is not None
+        needs_activation = bool(bot.audience_captcha_enabled and captcha_required(bot, contact)
+            and contact.delivery_status != "dead" and contact.unsubscribed_at is None
+            and contact.consent_status not in {"unsubscribed", "blocked"})
         channel = await session.get(Channel, channel_id)
         assert channel is not None
         per_channel = await channel_approval_enabled(session)
@@ -578,7 +580,7 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
                 contact_id=contact_id,
                 now=now,
             )
-        elif requires_activation and contact is not None and contact.bot_started:
+        elif contact.bot_started and contact.personal_dialog_started_at is not None:
             await schedule_content_flow(
                 session,
                 bot=bot,

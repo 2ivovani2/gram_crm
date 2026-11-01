@@ -86,7 +86,7 @@ async def test_invalid_unicode_captcha_answer_does_not_retry_or_confirm() -> Non
 
 
 @pytest.mark.asyncio
-async def test_captcha_notice_preserves_emoji_and_only_promises_stop(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_legacy_captcha_notice_preserves_emoji_without_stop_flow(monkeypatch: pytest.MonkeyPatch) -> None:
     send = AsyncMock()
 
     @asynccontextmanager
@@ -98,7 +98,7 @@ async def test_captcha_notice_preserves_emoji_and_only_promises_stop(monkeypatch
         "answer": "⭐", "options": ["⭐", "🦖"]}), ManagedBot(token_ciphertext="synthetic"), Contact(telegram_id=1))
     await telegram_delivery.send_client_notice(context, cast(TokenKeyring, SimpleNamespace(decrypt=lambda _: "synthetic")))
     call = send.await_args
-    assert call is not None and "/stop" in call.args[1] and "кнопкой в рассылке" not in call.args[1]
+    assert call is not None and "/stop" not in call.args[1] and "кнопкой в рассылке" not in call.args[1]
     assert call.kwargs["parse_mode"] == "HTML"
     assert [button.callback_data for button in call.kwargs["reply_markup"].inline_keyboard[0]] == [
         "consent:synthetic:⭐", "consent:synthetic:🦖",
@@ -107,8 +107,8 @@ async def test_captcha_notice_preserves_emoji_and_only_promises_stop(monkeypatch
 
 def test_captcha_callback_and_service_messages_are_stable() -> None:
     assert captcha_callback("challenge-id", "🦖") == "consent:challenge-id:🦖"
-    assert "/stop" in client_message_text({"kind": "consent_confirmed"})
-    assert "отписались" in client_message_text({"kind": "unsubscribed"})
+    assert "/stop" not in client_message_text({"kind": "consent_confirmed"})
+    assert client_message_text({"kind": "unsubscribed"}) == ""
 
 
 def test_broadcast_keeps_rich_text_buttons_and_link_preview_setting() -> None:

@@ -339,8 +339,18 @@ async def schedule_content_flow(
     steps = await effective_delivery_steps(session, owner_id=bot.owner_id, kind=kind, steps=steps)
     access = await access_for_owner(session, bot.owner_id)
     remaining_media = flow_attachment_limit(access.plan_slug)
-    if max_timeline_seconds is not None and flow_timeline_seconds(version, steps) > max_timeline_seconds:
-        return None
+    if max_timeline_seconds is not None:
+        # A long chain must not replace the whole greeting with an activation prompt.
+        elapsed = int(version.first_delay_seconds)
+        bounded_steps = []
+        for step in steps:
+            if elapsed > max_timeline_seconds:
+                break
+            bounded_steps.append(step)
+            elapsed += step.delay_after_seconds
+        steps = bounded_steps
+        if not steps:
+            return None
     if target_chat_id is not None and (
         target_expires_at is None or target_expires_at <= datetime.now(UTC)
     ):

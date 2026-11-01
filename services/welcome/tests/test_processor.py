@@ -112,13 +112,11 @@ def test_join_request_upsert_refreshes_an_existing_open_request() -> None:
 
 
 @pytest.mark.asyncio
-async def test_broadcast_unsubscribe_callback_is_handled_before_captcha(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_obsolete_stop_callback_is_ignored(monkeypatch: pytest.MonkeyPatch) -> None:
     session = AsyncMock(spec=AsyncSession)
     session.get.return_value = ManagedBot(id=8, is_active=True, path_secret="secret")
     monkeypatch.setattr(processor, "_upsert_contact", AsyncMock(return_value=17))
-    unsubscribe = AsyncMock()
     answer_challenge = AsyncMock()
-    monkeypatch.setattr(processor, "unsubscribe", unsubscribe)
     monkeypatch.setattr(processor, "answer_challenge", answer_challenge)
     event = cast(
         InboxEvent,
@@ -136,5 +134,5 @@ async def test_broadcast_unsubscribe_callback_is_handled_before_captcha(monkeypa
 
     await process_event(session, event)
 
-    unsubscribe.assert_awaited_once_with(session, bot_id=8, contact_id=17)
+    session.add.assert_not_called()
     answer_challenge.assert_not_awaited()

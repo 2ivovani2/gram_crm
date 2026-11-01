@@ -10,7 +10,7 @@ from time import monotonic
 from typing import Any, cast
 
 from aiogram import Bot
-from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError
 from aiogram.types import (
     FSInputFile,
     InlineKeyboardButton,
@@ -24,7 +24,6 @@ from aiogram.types import (
     Message,
     MessageEntity,
     ReplyKeyboardMarkup,
-    WebAppInfo,
 )
 
 from .audience import (
@@ -92,49 +91,14 @@ async def send_join_activation(
     if context.request.user_chat_id is None:
         raise ValueError("join request has no temporary chat")
     token = build_activation_token(context.activation.public_id, context.bot.path_secret)
-    activation_url = (
-        f"{activation_base_url.rstrip('/')}/{context.bot.public_id}/{token}"
-    )
-    fallback_url = f"https://t.me/{context.bot.username}?start=gramly_{token}"
-    keyboard = InlineKeyboardMarkup(
-        inline_keyboard=[
-            [
-                InlineKeyboardButton(
-                    text="✅ Продолжить и вступить",
-                    web_app=WebAppInfo(url=activation_url),
-                )
-            ],
-            [InlineKeyboardButton(text="↗️ Открыть бота", url=fallback_url)],
-        ]
-    )
-    message = (
-        f"👋 <b>Ваша заявка в «{context.channel.title}» получена.</b>\n\n"
-        "Чтобы бот мог продолжить знакомство после вступления, разрешите ему "
-        "отправлять сообщения. Это займёт несколько секунд."
-    )
+    keyboard = InlineKeyboardMarkup(inline_keyboard=[[
+        InlineKeyboardButton(text=context.bot.audience_captcha_button_text or "✅ Я человек",
+                             callback_data=f"join:{token}")
+    ]])
     bot_token = keyring.decrypt(context.bot.token_ciphertext)
     async with bot_client(bot_token, bot_factory=Bot) as bot:
-        try:
-            await bot.send_message(
-                context.request.user_chat_id,
-                message,
-                parse_mode="HTML",
-                reply_markup=keyboard,
-            )
-        except TelegramBadRequest:
-            # Telegram may reject Web App buttons until the customer configures
-            # the domain for their bot. Keep activation possible through the
-            # bot-native deep link instead of dropping the join request.
-            await bot.send_message(
-                context.request.user_chat_id,
-                message,
-                parse_mode="HTML",
-                reply_markup=InlineKeyboardMarkup(
-                    inline_keyboard=[
-                        [InlineKeyboardButton(text="✅ Продолжить и вступить", url=fallback_url)]
-                    ]
-                ),
-            )
+        await bot.send_message(context.request.user_chat_id,
+            context.bot.audience_captcha_text or "Подтвердите, что вы человек.", reply_markup=keyboard)
 
 
 async def probe_persistent_write(context: ActivationContext, keyring: TokenKeyring) -> None:
@@ -155,8 +119,7 @@ async def send_client_notice(context: ClientMessageContext, keyring: TokenKeyrin
         text = (
             "<b>Подписка на сообщения</b>\n\n"
             "После подтверждения этот бот сможет присылать вам информационные и рекламные "
-            "сообщения. Частоту и содержание определяет владелец бота. Отписаться можно в "
-            "любой момент командой /stop.\n\n"
+            "сообщения.\n\n"
             f"Чтобы подтвердить согласие, выберите символ <b>{answer}</b>."
         )
         markup = InlineKeyboardMarkup(
@@ -174,11 +137,17 @@ async def send_client_notice(context: ClientMessageContext, keyring: TokenKeyrin
         text = client_message_text(payload)
     if not text:
         raise ValueError("Unsupported client notice")
+    if kind == "captcha" and payload.get("button_text"):
+        text = str(payload.get("text") or "Подтвердите, что вы человек.")
+        markup = InlineKeyboardMarkup(inline_keyboard=[[
+            InlineKeyboardButton(text=str(payload["button_text"]),
+                                 callback_data=captcha_callback(challenge, answer))
+        ]])
     async with bot_client(token, bot_factory=Bot) as bot:
         await bot.send_message(
             context.contact.telegram_id,
             text,
-            parse_mode="HTML" if kind == "captcha" else None,
+            parse_mode="HTML" if kind == "captcha" and not payload.get("button_text") else None,
             reply_markup=markup,
         )
 

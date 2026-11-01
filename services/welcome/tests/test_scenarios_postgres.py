@@ -142,7 +142,36 @@ async def test_new_event_creates_state_without_backfill_and_duplicate_switches_o
 
 
 @pytest.mark.asyncio
-async def test_new_trigger_cancels_claimed_old_steps_and_stop_blocks_later_events(store: Any) -> None:
+@pytest.mark.parametrize("phase", ["running", "idle"])
+@pytest.mark.parametrize("command", ["/stop", "/stop@ExampleBot"])
+async def test_stop_command_does_not_stop_scenarios_or_timers(
+    store: Any, phase: str, command: str
+) -> None:
+    await configured(store, "idle", idle_seconds=60)
+    if phase == "running":
+        await configured(store, "text")
+    await observe(store, 1, message(store))
+    async with store.sessions() as session:
+        state = await session.get(FlowExecutionState, (store.bot.id, store.contact.id))
+        delivery_id, generation, due_at = state.active_delivery_id, state.generation, state.idle_due_at
+        assert state.phase == phase
+    await observe(store, 2, message(store, command))
+    async with store.sessions() as session:
+        state = await session.get(FlowExecutionState, (store.bot.id, store.contact.id))
+        assert state.phase == phase and state.generation == generation
+        assert state.active_delivery_id == delivery_id
+        if phase == "idle":
+            assert state.idle_due_at is not None and due_at is not None
+            assert state.idle_due_at >= due_at
+        else:
+            operation = await session.scalar(
+                select(DeliveryOperation).where(DeliveryOperation.flow_delivery_id == delivery_id)
+            )
+            assert operation.status == "scheduled"
+
+
+@pytest.mark.asyncio
+async def test_new_trigger_cancels_claimed_old_steps_and_legacy_optout_blocks_later_events(store: Any) -> None:
     await configured(store, "text")
     await observe(store, 10, message(store))
     async with store.sessions() as session, session.begin():
@@ -157,7 +186,10 @@ async def test_new_trigger_cancels_claimed_old_steps_and_stop_blocks_later_event
         assert old.status == "cancelled" and old.lease_owner is None
         state = await session.get(FlowExecutionState, (store.bot.id, store.contact.id))
         assert state.generation == 2
-    await observe(store, 12, message(store, "/stop"))
+    async with store.sessions() as session, session.begin():
+        contact = await session.get(Contact, store.contact.id)
+        contact.consent_status = "unsubscribed"
+    await observe(store, 12, message(store))
     await observe(store, 13, message(store, "cannot restart"))
     async with store.sessions() as session:
         state = await session.get(FlowExecutionState, (store.bot.id, store.contact.id))
@@ -301,12 +333,17 @@ async def test_inactive_state_cleanup_preserves_timers_and_uses_new_epoch_on_ret
         old_epoch = state.execution_epoch
         state.last_activity_at = datetime.now(UTC) - timedelta(days=4)
         assert await prune_execution_states(session, datetime.now(UTC)) == 0
-    await observe(store, 2, message(store, "/stop"))
+    async with store.sessions() as session, session.begin():
+        contact = await session.get(Contact, store.contact.id)
+        contact.delivery_status = "dead"
+    await observe(store, 2, message(store))
     async with store.sessions() as session, session.begin():
         state = await session.get(FlowExecutionState, (store.bot.id, store.contact.id))
         state.last_activity_at = datetime.now(UTC) - timedelta(days=4)
         await session.flush()
         assert await prune_execution_states(session, datetime.now(UTC)) == 1
+        contact = await session.get(Contact, store.contact.id)
+        contact.delivery_status = "unknown"
     await observe(store, 3, message(store))
     async with store.sessions() as session:
         state = await session.get(FlowExecutionState, (store.bot.id, store.contact.id))
