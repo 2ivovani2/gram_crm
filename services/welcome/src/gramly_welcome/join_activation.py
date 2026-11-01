@@ -10,9 +10,10 @@ from datetime import UTC, datetime, timedelta
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .audience import ensure_audience_challenge
+from .audience import CONSENT_VERSION, ensure_audience_challenge
 from .channel_approval import approval_settings, channel_approval_enabled
 from .flow_delivery import schedule_content_flow
+from .join_request_policy import JOIN_REQUEST_MAX_TIMELINE_SECONDS, safe_approval_deadline
 from .models import (
     Channel,
     Contact,
@@ -242,6 +243,7 @@ async def grant_activation(
     context: ActivationContext,
     event_key: str,
     now: datetime | None = None,
+    persistent_write: bool = True,
 ) -> int | None:
     current = now or datetime.now(UTC)
     activation = context.activation
@@ -251,10 +253,19 @@ async def grant_activation(
         activation.status = "expired"
         activation.error = "activation_expired"
         return None
-    context.contact.bot_started = True
-    # Activation is granted after a verified persistent-write probe or private /start.
-    if context.contact.personal_dialog_started_at is None:
-        context.contact.personal_dialog_started_at = current
+    if context.contact.delivery_status == "dead" or context.contact.consent_status in {"blocked", "unsubscribed"}:
+        return None
+    if persistent_write:
+        context.contact.bot_started = True
+        if context.contact.personal_dialog_started_at is None:
+            context.contact.personal_dialog_started_at = current
+    elif context.bot.audience_captcha_enabled:
+        context.contact.consent_status = "active"
+        context.contact.consented_at = current
+        context.contact.consent_version = CONSENT_VERSION
+        context.contact.consent_source = "join_captcha"
+    if context.contact.source_channel_id is None:
+        context.contact.source_channel_id = context.channel.id
     await session.flush()
     await ensure_audience_challenge(session, bot=context.bot, contact_id=context.contact.id,
                                     channel_id=context.channel.id)
@@ -264,8 +275,17 @@ async def grant_activation(
         channel_id=context.channel.id,
         contact_id=context.contact.id,
         event_key=event_key,
+        target_chat_id=None if context.contact.bot_started else context.request.user_chat_id,
+        target_expires_at=(safe_approval_deadline(context.request.message_window_expires_at)
+                           if not context.contact.bot_started and context.request.message_window_expires_at
+                           else None),
+        max_timeline_seconds=None if context.contact.bot_started else JOIN_REQUEST_MAX_TIMELINE_SECONDS,
     )
+    if not context.contact.bot_started:
+        context.request.welcome_delivery_id = delivery_id
     activation.status = "granted"
+    activation.lease_owner = None
+    activation.lease_expires_at = None
     activation.granted_at = current
     activation.delivery_id = delivery_id
     activation.error = ""

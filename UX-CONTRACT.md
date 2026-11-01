@@ -164,3 +164,12 @@ Staging is not an active product contour. Its workloads default to zero, schedul
 - Validation: test_owner_message_contract, test_owner_receipts_postgres, wallet/private billing, owner reliability/preview cleanup and notification lease regression suites. Physical iOS/Android rendering remains separately recorded and is never inferred from mocked Telegram calls.
 
 - Long announcements split into durable notification parts before the first Telegram call, using the existing sequence ordering. Each part keeps UTF-16-safe text/entities and its own delivery ID; the final part keeps the action link. Reclaim does not enqueue the parts again. Unknown legacy first sends remain unchanged and are never blindly replayed. Financial receipts remain one message.
+
+## Audience collection and optional captcha (1 November)
+
+- Bot owners choose whether captcha is required. With captcha off, known collected contacts remain eligible for audience lists, export and broadcasts without an invented personal-start requirement; blocked/dead contacts and recorded historical opt-outs remain excluded. Telegram delivery results remain authoritative.
+- Captcha is an owner-editable plain-text message (1–1000 characters) and a single confirmation button (1–64 characters). Settings are isolated per bot, owned/CSRF checked, idempotent and revision checked. Saving applies to future challenges; queued old challenges keep their snapshot but are cancelled if no longer required.
+- Join applicants see the configured captcha only when enabled. With captcha off, no activation prompt is created; temporary greetings contain only steps fitting Telegram's existing message window. No interaction fabricates persistent private-dialog evidence.
+- A valid owner-configured welcome subscribe button confirms registration without adding a second captcha. Confirmation tokens remain bound to bot and contact, expire, and are idempotent.
+- The built-in /stop and /subscribe command/callback flow and its automatic messages are removed. Existing blocked/dead and historical opt-out records are preserved.
+- Captcha editing reuses Lumen inputs, the existing API client/live status, theme tokens and ExitDialog. Failed/stale saves preserve input, leaving dirty settings is guarded, and preview renders user text without HTML interpretation.

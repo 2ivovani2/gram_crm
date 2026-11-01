@@ -113,17 +113,37 @@ async def owned_bot(session: AsyncSession, owner_id: int, bot_id: int) -> Manage
     )
 
 
+class AudienceCaptchaConflictError(ValueError):
+    pass
+
+
 async def set_audience_captcha(
     session: AsyncSession, *, owner_id: int, bot_id: int, enabled: bool,
+    text: str | None = None, button_text: str | None = None, revision: int | None = None,
 ) -> ManagedBot | None:
     bot = cast(ManagedBot | None, await session.scalar(select(ManagedBot).where(
         ManagedBot.id == bot_id, ManagedBot.owner_id == owner_id, ManagedBot.is_active.is_(True),
     ).with_for_update().execution_options(populate_existing=True)))
-    if bot is None or bool(bot.audience_captcha_enabled) == enabled:
+    if bot is None:
+        return None
+    if revision is not None and revision != (bot.audience_captcha_revision or 0):
+        raise AudienceCaptchaConflictError("Настройка уже изменилась. Обновите её и повторите сохранение.")
+    for value, limit, label in ((text, 1000, "Текст капчи"), (button_text, 64, "Текст кнопки")):
+        if value is not None and not 1 <= len(value.strip()) <= limit:
+            raise ValueError(f"{label}: введите от 1 до {limit} символов.")
+    changed = bool(bot.audience_captcha_enabled) != enabled
+    if text is not None:
+        changed = changed or text.strip() != bot.audience_captcha_text
+        bot.audience_captcha_text = text.strip()
+    if button_text is not None:
+        changed = changed or button_text.strip() != bot.audience_captcha_button_text
+        bot.audience_captcha_button_text = button_text.strip()
+    if not changed:
         return bot
-    bot.audience_captcha_enabled = enabled
-    if enabled:
+    if enabled and not bot.audience_captcha_enabled:
         bot.audience_captcha_enabled_at = datetime.now(UTC)
+    bot.audience_captcha_enabled = enabled
+    bot.audience_captcha_revision = (bot.audience_captcha_revision or 0) + 1
     session.add(EventLog(
         bot_id=bot.id, owner_id=owner_id, event_type="audience_captcha_changed",
         message="Audience captcha setting changed", context={"enabled": enabled},

@@ -98,7 +98,7 @@ from .models import (
     StarsRenewalCancellation,
     Withdrawal,
 )
-from .owner_repository import set_audience_captcha
+from .owner_repository import AudienceCaptchaConflictError, set_audience_captcha
 from .private_subscriptions import private_manager, private_payload, set_private_renewal
 from .required_channel import check_required_membership
 from .retention_stats import contacts_ever_query, delivery_history, operation_history, registry_ready
@@ -163,6 +163,9 @@ class ChannelApprovalRequest(BaseModel):
 
 class AudienceCaptchaRequest(BaseModel):
     enabled: bool = Field(strict=True)
+    text: str | None = Field(default=None, min_length=1, max_length=1000)
+    button_text: str | None = Field(default=None, min_length=1, max_length=64)
+    revision: int | None = Field(default=None, ge=0)
 
 
 class DraftStepRequest(BaseModel):
@@ -609,17 +612,20 @@ async def update_audience_captcha_setting(
     await _owned_bot_or_404(session, user.auth.owner.id, bot_id)
     try:
         stored = await claim_request(session, owner_id=user.auth.owner.id, key=idempotency_key,
-            payload={"action": "audience_captcha", "bot_id": bot_id, **payload.model_dump()})
+            payload={"action": "audience_captcha", "bot_id": bot_id, **payload.model_dump(exclude_unset=True)})
         if stored is not None:
             return stored.body
-        bot = await set_audience_captcha(session, owner_id=user.auth.owner.id, bot_id=bot_id,
-                                        enabled=payload.enabled)
+        options = payload.model_dump(exclude_unset=True)
+        bot = await set_audience_captcha(session, owner_id=user.auth.owner.id, bot_id=bot_id, **options)
         if bot is None:
             raise HTTPException(404, "Bot not found")
-        body: dict[str, object] = {"bot_id": bot.id, "audience_captcha_enabled": bot.audience_captcha_enabled}
+        body: dict[str, object] = {"bot_id": bot.id, "audience_captcha_enabled": bot.audience_captcha_enabled,
+            "audience_captcha_text": bot.audience_captcha_text or "Подтвердите, что вы человек.",
+            "audience_captcha_button_text": bot.audience_captcha_button_text or "✅ Я человек",
+            "audience_captcha_revision": bot.audience_captcha_revision or 0}
         await store_response(session, owner_id=user.auth.owner.id, key=idempotency_key, status=200, body=body)
         return body
-    except IdempotencyConflictError as exc:
+    except (IdempotencyConflictError, AudienceCaptchaConflictError) as exc:
         raise HTTPException(409, str(exc)) from exc
     except ValueError as exc:
         raise HTTPException(422, str(exc)) from exc
@@ -652,6 +658,9 @@ async def bot_detail(bot_id: int, user: CurrentUserDep, session: SessionDep) -> 
             "display_name": bot.display_name,
             "webhook_configured": bot.webhook_configured,
             "audience_captcha_enabled": bot.audience_captcha_enabled,
+            "audience_captcha_text": bot.audience_captcha_text,
+            "audience_captcha_button_text": bot.audience_captcha_button_text,
+            "audience_captcha_revision": bot.audience_captcha_revision,
             "auto_approve": bot.auto_approve,
             "welcome_delay_seconds": bot.welcome_delay_seconds,
             "approval_delay_seconds": bot.approval_delay_seconds,
@@ -1260,12 +1269,16 @@ async def flow_draft_for_owner(flow_id: int, owner_id: int, author_telegram_id: 
             "timeline_seconds": timeline_seconds,
             "join_request_compatible": timeline_seconds <= JOIN_REQUEST_MAX_TIMELINE_SECONDS,
             "join_request_strategy": (
-                "direct" if timeline_seconds <= JOIN_REQUEST_MAX_TIMELINE_SECONDS else "activation_required"
+                "captcha" if bot and bot.audience_captcha_enabled else
+                "direct" if timeline_seconds <= JOIN_REQUEST_MAX_TIMELINE_SECONDS else "temporary_window"
             ),
             "join_request_explanation": (
+                "Покажем вашу капчу с кнопкой подтверждения."
+                if bot and bot.audience_captcha_enabled else
                 "Отправим цепочку до принятия заявки."
                 if timeline_seconds <= JOIN_REQUEST_MAX_TIMELINE_SECONDS
-                else "Сначала попросим пользователя разрешить сообщения, затем запустим полную цепочку."
+                else "Без капчи отправим сообщения, которые успевают прийти до принятия заявки. "
+                     "Поздние шаги потребуют личного запуска бота."
             ),
             "auto_approve": any(bool(channel["auto_approve"]) for channel in approval_channels),
             "approval_channels": approval_channels,

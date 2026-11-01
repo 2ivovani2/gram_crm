@@ -1316,6 +1316,11 @@ class ManagedBot(Base):
     auto_approve: Mapped[bool] = mapped_column(Boolean, default=False)
     audience_captcha_enabled: Mapped[bool] = mapped_column(Boolean, default=False, server_default="false")
     audience_captcha_enabled_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    audience_captcha_text: Mapped[str] = mapped_column(Text, default="Подтвердите, что вы человек.",
+        server_default="Подтвердите, что вы человек.")
+    audience_captcha_button_text: Mapped[str] = mapped_column(String(64), default="✅ Я человек",
+        server_default="✅ Я человек")
+    audience_captcha_revision: Mapped[int] = mapped_column(Integer, default=0, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
@@ -1414,6 +1419,13 @@ class Contact(Base):
             postgresql_include=["id", "consent_status", "consented_at", "personal_dialog_started_at"],
             postgresql_where=text("bot_started IS TRUE AND personal_dialog_started_at IS NOT NULL "
                                   "AND delivery_status <> 'dead' "
+                                  "AND consent_status NOT IN ('unsubscribed','blocked') "
+                                  "AND unsubscribed_at IS NULL"),
+        ),
+        Index(
+            "ix_contact_collected_audience", "bot_id", "telegram_id",
+            postgresql_include=["id", "consent_status", "consented_at", "first_seen_at"],
+            postgresql_where=text("delivery_status <> 'dead' "
                                   "AND consent_status NOT IN ('unsubscribed','blocked') "
                                   "AND unsubscribed_at IS NULL"),
         ),

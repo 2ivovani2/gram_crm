@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import hashlib
 import hmac
-import secrets
 import uuid
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
@@ -25,49 +24,33 @@ CAPTCHA_EMOJI = ("🍋", "🦖", "👋", "⭐", "🚀", "💚")
 
 
 def reachable_contacts() -> tuple[ColumnElement[bool], ...]:
-    """Personal-dialog access, with durable opt-outs checked at every send."""
+    """Collected audience eligibility; Telegram delivery remains authoritative."""
     return (
         ManagedBot.is_active.is_(True),
-        Contact.bot_started.is_(True),
-        Contact.personal_dialog_started_at.is_not(None),
         Contact.delivery_status != "dead",
         Contact.consent_status.notin_(("unsubscribed", "blocked")),
         Contact.unsubscribed_at.is_(None),
         or_(ManagedBot.audience_captcha_enabled.is_(False), Contact.consent_status == "active",
             Contact.consented_at.is_not(None),
-            Contact.personal_dialog_started_at <= ManagedBot.audience_captcha_enabled_at),
+            Contact.first_seen_at <= ManagedBot.audience_captcha_enabled_at),
     )
 
 
 def captcha_required(bot: ManagedBot, contact: Contact) -> bool:
     return bool(bot.audience_captcha_enabled and contact.consent_status != "active"
                 and contact.consented_at is None and (
-                    contact.personal_dialog_started_at is None or bot.audience_captcha_enabled_at is None
-                    or contact.personal_dialog_started_at > bot.audience_captcha_enabled_at
+                    contact.first_seen_at is None or bot.audience_captcha_enabled_at is None
+                    or contact.first_seen_at > bot.audience_captcha_enabled_at
                 ))
 
 
 def contact_reachable(bot: ManagedBot, contact: Contact) -> bool:
     return bool(
-        bot.is_active and contact.bot_started and contact.personal_dialog_started_at is not None
-        and contact.delivery_status != "dead"
+        bot.is_active and contact.delivery_status != "dead"
         and contact.consent_status not in {"unsubscribed", "blocked"}
         and contact.unsubscribed_at is None
         and not captcha_required(bot, contact)
     )
-
-
-async def resubscribe(session: AsyncSession, *, bot_id: int, contact_id: int) -> None:
-    # Only the explicit /subscribe command resumes a stopped personal dialog.
-    await session.execute(update(Contact).where(
-        Contact.id == contact_id, Contact.bot_id == bot_id, Contact.bot_started.is_(True),
-        Contact.delivery_status != "dead",
-    ).values(consent_status="none", unsubscribed_at=None))
-    bot = await session.get(ManagedBot, bot_id)
-    if bot is not None and await ensure_audience_challenge(session, bot=bot, contact_id=contact_id):
-        return
-    session.add(ClientMessage(bot_id=bot_id, contact_id=contact_id,
-                              payload={"kind": "consent_confirmed"}))
 
 
 def build_subscribe_token(step_id: int, channel_id: int, secret: str) -> str:
@@ -109,25 +92,29 @@ async def create_challenge(
     )
     if existing is not None:
         return existing
-    options = list(secrets.SystemRandom().sample(CAPTCHA_EMOJI, 4))
+    options: list[str] = []
     challenge = SubscriberChallenge(
         public_token=uuid.uuid4(),
         bot_id=bot_id,
         contact_id=contact_id,
         step_id=step_id,
         source_channel_id=channel_id,
-        answer=secrets.choice(options),
+        answer="confirm",
         options=options,
         expires_at=now + timedelta(minutes=10),
     )
     session.add(challenge)
     await session.flush()
+    bot = await session.get(ManagedBot, bot_id)
+    assert bot is not None
     session.add(
         ClientMessage(
             bot_id=bot_id,
             contact_id=contact_id,
             payload={
                 "kind": "captcha",
+                "text": bot.audience_captcha_text or "Подтвердите, что вы человек.",
+                "button_text": bot.audience_captcha_button_text or "✅ Я человек",
                 "challenge": str(challenge.public_token),
                 "answer": challenge.answer,
                 "options": options,
@@ -227,27 +214,13 @@ async def answer_challenge(
     return "passed"
 
 
-async def unsubscribe(session: AsyncSession, *, bot_id: int, contact_id: int) -> None:
-    now = datetime.now(UTC)
-    await session.execute(
-        update(Contact)
-        .where(Contact.id == contact_id, Contact.bot_id == bot_id)
-        .values(consent_status="unsubscribed", unsubscribed_at=now)
-    )
-    session.add(
-        ClientMessage(bot_id=bot_id, contact_id=contact_id, payload={"kind": "unsubscribed"})
-    )
-    AUDIENCE_CONSENTS.labels("unsubscribed").inc()
-
-
 def captcha_callback(token: str, answer: str) -> str:
     return f"consent:{token}:{answer}"
 
 
 def client_message_text(payload: dict[str, Any]) -> str:
     return {
-        "consent_confirmed": "✅ Готово. Вы будете получать полезные сообщения от этого бота. Отписаться можно командой /stop.",
-        "unsubscribed": "Вы отписались от рассылок. Вернуться можно командой /subscribe.",
+        "consent_confirmed": "✅ Готово! Вы добавлены в базу.",
         "challenge_wrong": "Не совпало. Откройте кнопку подписки ещё раз и выберите указанный символ.",
         "challenge_expired": "Проверка устарела. Нажмите кнопку подписки в приветствии ещё раз.",
     }.get(str(payload.get("kind")), "")
@@ -299,14 +272,15 @@ async def load_client_message(session: AsyncSession, message_id: int) -> ClientM
 
 
 async def finish_client_message(
-    session: AsyncSession, message_id: int, worker_id: str, *, success: bool, error: str = ""
+    session: AsyncSession, message_id: int, worker_id: str, *, success: bool, error: str = "",
+    cancelled: bool = False,
 ) -> None:
     await session.execute(
         update(ClientMessage)
         .where(ClientMessage.id == message_id, ClientMessage.lease_owner == worker_id)
         .values(
-            status="sent" if success else "failed",
-            sent_at=datetime.now(UTC) if success else None,
+            status="cancelled" if cancelled else "sent" if success else "failed",
+            sent_at=datetime.now(UTC) if success and not cancelled else None,
             error=error[:64],
             lease_owner=None,
             lease_expires_at=None,

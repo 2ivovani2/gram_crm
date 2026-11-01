@@ -30,7 +30,7 @@ type Broadcast = {
 };
 
 const statusLabel: Record<string, string> = {
-  none: "Недоступен для рассылок",
+  none: "Ожидает подтверждения",
   active: "Активен",
   unsubscribed: "Отписался",
   blocked: "Заблокировал",
@@ -88,7 +88,7 @@ export function AudiencePage({ bots, activeBot, onBotChange }: { bots: Bot[]; ac
       <a className="button ghost" href={`/api/v1/audience.csv?${exportParams}`}>Скачать CSV</a>
     </div>
     {error&&<div className="composer-error" role="alert"><p>{error}</p><button type="button" className="button ghost" onClick={()=>setReload(value=>value+1)}>Повторить загрузку</button></div>}
-    {!error && total !== null && loadedKey === audienceKey && (!items.length?<div className="empty-state wet-panel"><div><h3>{search||effectiveChannel||status!=="active"?"Ничего не найдено":"Подписчиков пока нет"}</h3><p>{search||effectiveChannel||status!=="active"?"Измените запрос или сбросьте фильтры, чтобы увидеть подписчиков.":"Пользователи появятся после запуска бота или личного сообщения. Одного приветствия по заявке в канал недостаточно."}</p>{(search||effectiveChannel||status!=="active")&&<button type="button" className="button ghost" onClick={()=>{setQuery("");setSearch("");setSourceChannel("");setStatus("active");searchInput.current?.focus()}}>Сбросить фильтры</button>}</div></div>:<div className="audience-list">{items.map(item=><article className="wet-panel workspace-contact-card" key={item.id}><span className="workspace-contact-avatar" aria-hidden="true">{(item.first_name||item.username||"?").slice(0,1).toUpperCase()}</span><div><strong>{[item.first_name,item.last_name].filter(Boolean).join(" ")||"Без имени"}</strong><small>@{item.username||"username не указан"}</small></div><span className={`consent-status ${item.status}`}>{statusLabel[item.status]||item.status}</span><small>{item.consented_at?new Date(item.consented_at).toLocaleString("ru-RU"):"Добавление после запуска бота"}</small></article>)}</div>)}
+    {!error && total !== null && loadedKey === audienceKey && (!items.length?<div className="empty-state wet-panel"><div><h3>{search||effectiveChannel||status!=="active"?"Ничего не найдено":"Подписчиков пока нет"}</h3><p>{search||effectiveChannel||status!=="active"?"Измените запрос или сбросьте фильтры, чтобы увидеть подписчиков.":"Заявители добавляются автоматически. Если капча включена, подписчик сначала нажимает вашу кнопку подтверждения."}</p>{(search||effectiveChannel||status!=="active")&&<button type="button" className="button ghost" onClick={()=>{setQuery("");setSearch("");setSourceChannel("");setStatus("active");searchInput.current?.focus()}}>Сбросить фильтры</button>}</div></div>:<div className="audience-list">{items.map(item=><article className="wet-panel workspace-contact-card" key={item.id}><span className="workspace-contact-avatar" aria-hidden="true">{(item.first_name||item.username||"?").slice(0,1).toUpperCase()}</span><div><strong>{[item.first_name,item.last_name].filter(Boolean).join(" ")||"Без имени"}</strong><small>@{item.username||"username не указан"}</small></div><span className={`consent-status ${item.status}`}>{statusLabel[item.status]||item.status}</span><small>{item.consented_at?new Date(item.consented_at).toLocaleString("ru-RU"):"Зарегистрирован"}</small></article>)}</div>)}
   </section>;
 }
 

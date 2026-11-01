@@ -24,6 +24,7 @@ from sqlalchemy import case, func, select, text, update
 from sqlalchemy.exc import TimeoutError as PoolTimeout
 
 from ..audience import (
+    captcha_required,
     claim_client_messages,
     contact_reachable,
     defer_client_message,
@@ -211,6 +212,11 @@ async def _process_client_message(
                 session, message_id, worker_id, success=False, error="context_missing"
             )
         return
+    if context.message.payload.get("kind") == "unsubscribed":
+        async with session_factory() as session:
+            await finish_client_message(session, message_id, worker_id, success=False,
+                                        cancelled=True, error="obsolete_notice")
+        return
     try:
         allowed = await limiter.acquire(
             context.bot.id, context.contact.telegram_id, lane="interactive"
@@ -223,6 +229,24 @@ async def _process_client_message(
                 session, message_id, worker_id, delay_seconds=5, error="rate_limited"
             )
         return
+    if context.message.payload.get("kind") == "captcha":
+        # Settings/consent may change while this notice waits in the limiter.
+        async with session_factory() as session:
+            fresh = await load_client_message(session, message_id)
+            if fresh is None:
+                await finish_client_message(
+                    session, message_id, worker_id, success=False, error="context_missing"
+                )
+                return
+            context = fresh
+            if (not captcha_required(context.bot, context.contact)
+                    or context.contact.unsubscribed_at is not None
+                    or context.contact.consent_status in {"unsubscribed", "blocked"}
+                    or context.contact.delivery_status == "dead"):
+                await finish_client_message(
+                    session, message_id, worker_id, success=False, cancelled=True, error="captcha_not_required"
+                )
+                return
     try:
         await send_client_notice(context, keyring)
     except TelegramRetryAfter as exc:
@@ -435,6 +459,17 @@ async def _process_activation(
             )
         JOIN_REQUEST_ACTIVATIONS.labels("deferred").inc()
         return
+    async with session_factory() as session:
+        fresh = await load_activation_context(session, activation_id=activation_id, for_update=True)
+        if fresh is None:
+            return
+        if not fresh.bot.audience_captcha_enabled or not captcha_required(fresh.bot, fresh.contact):
+            from ..join_activation import grant_activation
+            await grant_activation(session, context=fresh,
+                event_key=f"join-request-confirmed:{fresh.request.telegram_update_id}", persistent_write=False)
+            await session.commit()
+            return
+        context = fresh
     try:
         await send_join_activation(
             context, keyring, activation_base_url=settings.activation_base_url
