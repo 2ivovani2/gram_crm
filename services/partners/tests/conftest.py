@@ -11,7 +11,7 @@ from fastapi import FastAPI
 from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
-from gramly_partners import admin_api, app_api, media
+from gramly_partners import admin_api, app_api, media, team, team_api
 from gramly_partners.config import Settings
 from gramly_partners.db import build_engine
 from gramly_partners.models import Base, Owner, Program
@@ -38,7 +38,8 @@ async def app(pg_url):
     settings = Settings(database_url=pg_url, pilot_owner_ids=[101, 202], interface_bot_token="123456:test-only",
                         token_encryption_keys=json.dumps({"1": Fernet.generate_key().decode()}),
                         mini_app_cookie_secure=False, trusted_proxy_cidrs=["127.0.0.1/32"],
-                        admin_proxy_secret="test-admin-proxy-secret-only-00000001")
+                        admin_proxy_secret="test-admin-proxy-secret-only-00000001",
+                        super_admin_telegram_id=101, super_admin_sso_username="operator")
     engine = build_engine(settings)
     sessions = async_sessionmaker(engine, expire_on_commit=False)
     async with engine.begin() as connection:
@@ -54,7 +55,7 @@ async def app(pg_url):
         await session.commit()
     app = FastAPI()
     app.state.settings, app.state.sessions = settings, sessions
-    for router in (app_api.router, admin_api.router, media.router):
+    for router in (app_api.router, admin_api.router, media.router, team.router, team_api.router):
         app.include_router(router)
     yield app
     await engine.dispose()

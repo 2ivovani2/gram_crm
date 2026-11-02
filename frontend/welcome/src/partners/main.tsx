@@ -5,6 +5,8 @@ import "@santi020k/lumen-react/styles/critical.css";
 import { loadTelegramSdk } from "../telegram-sdk";
 import {
   Bot,
+  LedgerMode,
+  decimalAtLeast,
   Dashboard,
   FAQ,
   Page,
@@ -27,7 +29,10 @@ import {
   useMutation,
   useResource,
 } from "./shared";
+import {MoneySource} from "./money";
 import "./partners.css";
+const TeamWorkspace=React.lazy(()=>import("./team").then(module=>({default:module.TeamWorkspace})));
+
 
 type Screen =
   | "Главная"
@@ -36,7 +41,8 @@ type Screen =
   | "Продажи"
   | "Выплаты"
   | "FAQ"
-  | "Ещё";
+  | "Ещё"
+  | "Команда";
 const screens: Screen[] = [
   "Главная",
   "Статистика",
@@ -48,6 +54,7 @@ const screens: Screen[] = [
 const params = (values: Record<string, string>) =>
   new URLSearchParams(Object.entries(values).filter(([, v]) => v)).toString();
 const iconPaths: Record<string, string> = {
+  Команда: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M5 7a4 4 0 1 0 8 0 4 4 0 1 0-8 0M17 3a4 4 0 0 1 0 8M22 21v-2a4 4 0 0 0-3-3.87",
   Фильтр: "M4 7h16M7 12h10M10 17h4",
   Главная: "M3 11 12 3l9 8M5 10v11h14V10M9 21v-7h6v7",
   Статистика: "M4 21V12M11 21V4M18 21V8",
@@ -203,11 +210,12 @@ function Stats({
     <div className={`partners-overview ${home ? "with-balance" : ""}`}>
       {home && <div className="partners-account">{data && <>
         <Card className="partners-balance">
-          <div className="partners-balance-heading"><h2>Тестовый баланс</h2><span>USD</span></div>
+          <div className="partners-balance-heading"><h2>{data.is_test?"Тестовый баланс":"Доступный баланс"}</h2><span>USD</span></div>
           <strong>{usd(data.balance.available_usd)}</strong>
           <p>В резерве <b>{usd(data.balance.reserved_usd)}</b></p>
-          <Button onClick={onPayout}>Тестовый вывод <Icon name="Выплаты" /></Button>
-          <small>Реальных переводов нет</small>
+          {data.balance.stars_equivalent_usd!==undefined&&<small>Учётный доход Stars: {usd(data.balance.stars_equivalent_usd)}. Это учётная оценка, не подтверждённые доллары.</small>}
+          <Button onClick={onPayout}>{data.is_test?"Тестовый вывод":"Запросить вывод"} <Icon name="Выплаты" /></Button>
+          <small>{data.is_test?"Реальных переводов нет":"Минимальная заявка — 10 USD. Выплата в USDT."}</small>
         </Card>
         <section className="partners-today" aria-label="Показатели за сегодня">
           <h2>Сегодня</h2>
@@ -225,6 +233,8 @@ function Stats({
           <div><dt>Ваш доход</dt><dd><strong>{usd(data.totals.owner_income_usd)}</strong></dd></div>
           <div><dt>Конверсия</dt><dd><strong>{data.totals.conversion_percent === null ? "Нет данных" : `${data.totals.conversion_percent}%`}</strong><small>{data.totals.buyers} покупателей / {data.totals.started_users} запусков</small></dd></div>
         </dl>
+        {data.totals.stars_equivalent_usd!==undefined&&<p className="partners-footnote">Учётный доход Stars за период: {usd(data.totals.stars_equivalent_usd)}.</p>}
+        {!data.is_test&&<small>Суммы USD могут включать учётную оценку Stars; это не подтверждённые доллары.</small>}
         <p className="partners-footnote">{data.period.date_from} — {data.period.date_to} · Москва · {data.bots_count} ботов</p>
         </> : null}
       </section>
@@ -306,6 +316,7 @@ function Bots({
                   {statusText[bot.status] || bot.status}
                 </span>
               </div>
+              {bot.assigned_bundles!==undefined&&<p className="partners-allocation">Доступно комплектов: <b>{bot.assigned_bundles}</b>{bot.pending_bundles?` · Ожидают: ${bot.pending_bundles}`:""}{bot.next_cycle_at&&<small>Следующий цикл: {date(bot.next_cycle_at)}</small>}{bot.assigned_bundles===0&&<small>Пока комплектов нет, продажи недоступны. Бот не получает видео автоматически.</small>}</p>}
               {bot.last_error_code && (
                 <p>
                   Боту нужно внимание. Откройте бота GramlyPartners, чтобы проверить
@@ -467,8 +478,9 @@ export function Sales({
                       {s.buyer_username
                         ? `@${s.buyer_username}`
                         : "Покупатель без username"}{" "}
-                      · Тестовая продажа
+                      · {s.is_test?"Тестовая продажа":"Реальная продажа"}
                     </p>
+                    <MoneySource value={s}/>
                     <dl>
                       <div>
                         <dt>Покупка</dt>
@@ -476,7 +488,7 @@ export function Sales({
                       </div>
                       <div>
                         <dt>Комиссия</dt>
-                        <dd>{usd(s.gateway_fee_usd)}</dd>
+                        <dd>{s.gateway_fee_usd===null?"Неизвестна":usd(s.gateway_fee_usd)}</dd>
                       </div>
                       <div>
                         <dt>Владельцу</dt>
@@ -504,25 +516,26 @@ export function Sales({
   );
 }
 
-function Payouts() {
+function Payouts({mode}:{mode:LedgerMode}) {
   const [page, setPage] = useState(1),
     [amount, setAmount] = useState("");
   const mutation = useMutation();
-  const r = useResource<Page<Payout>>(`/payouts?page=${page}`);
+  const r = useResource<Page<Payout>>(`/payouts?page=${page}&mode=${mode}`);
+  const minimum=mode==="live"?1000:1;
   return (
     <>
       <Card>
-        <h2>Тестовая заявка на вывод</h2>
+        <h2>{mode==="test"?"Тестовая заявка на вывод":"Заявка на вывод"}</h2>
         <p>
-          Проверка работы баланса и статусов. Реальные деньги не переводятся.
+          {mode==="test"?"Проверка баланса и статусов. Реальные деньги не переводятся.":"Минимум 10 USD. Выплата в USDT после проверки заявки; фактический курс сохраняется провайдером."}
         </p>
         <form
           noValidate
           onSubmit={async (e) => {
             e.preventDefault();
-            if (!/^\d+(\.\d{1,2})?$/.test(amount) || Number(amount) <= 0)
+            if (!decimalAtLeast(amount,minimum))
               return;
-            const result = await mutation.run("/payouts", {
+            const result = await mutation.run(`/payouts?mode=${mode}`, {
               amount_usd: amount,
             });
             if (result) {
@@ -540,20 +553,21 @@ function Payouts() {
               onChange={(e) => setAmount(e.target.value.replace(",", "."))}
               placeholder="0.00"
               aria-describedby="payout-help"
+              aria-invalid={amount!==""&&!decimalAtLeast(amount,minimum)}
+              required
             />
             <Button
               type="submit"
               loading={mutation.busy}
               disabled={
-                !/^\d+(\.\d{1,2})?$/.test(amount) || Number(amount) <= 0
+                !decimalAtLeast(amount,minimum)
               }
             >
-              Создать тестовую заявку
+              {mode==="test"?"Создать тестовую заявку":"Создать заявку на вывод"}
             </Button>
           </div>
           <small id="payout-help">
-            Положительная сумма, не более двух знаков после точки. Не больше
-            доступного тестового баланса.
+            Не более двух знаков после точки и доступного баланса. {mode==="live"?"Минимум 10 USD. Доход Stars можно выводить авансом в USDT без ожидания 21 дня.":"Только тестовые средства."}
           </small>
         </form>
         {mutation.error && <ErrorNotice error={mutation.error} />}
@@ -567,13 +581,13 @@ function Payouts() {
         r.data && (
           <>
             {!r.data.items.length ? (
-              <Empty>Тестовых заявок пока нет.</Empty>
+              <Empty>{mode==="test"?"Тестовых заявок пока нет.":"Заявок на вывод пока нет."}</Empty>
             ) : (
               r.data.items.map((p) => (
                 <Card key={p.id} className="partners-payout-row">
                   <div>
                     <b>{usd(p.amount_usd)}</b>
-                    <small>{date(p.created_at)} · Тест</small>
+                    <small>{date(p.created_at)} · {p.is_test?"Тестовая":"Реальная"}</small><MoneySource value={p}/>{p.status==="unknown"&&<small>Резерв сохраняется до проверки результата.</small>}
                   </div>
                   <span>{statusText[p.status] || p.status}</span>
                 </Card>
@@ -616,12 +630,19 @@ function FAQPage() {
   );
 }
 
-function Cabinet({ session }: { session: Session }) {
+function OwnerCabinet({ session }: { session: Session }) {
   const [screen, setScreen] = useState<Screen>("Главная"),
     [botId, setBotId] = useState(""),
     [from, setFrom] = useState(""),
     [to, setTo] = useState(""),
-    [group, setGroup] = useState("day");
+    [group, setGroup] = useState("day"),
+    [mode,setMode]=useState<LedgerMode>(session.ledger_mode),
+    [modeDraft,setModeDraft]=useState<LedgerMode>(session.ledger_mode),
+    [modeOpen,setModeOpen]=useState(false);
+  const teamGuard=useRef<((go:()=>void)=>void)|null>(null);
+  const navigate=(next:Screen)=>{const go=()=>setScreen(next);screen==="Команда"&&teamGuard.current?teamGuard.current(go):go();};
+  const hasTeam=session.is_super_admin||session.permissions.length>0;
+  const ownerScreens:Screen[]=hasTeam?[...screens,"Команда"]:screens;
   const periodInitialized = useRef(false),
     periodTouched = useRef(false);
   const initializePeriod = useCallback((period: Dashboard["period"]) => {
@@ -633,7 +654,7 @@ function Cabinet({ session }: { session: Session }) {
     }
   }, []);
   const bots = useResource<{ items: Bot[] }>("/bots");
-  const query = params({ bot_id: botId, date_from: from, date_to: to, group });
+  const query = params({ bot_id: botId, date_from: from, date_to: to, group, mode });
   const filters = <ReportFilter selection={{botId, from, to, group}} bots={bots.data?.items || []} withGrouping={screen !== "Продажи"} onApply={next => {
     periodTouched.current = true;
     setBotId(next.botId); setFrom(next.from); setTo(next.to); setGroup(next.group);
@@ -650,12 +671,12 @@ function Cabinet({ session }: { session: Session }) {
           <br />в вашем Telegram-боте
         </p>
         <nav aria-label="Разделы кабинета">
-          {screens.map((s) => (
+          {ownerScreens.map((s) => (
             <Button
               key={s}
               variant="ghost"
               aria-current={screen === s ? "page" : undefined}
-              onClick={() => setScreen(s)}
+              onClick={() => navigate(s)}
             >
               <Icon name={s} />
               {s}
@@ -667,11 +688,11 @@ function Cabinet({ session }: { session: Session }) {
       <main>
         <header className="partners-topbar">
           <Logo />
-          <span>Кабинет партнёра</span>
+          {screen==="Команда"?<span>Командный доступ</span>:<Button variant="ghost" aria-haspopup="dialog" aria-expanded={modeOpen} onClick={()=>{setModeDraft(mode);setModeOpen(true);}} aria-label="Сменить учёт">{mode==="test"?"Тестовый учёт":"Реальный учёт"}</Button>}
         </header>
         <div className="partners-page-title">
           <div><h1>{screen === "Главная" ? `Привет, ${session.owner.first_name}!` : screen}</h1>
-            <details className="partners-pilot"><summary>Тестовый кабинет · USD</summary><p>Закрытый пилот. Продажи, начисления и выводы тестовые, реальных переводов нет. Покупательские сценарии «Кружков» пока недоступны.</p></details>
+            {screen!=="Команда"&&<details className="partners-pilot"><summary>{mode==="test"?"Тестовые расчёты · USD":"Реальные расчёты · USD"}</summary><p>{mode==="test"?"Продажи, начисления и выводы этого контура тестовые, реальных переводов нет.":"Здесь учитываются подтверждённые платежи и учётный эквивалент Stars. Тестовые суммы в этот баланс не входят."}</p></details>}
           </div>
           <img className="partners-brand-motif" src="/partners/cubigator-wave.png" width="72" height="72" alt="Cubigator — маскот Gramly" />
         </div>
@@ -699,13 +720,14 @@ function Cabinet({ session }: { session: Session }) {
               }}
             />
           ))}
-        {screen === "Продажи" && <>{filters}<Sales query={params({ bot_id: botId, date_from: from, date_to: to })}/></>}
-        {screen === "Выплаты" && <Payouts />}
+        {screen === "Продажи" && <>{filters}<Sales query={params({ bot_id: botId, date_from: from, date_to: to, mode })}/></>}
+        {screen === "Выплаты" && <Payouts key={mode} mode={mode} />}
         {screen === "FAQ" && <FAQPage />}
+        {screen === "Команда" && hasTeam && <React.Suspense fallback={<Loading/>}><TeamWorkspace onLeaveGuard={guard=>{teamGuard.current=guard}}/></React.Suspense>}
         {screen === "Ещё" && (
           <div className="partners-more">
-            {(["Продажи", "Выплаты", "FAQ"] as Screen[]).map((s) => (
-              <Button key={s} variant="outline" onClick={() => setScreen(s)}>
+            {(["Продажи", "Выплаты", "FAQ",...(hasTeam?["Команда"]:[])] as Screen[]).map((s) => (
+              <Button key={s} variant="outline" onClick={() => navigate(s)}>
                 <Icon name={s} />
                 {s} →
               </Button>
@@ -713,8 +735,9 @@ function Cabinet({ session }: { session: Session }) {
           </div>
         )}
         <footer className="partners-footer">
-          GramlyPartners · Тестовый контур
+          GramlyPartners · {screen==="Команда"?"Команда":mode==="test"?"Тестовый контур":"Реальный учёт"}
         </footer>
+        {modeOpen&&<Confirm title="Контур расчётов" busy={false} confirmLabel="Показать" onCancel={()=>setModeOpen(false)} onConfirm={()=>{setMode(modeDraft);setModeOpen(false);}}><label>Учёт<select value={modeDraft} onChange={e=>setModeDraft(e.target.value as LedgerMode)}><option value="test">Тестовый</option><option value="live">Реальный</option></select></label><p>Тестовые и реальные суммы, продажи и выплаты хранятся раздельно. Переключение не переводит деньги.</p></Confirm>}
       </main>
       <nav className="partners-mobile-nav" aria-label="Основная навигация">
         {(["Главная", "Статистика", "Мои боты", "Ещё"] as Screen[]).map((s) => (
@@ -723,11 +746,11 @@ function Cabinet({ session }: { session: Session }) {
             variant="ghost"
             aria-current={
               screen === s ||
-              (s === "Ещё" && ["Продажи", "Выплаты", "FAQ"].includes(screen))
+              (s === "Ещё" && ["Продажи", "Выплаты", "FAQ","Команда"].includes(screen))
                 ? "page"
                 : undefined
             }
-            onClick={() => setScreen(s)}
+            onClick={() => navigate(s)}
           >
             <Icon name={s} />
             <span>{s}</span>
@@ -736,6 +759,11 @@ function Cabinet({ session }: { session: Session }) {
       </nav>
     </div>
   );
+}
+
+function Cabinet({session}:{session:Session}) {
+ if(session.owner_allowed)return <OwnerCabinet session={session}/>;
+ return <div className="partners-app" data-product="partners"><aside className="partners-sidebar"><Logo/><p>Командный доступ</p></aside><main><header className="partners-topbar"><Logo/><span>Доступ сотрудника</span></header><div className="partners-page-title"><h1>Команда</h1></div><React.Suspense fallback={<Loading/>}><TeamWorkspace/></React.Suspense></main></div>;
 }
 
 function App() {

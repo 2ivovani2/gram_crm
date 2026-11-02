@@ -46,7 +46,28 @@ jobs:
           install --mode 0755 kubectl /usr/local/bin/kubectl
       - run: python -m ruff check services/partners ops/partners
       - run: cd services/partners && alembic upgrade head
-      - run: python -m pytest services/partners/tests -q
+      - name: Upgrade legacy media and finances without data loss
+        run: |
+          PARTNERS_MIGRATION_TEST_DATABASE_URL="postgresql+asyncpg://gramly_partners:test-only@postgres:5432/gramly_partners_migration_test" python ops/partners/check_legacy_upgrade.py
+      - name: Core API and runtime regression
+        run: python -m pytest services/partners/tests -q --ignore=services/partners/tests/test_content.py --ignore=services/partners/tests/test_payments.py
+      - name: Isolated content and payment protocol suites
+        run: |
+          python - <<'PY'
+          import asyncio, asyncpg, os, subprocess, sys
+          base = os.environ["PARTNERS_TEST_DATABASE_URL"]
+          async def run():
+              connection = await asyncpg.connect(base.replace("postgresql+asyncpg://", "postgresql://"))
+              for suffix, test in [("content", "test_content.py"), ("payments", "test_payments.py")]:
+                  name = "gramly_partners_" + suffix + "_test"
+                  await connection.execute('CREATE DATABASE ' + name)
+                  url = base.rsplit('/', 1)[0] + '/' + name
+                  subprocess.run([sys.executable, "-m", "pytest", "services/partners/tests/" + test, "-q"],
+                                 env={**os.environ, "PARTNERS_TEST_DATABASE_URL": url,
+                                      "PARTNERS_PAYMENTS_TEST_DATABASE_URL": url}, check=True)
+              await connection.close()
+          asyncio.run(run())
+          PY
       - run: python -m unittest discover -s ops/partners/tests -v
       - name: Verify standalone runtime image builds without publishing
         env: {DOCKER_HOST: "tcp://172.17.0.1:2377", DOCKER_BUILDKIT: "0"}

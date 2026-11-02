@@ -121,7 +121,8 @@ async def _upload(request, admin, session, settings) -> dict:
                     client.close()
                 session.add(Media(id=media_id, storage_key=key, size_bytes=size,
                                   content_type="video/mp4", uploaded_by=admin.username))
-                return {"id": media_id, "preview_url": f"/api/admin/v1/partners/media/{media_id}",
+                prefix = "/api/v1/team" if request.url.path.startswith("/api/v1/team/") else "/api/admin/v1/partners"
+                return {"id": media_id, "preview_url": f"{prefix}/media/{media_id}",
                         "size_bytes": size, "content_type": "video/mp4"}
             try:
                 return await mutate(request, session, f"admin:{admin.username}", {"sha256": content_hash},

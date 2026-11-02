@@ -1,179 +1,6 @@
-import { test, expect } from "@playwright/test";
-
-const origin = process.env.WELCOME_CATALOG_TEST_URL;
-const mediaId = "550e8400-e29b-41d4-a716-446655440000";
-test.skip(!origin, "Local Welcome Vite server required");
-const bot = {
-  id: 7,
-  telegram_id: 123,
-  username: "test_bot",
-  title: "Очень длинное название тестового Telegram-бота для проверки переноса",
-  status: "active",
-  program_id: 1,
-  program_name: "Кружки",
-  revision: 2,
-  last_error_code: null,
-};
-const totals = {
-  sales_count: 2,
-  sales_usd: "100.00",
-  owner_income_usd: "72.00",
-  conversion_percent: "50.00",
-  started_users: 4,
-  buyers: 2,
-};
-const dashboard = {
-  is_test: true,
-  currency: "USD",
-  period: {
-    date_from: "2026-11-01",
-    date_to: "2026-11-30",
-    timezone: "Europe/Moscow",
-  },
-  today: totals,
-  totals,
-  balance: { available_usd: "72.00", reserved_usd: "0.00" },
-  bots_count: 1,
-  series: [
-    {
-      date: "2026-11-01",
-      sales_usd: "50.00",
-      owner_income_usd: "36.00",
-      conversion_percent: "50.00",
-    },
-    {
-      date: "2026-11-02",
-      sales_usd: "100.00",
-      owner_income_usd: "72.00",
-      conversion_percent: "50.00",
-    },
-  ],
-};
-const pageOf = (items) => ({
-  items,
-  total: items.length,
-  page: 1,
-  page_size: 25,
-});
-async function setup(page, { theme = "dark", routeOverride } = {}) {
-  await page.route("https://fonts.googleapis.com/**", (r) =>
-    r.fulfill({ contentType: "text/css", body: "" }),
-  );
-  await page.addInitScript(
-    ({ theme }) => {
-      window.Telegram = {
-        WebApp: {
-          initData: "signed-test-fixture",
-          colorScheme: theme,
-          ready() {},
-          expand() {},
-        },
-      };
-    },
-    { theme },
-  );
-  await page
-    .context()
-    .addCookies([
-      { name: "gramly_partners_csrf", value: "partners-csrf", url: origin },
-    ]);
-  await page.route("**/api/v1/**", async (r) => {
-    const path = new URL(r.request().url()).pathname.replace("/api/v1", "");
-    if (routeOverride && (await routeOverride(r, path))) return;
-    let json = {};
-    if (path === "/session/telegram")
-      json = {
-        owner: {
-          id: 1,
-          telegram_id: 42,
-          first_name: "Александр",
-          username: "owner",
-        },
-        csrf_token: "partners-csrf",
-        is_test: true,
-      };
-    else if (path === "/bots") json = { items: [bot] };
-    else if (path === "/dashboard") json = dashboard;
-    else if (path === "/programs")
-      json = {
-        items: [
-          {
-            id: 1,
-            name: "Кружки",
-            slug: "circles",
-            category: { name: "Adult 18+", slug: "adult" },
-            revision: 1,
-            is_available: true,
-          },
-        ],
-      };
-    else if (path === "/sales")
-      json = pageOf([
-        {
-          id: 1,
-          created_at: "2026-11-02T10:00:00Z",
-          bot_id: 7,
-          bot_title: bot.title,
-          program_name: "Кружки",
-          buyer_username: "buyer",
-          gross_usd: "100.00",
-          gateway_fee_usd: "4.00",
-          owner_income_usd: "72.00",
-          platform_income_usd: "24.00",
-          status: "confirmed",
-          is_test: true,
-        },
-      ]);
-    else if (path === "/payouts") json = pageOf([]);
-    else if (path === "/faq")
-      json = {
-        items: [
-          {
-            id: 1,
-            question: "Как подключить бота?",
-            answer:
-              "Создайте отдельного бота в BotFather. <script>Это обычный текст.</script>",
-            revision: 1,
-          },
-        ],
-      };
-    else if (path.includes("/actions"))
-      json = { ...bot, status: "paused", revision: 3 };
-    return r.fulfill({ json });
-  });
-  await page.goto(`${origin}/partners.html`);
-  await expect(
-    page.getByRole("heading", { name: "Привет, Александр!" }),
-  ).toBeVisible();
-}
-function nav(page, name) {
-  return page
-    .getByRole("navigation", { name: "Разделы кабинета" })
-    .isVisible()
-    .then((desktop) =>
-      desktop
-        ? page
-            .getByRole("navigation", { name: "Разделы кабинета" })
-            .getByRole("button", { name, exact: true })
-        : ["Продажи", "Выплаты", "FAQ"].includes(name)
-          ? page
-              .getByRole("navigation", { name: "Основная навигация" })
-              .getByRole("button", { name: "Ещё", exact: true })
-          : page
-              .getByRole("navigation", { name: "Основная навигация" })
-              .getByRole("button", { name, exact: true }),
-    );
-}
-async function go(page, name) {
-  const control = await nav(page, name);
-  await control.click();
-  if (
-    ["Продажи", "Выплаты", "FAQ"].includes(name) &&
-    (await page.getByRole("heading", { name: "Ещё", exact: true }).isVisible())
-  )
-    await page.getByRole("button", { name: `${name} →`, exact: true }).click();
-}
-
+import {test,expect} from "@playwright/test";
+import {origin,mediaId,bot,dashboard,pageOf,setup,go} from "./partners-fixtures.js";
+test.skip(!origin,"Local Welcome Vite server required");
 for (const width of [390, 430, 1440])
   for (const theme of ["dark", "light"])
     test(`Partners responsive ${width} ${theme}`, async ({
@@ -437,6 +264,7 @@ test("Partners admin lazy-loads separately and catalog preserves title on upload
       "/api/admin/v1",
       "",
     );
+    if (path === "/partners/session") return r.fulfill({json:{username:"admin",telegram_id:101,permissions:[],is_super_admin:true,owner_allowed:false,ledger_mode:"test"}});
     if (path === "/partners/media")
       return r.fulfill({
         status: 503,
@@ -469,15 +297,16 @@ test("Partners admin lazy-loads separately and catalog preserves title on upload
   await expect(
     page.getByText("Все денежные показатели этого раздела тестовые"),
   ).toBeVisible();
-  await page.getByRole("button", { name: "Кружки", exact: true }).click();
+  await page.getByRole("button", { name: "Комплекты", exact: true }).click();
+  await page.getByRole("button",{name:"Новый комплект",exact:true}).click();
   await page.getByLabel("Название", { exact: true }).fill("Мой новый кружок");
-  await page.getByLabel("Файл MP4 до 20 МиБ").setInputFiles({
+  await page.getByLabel("Видео MP4 до 20 МиБ каждый").setInputFiles({
     name: "circle.mp4",
     mimeType: "video/mp4",
     buffer: Buffer.from("test"),
   });
   await page
-    .getByRole("button", { name: "Загрузить файл", exact: true })
+    .getByRole("button", { name: "Загрузить видео", exact: true })
     .click();
   await expect(
     page.getByText("Файл временно не сохранён", { exact: true }),
@@ -496,6 +325,7 @@ test("admin creates a draft with opaque media ID and publishes with revision", a
       "/api/admin/v1",
       "",
     );
+    if (path === "/partners/session") return r.fulfill({json:{username:"admin",telegram_id:101,permissions:[],is_super_admin:true,owner_allowed:false,ledger_mode:"test"}});
     if (path === "/partners/media")
       return r.fulfill({
         json: {
@@ -524,22 +354,27 @@ test("admin creates a draft with opaque media ID and publishes with revision", a
       });
     if (path === "/partners/catalog" && r.request().method() === "POST") {
       const body = r.request().postDataJSON();
-      expect(body.media_id).toBe(mediaId);
+      expect(body.media_ids).toEqual([mediaId]);
       expect(body.storage_key).toBeUndefined();
       items.push({
         id: 12,
         ...body,
         state: "draft",
-        revision: 1,
+        revision: 1, publication_version:1,price_usd:null,preview_urls:[`/api/admin/v1/partners/media/${mediaId}`],
         preview_url: `/api/admin/v1/partners/media/${mediaId}`,
       });
       return r.fulfill({ json: items[0] });
     }
+    if(path==="/partners/catalog/12/price") {
+      const body=r.request().postDataJSON();expect(body.revision).toBe(1);expect(body.price_usd).toBe("5.00");
+      items[0]={...items[0],price_usd:body.price_usd,revision:2};return r.fulfill({json:items[0]});
+    }
     if (path === "/partners/catalog/12" && r.request().method() === "PATCH") {
       const body = r.request().postDataJSON();
-      expect(body.revision).toBe(1);
+      expect(body.revision).toBe(2);
       expect(body.reason).toBe("Проверено администратором");
-      items[0] = { ...items[0], ...body, revision: 2 };
+      expect(body.media_ids).toBeUndefined();
+      items[0] = { ...items[0], ...body, revision: 3 };
       return r.fulfill({ json: items[0] });
     }
     return r.fulfill({
@@ -552,18 +387,19 @@ test("admin creates a draft with opaque media ID and publishes with revision", a
       name: /^GramlyPartners/,
     })
     .click();
-  await page.getByRole("button", { name: "Кружки", exact: true }).click();
+  await page.getByRole("button", { name: "Комплекты", exact: true }).click();
+  await page.getByRole("button",{name:"Новый комплект",exact:true}).click();
   await page.getByLabel("Название", { exact: true }).fill("Первый кружок");
-  await page.getByLabel("Файл MP4 до 20 МиБ").setInputFiles({
+  await page.getByLabel("Видео MP4 до 20 МиБ каждый").setInputFiles({
     name: "circle.mp4",
     mimeType: "video/mp4",
     buffer: Buffer.from("test"),
   });
   await page
-    .getByRole("button", { name: "Загрузить файл", exact: true })
+    .getByRole("button", { name: "Загрузить видео", exact: true })
     .click();
   await expect(
-    page.getByText("Файл загружен. Сохраните черновик.", { exact: true }),
+    page.getByText("Загружено 1 из 1.", { exact: false }),
   ).toBeVisible();
   await page
     .getByRole("button", { name: "Сохранить черновик", exact: true })
@@ -571,20 +407,18 @@ test("admin creates a draft with opaque media ID and publishes with revision", a
   await expect(
     page.getByRole("heading", { name: "Первый кружок", exact: true }),
   ).toBeVisible();
-  expect(await page.getByLabel("Файл MP4 до 20 МиБ").inputValue()).toBe("");
-  await page.getByRole("button", { name: "Изменить", exact: true }).click();
-  const dialog = page.getByRole("dialog");
-  await dialog
-    .getByRole("combobox", { name: "Статус", exact: true })
-    .selectOption("published");
-  await dialog
-    .getByLabel("Причина", { exact: true })
-    .fill("Проверено администратором");
-  await dialog
-    .getByRole("button", { name: "Подтвердить", exact: true })
-    .click();
+  await expect(page.getByLabel("Видео MP4 до 20 МиБ каждый")).not.toBeVisible();
+  await expect(page.getByRole("button",{name:"Опубликовать",exact:true})).toBeDisabled();
+  await page.getByRole("button",{name:"Задать цену",exact:true}).click();
+  let dialog=page.getByRole("dialog");
+  await dialog.getByLabel("Цена, USD",{exact:true}).fill("5.00");
+  await dialog.getByLabel("Причина",{exact:true}).fill("Базовая цена");
+  await dialog.getByRole("button",{name:"Подтвердить",exact:true}).click();
   await expect(dialog).not.toBeVisible();
-  await expect(
-    page.getByText("Опубликовано · порядок 0", { exact: true }),
-  ).toBeVisible();
+  await page.getByRole("button",{name:"Опубликовать",exact:true}).click();
+  dialog=page.getByRole("dialog");
+  await dialog.getByLabel("Причина",{exact:true}).fill("Проверено администратором");
+  await dialog.getByRole("button",{name:"Подтвердить",exact:true}).click();
+  await expect(dialog).not.toBeVisible();
+  await expect(page.getByText("Опубликован · порядок 0",{exact:true})).toBeVisible();
 });

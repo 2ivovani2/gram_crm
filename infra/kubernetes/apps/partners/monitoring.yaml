@@ -24,6 +24,16 @@ spec:
   groups:
     - name: gramly.partners.health
       rules:
+        - alert: GramlyPartnersStarsPrecheckoutDelayed
+          expr: max(partners_oldest_pending_age_seconds{namespace="gramly-partners",queue="payment_stars"}) > 2
+          for: 30s
+          labels: {severity: critical}
+          annotations: {summary: "GramlyPartners Stars pre-checkout is approaching its Telegram deadline"}
+        - alert: GramlyPartnersContentShortage
+          expr: max(partners_content_deficit{namespace="gramly-partners"}) > 0
+          for: 30m
+          labels: {severity: warning}
+          annotations: {summary: "GramlyPartners allocation cycles are waiting for additional content"}
         - alert: GramlyPartnersWebhookSlow
           expr: histogram_quantile(0.99, sum by (le) (rate(partners_webhook_duration_seconds_bucket{namespace="gramly-partners",status="200"}[5m]))) > 0.25
           for: 10m

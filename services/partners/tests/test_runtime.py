@@ -19,6 +19,7 @@ from gramly_partners.models import (
     StartEvent,
     utcnow,
 )
+from gramly_partners.payments import _invoice_markup
 from gramly_partners.telegram import Telegram, TelegramError
 from gramly_partners.webhooks import router
 from gramly_partners.worker import claim, hello_busy, process_inbox, process_outbox
@@ -129,10 +130,12 @@ async def test_premium_fallback_preserves_actions_and_send_timeout():
         result = await Telegram(c).call(TOKEN, "sendMessage", {
             "text": '<tg-emoji emoji-id="123">🐊</tg-emoji> <b>GramlyPartners</b>',
             "reply_markup": {"inline_keyboard": [[{"text": "Кабинет", "icon_custom_emoji_id": "123",
-                                                     "web_app": {"url": "https://partners.gramly.tech"}}]]}})
+                                                     "web_app": {"url": "https://partners.gramly.tech"}}],
+                                                  _invoice_markup("https://t.me/$test-invoice")["inline_keyboard"][0]]}})
     assert result["message_id"] == 1 and len(calls) == 2
     button = calls[1]["reply_markup"]["inline_keyboard"][0][0]
     assert button == {"text": "Кабинет", "web_app": {"url": "https://partners.gramly.tech"}}
+    assert calls[1]["reply_markup"]["inline_keyboard"][1][0] == {"text": "Оплатить", "url": "https://t.me/$test-invoice"}
     assert "tg-emoji" not in calls[1]["text"]
     async def timeout(request):
         raise httpx.ReadTimeout("test", request=request)
@@ -384,7 +387,7 @@ async def test_complete_onboarding_mock_sale_payout_and_disconnect(runtime, clie
     history = await client.get("/api/v1/sales")
     assert history.status_code == 200 and history.json()["total"] == 1
     final = (await client.get("/api/v1/dashboard")).json()
-    assert final["balance"] == {"available_usd": "62.00", "reserved_usd": "0.00"}
+    assert final["balance"] == {"available_usd": "62.00", "reserved_usd": "0.00", "stars_equivalent_usd": "0.00"}
     async with sessions() as session:
         bot = await session.get(ManagedBot, bot_id)
         assert bot.status == "detached" and bot.token_ciphertext is None

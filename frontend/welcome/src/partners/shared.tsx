@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Alert, Button, Dialog, Spinner } from "@santi020k/lumen-react";
-import { mutationKey, partnersApi, PartnersError } from "./api";
+import { ApiScope, mutationKey, partnersApi, PartnersError } from "./api";
 
 export function ErrorNotice({
   error,
@@ -35,35 +35,38 @@ export function Empty({ children }: { children: React.ReactNode }) {
     </div>
   );
 }
-export function useResource<T>(path: string, admin = false) {
+export function useResource<T>(path: string, admin: ApiScope = false) {
   const [data, setData] = useState<T | null>(null),
     [error, setError] = useState(""),
+    [status,setStatus]=useState<number|null>(null),
     [busy, setBusy] = useState(true),
     [version, setVersion] = useState(0);
   useEffect(() => {
     const controller = new AbortController();
     setBusy(true);
-    setError("");
+    setError("");setStatus(null);
     setData(null);
     partnersApi<T>(path, { signal: controller.signal }, admin)
       .then((value) => {
         if (!controller.signal.aborted) setData(value);
       })
       .catch((e) => {
-        if (!controller.signal.aborted)
+        if (!controller.signal.aborted) {
+          setStatus(e instanceof PartnersError?e.status:null);
           setError(
             e instanceof Error ? e.message : "Не удалось загрузить данные",
           );
+        }
       })
       .finally(() => {
         if (!controller.signal.aborted) setBusy(false);
       });
     return () => controller.abort();
   }, [path, admin, version]);
-  return { data, error, busy, reload: () => setVersion((v) => v + 1) };
+  return { data, error, status, busy, reload: () => setVersion((v) => v + 1) };
 }
 // Keep one idempotency key for an unchanged payload after network ambiguity.
-export function useMutation(admin = false) {
+export function useMutation(admin: ApiScope = false) {
   const [busy, setBusy] = useState(false),
     [error, setError] = useState(""),
     [success, setSuccess] = useState("");
@@ -131,6 +134,7 @@ export function Confirm({
   busy,
   disabled = false,
   confirmLabel = "Подтвердить",
+  confirmVariant = "default",
   onCancel,
   onConfirm,
 }: {
@@ -139,6 +143,7 @@ export function Confirm({
   busy: boolean;
   disabled?: boolean;
   confirmLabel?: string;
+  confirmVariant?: "default" | "destructive";
   onCancel: () => void;
   onConfirm: () => void;
 }) {
@@ -164,7 +169,7 @@ export function Confirm({
         <Button variant="outline" disabled={busy} onClick={onCancel}>
           Отмена
         </Button>
-        <Button loading={busy} disabled={disabled} onClick={onConfirm}>
+        <Button variant={confirmVariant} loading={busy} disabled={disabled} onClick={onConfirm}>
           {confirmLabel}
         </Button>
       </div>

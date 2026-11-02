@@ -153,10 +153,14 @@ async def connect(session: AsyncSession, settings: Settings, keyring: TokenKeyri
     bot.status, bot.last_error_code = "connecting", None
     old = await session.scalar(select(ProgramAssignment).where(
         ProgramAssignment.bot_id == bot.id, ProgramAssignment.ended_at.is_(None)))
-    if old:
-        old.ended_at = utcnow()
+    from .content import record_state, release_instance
+    if old and old.program_id != program.id:
+        await release_instance(session, old.id)
         await session.flush()
-    session.add(ProgramAssignment(bot_id=bot.id, program_id=program.id))
+        old = None
+    if not old:
+        session.add(ProgramAssignment(bot_id=bot.id, program_id=program.id))
+    await record_state(session, bot, "connecting")
     session.add(InboxEvent(source_key=f"operation:{bot.id}", update_id=bot.revision,
                            bot_id=bot.id, payload_ciphertext=keyring.encrypt(json.dumps({
                                "kind": "configure", "bot_id": bot.id, "revision": bot.revision}))))
@@ -177,7 +181,23 @@ async def owner_event(session: AsyncSession, settings: Settings, keyring: TokenK
     if callback.get("id"):
         session.add(Outbox(chat_id=actor, method="answerCallbackQuery", payload_ciphertext=keyring.encrypt(
             json.dumps({"callback_query_id": callback["id"]}))))
+    command = str(message.get("text", "")).split(" ", 1)[0].split("@", 1)[0].lower()
+    if command in {"/terms", "/paysupport", "/support"}:
+        if command == "/terms" and settings.payment_terms_url:
+            body = f'<b>Условия покупки</b>\n\n<a href="{html.escape(settings.payment_terms_url, quote=True)}">Открыть условия</a>'
+        elif settings.payment_support_username:
+            body = "<b>Поддержка оплаты</b>\n\nОбратитесь @" + html.escape(settings.payment_support_username.lstrip("@"))
+        else:
+            body = "<b>GramlyPartners</b>\n\nПриём новых платежей пока не настроен."
+        enqueue(session, keyring, actor, body)
+        return
     if actor not in settings.pilot_owner_ids:
+        from .auth import staff_identity
+        staff = await staff_identity(session, settings, telegram_id=actor)
+        if staff and staff.permissions:
+            enqueue(session, keyring, actor, heading("Команде Gramly", "cabinet", "🗂"),
+                    {"inline_keyboard": [[button("Открыть кабинет", "cabinet", url=settings.mini_app_url)]]})
+            return
         enqueue(session, keyring, actor, "<b>GramlyPartners</b> · закрытый тестовый доступ. Публичный запуск ещё не открыт.")
         return
     sender = (callback or message).get("from") or {}
@@ -277,7 +297,8 @@ async def bot_operation(session: AsyncSession, settings: Settings, keyring: Toke
         assignment = await session.scalar(select(ProgramAssignment).where(
             ProgramAssignment.bot_id == bot.id, ProgramAssignment.ended_at.is_(None)))
         if assignment:
-            assignment.ended_at = utcnow()
+            from .content import release_instance
+            await release_instance(session, assignment.id)
         enqueue(session, keyring, owner.telegram_id,
                 f"Бот <b>{html.escape(bot.title)}</b> отключён. История продаж и начислений сохранена.", main_buttons(settings))
         return
@@ -297,27 +318,37 @@ async def bot_operation(session: AsyncSession, settings: Settings, keyring: Toke
         bot.status = "active"
     bot.last_error_code = None
     bot.revision += 1
+    from .content import activate
+    await activate(session, bot)
     enqueue(session, keyring, owner.telegram_id,
-            heading(bot.title, "success", "✅") + " подключён к GramlyPartners.\n\nТестовый режим: реальные продажи ещё не запущены.",
+            heading(bot.title, "success", "✅") + " подключён к GramlyPartners.\n\nКонтент назначается автоматически; ход доступен в кабинете.",
             main_buttons(settings))
 
 
 async def client_event(session: AsyncSession, settings: Settings, keyring: TokenKeyring,
                        event: InboxEvent, update: dict[str, Any]) -> None:
     bot = await session.get(ManagedBot, event.bot_id)
-    message = update.get("message") or {}
+    if not bot or bot.status != "active":
+        return
+    from .payments import process_callback
+    if await process_callback(session, settings, keyring, event, update):
+        return
+    message = update.get("message") or (update.get("callback_query") or {}).get("message") or {}
     chat = message.get("chat") or {}
-    if not bot or bot.status == "detached" or chat.get("type") != "private" or type(chat.get("id")) is not int:
+    if chat.get("type") != "private" or type(chat.get("id")) is not int:
         return
     if str(message.get("text", "")).startswith("/start"):
         if bot.status == "active" and actor_id(update) is not None:
+            instance = await session.scalar(select(ProgramAssignment).where(
+                ProgramAssignment.bot_id == bot.id, ProgramAssignment.ended_at.is_(None)))
             started_at = event.created_at
             timestamp = message.get("date")
             if type(timestamp) is int and 0 < timestamp <= utcnow().timestamp() + 30:
                 started_at = datetime.fromtimestamp(timestamp, UTC)
             await session.execute(insert(StartEvent).values(
                 bot_id=bot.id, telegram_user_id=actor_id(update), update_id=f"telegram:{event.update_id}",
-                occurred_at=started_at, is_test=True,
+                instance_id=instance.id if instance else None,
+                occurred_at=started_at, is_test=settings.payment_environment == "test",
             ).on_conflict_do_nothing(index_elements=["bot_id", "update_id"]))
         enqueue(session, keyring, chat["id"],
                 "<b>GramlyPartners</b> · тестовый контур.\n\nПокупательские сценарии программы пока не запущены. "

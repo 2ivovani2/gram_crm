@@ -10,7 +10,7 @@ from urllib.parse import urlencode
 import pytest
 from fastapi import HTTPException
 from sqlalchemy import func, select, text
-from sqlalchemy.exc import DBAPIError, IntegrityError
+from sqlalchemy.exc import DBAPIError
 
 from gramly_partners.auth import verify_init_data
 from gramly_partners.config import Settings
@@ -208,26 +208,30 @@ async def test_payout_concurrency_replay_reserve_release_and_immutable_ledger(cl
         for key in ("payout-one-0001", "payout-two-0001")])
     assert sorted([first.status_code, second.status_code]) == [200, 409]
     successful = first if first.status_code == 200 else second
+    assert successful.json()["recipient_telegram_id"] == 101
     request_key = "payout-one-0001" if first.status_code == 200 else "payout-two-0001"
     replay = await client.post("/api/v1/payouts", json=payload,
                                 headers={**headers, "Idempotency-Key": request_key})
     assert replay.json() == successful.json()
     dashboard_response = await client.get("/api/v1/dashboard")
-    assert dashboard_response.json()["balance"] == {"available_usd": "12.00", "reserved_usd": "60.00"}
+    assert dashboard_response.json()["balance"] == {"available_usd": "12.00", "reserved_usd": "60.00", "stars_equivalent_usd": "0.00"}
     payout_id = successful.json()["id"]
     decision = {"action": "reject", "reason": "test rejection"}
     response = await client.post(f"/api/admin/v1/partners/payouts/{payout_id}/actions", json=decision,
                                  headers=admin("reject-payout-0001"))
     assert response.status_code == 200
     assert (await client.get("/api/v1/dashboard")).json()["balance"] == {
-        "available_usd": "72.00", "reserved_usd": "0.00"}
+        "available_usd": "72.00", "reserved_usd": "0.00", "stars_equivalent_usd": "0.00"}
     async with app.state.sessions() as session:
         with pytest.raises(DBAPIError):
             await session.execute(text("UPDATE partners_ledger_entry SET amount_cents = 0"))
         await session.rollback()
-        with pytest.raises(IntegrityError):
-            session.add(LedgerEntry(owner_id=1, kind="commission", amount_cents=1, is_test=False))
-            await session.commit()
+        session.add(LedgerEntry(owner_id=1, kind="commission", amount_cents=1, is_test=False,
+                                valuation_kind="actual_usd"))
+        await session.commit()
+        from gramly_partners.services import balance
+        assert (await balance(session, 1, True))["available_usd"] == "72.00"
+        assert (await balance(session, 1, False))["available_usd"] == "0.01"
 
 
 async def test_mock_paid_payout_never_calls_external_provider(client, app):
@@ -242,7 +246,7 @@ async def test_mock_paid_payout_never_calls_external_provider(client, app):
     assert response.status_code == 200 and response.json()["is_test"] is True
     assert response.json()["status"] == "paid"
     assert (await client.get("/api/v1/dashboard")).json()["balance"] == {
-        "available_usd": "60.00", "reserved_usd": "0.00"}
+        "available_usd": "60.00", "reserved_usd": "0.00", "stars_equivalent_usd": "0.00"}
     replay = await client.post(f"/api/admin/v1/partners/payouts/{payout_id}/actions",
                                json={"action": "approve", "reason": "same outcome"}, headers=admin("approve-0002"))
     assert replay.status_code == 200

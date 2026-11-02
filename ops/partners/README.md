@@ -100,3 +100,11 @@ Production render требует `--gates <reviewed.json>`. Минимальны
 Rollback — предыдущие совместимые immutable images, без downgrade миграций и удаления ledger. Выключить admission пилота, сохранить durable очередь; не переигрывать уже подтверждённые операции. StorageClass Retain не освобождает облачный volume после удаления PVC: завершение стенда и удаление его volumes — отдельная проверяемая, согласованная операция.
 
 Фактические backup restore, failover, staging/load/SLO наблюдение и image promotion в этой реализации ещё не выполнены. Offline unit tests не являются доказательством пропускной способности или HA.
+
+## №88: включение реальных платежей
+
+Настройки и protocol boundaries описаны в `services/partners/README.md` и контракте №88. По умолчанию новые Stars/Crypto Pay счета выключены; RUB mock не кредитует live ledger. До включения нужны отдельное приложение Crypto Pay, provider sandbox smoke, утверждённый нетто-курс Stars, support/terms и явные Telegram/SSO-привязки защищённого администратора. Секреты добавляются только в Partners Secret, не в web assets и не в Hello.
+
+Realm Stars фиксируется в durable inbox из фактического Telegram transport. Не менять transport/ключи ради остановки новых счетов: выключить provider flags, сохраняя сверку старых операций. Payment admission/pre-checkout/reconciliation продолжают работу при Hello pressure; content allocation останавливается. Проверить новые Stars-delay/content-deficit rules в реальном Prometheus.
+
+После 0003 и реальных платежей откат допустим только на образ, понимающий новую финансовую схему; downgrade с удалением истории запрещён. Нельзя считать завершёнными transfer с неизвестным исходом или вручную освобождать их резерв без сверки getTransfers/spend_id. Общий restore/load и контролируемые платёж/выплата остаются обязательными release gates.

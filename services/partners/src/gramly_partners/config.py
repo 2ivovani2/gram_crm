@@ -1,6 +1,7 @@
 from functools import lru_cache
+from typing import Literal
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -15,9 +16,22 @@ class Settings(BaseSettings):
     interface_webhook_secret: str = Field(default="", repr=False)
     token_encryption_keys: str = Field(default="", repr=False)
     pilot_owner_ids: list[int] = Field(default_factory=list)
+    super_admin_telegram_id: int | None = Field(default=None, gt=0)
+    super_admin_sso_username: str = ""
+    default_ledger_mode: Literal["test", "live"] = "test"
+    payment_environment: Literal["test", "live"] = "test"
+    stars_enabled: bool = False
+    crypto_pay_enabled: bool = False
+    crypto_pay_api_token: str = Field(default="", repr=False)
+    crypto_pay_api_base_url: str = "https://testnet-pay.crypt.bot"
+    payment_support_username: str = ""
+    payment_terms_url: str = ""
+    payment_invoice_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
+    payment_poll_seconds: int = Field(default=30, ge=5, le=300)
     public_webhook_base_url: str = "https://partners.gramly.tech"
     mini_app_url: str = "https://partners.gramly.tech/"
     telegram_api_base_url: str = "https://api.telegram.org"
+    telegram_test_environment: bool = False
     max_webhook_body_bytes: int = Field(default=1_048_576, ge=1024, le=1_048_576)
     lease_seconds: int = Field(default=60, ge=15, le=300)
     worker_batch_size: int = Field(default=10, ge=1, le=50)
@@ -54,6 +68,15 @@ class Settings(BaseSettings):
         if any(value <= 0 for value in values):
             raise ValueError("pilot owner IDs must be positive")
         return sorted(set(values))
+
+    @model_validator(mode="after")
+    def payment_transport(self):
+        if self.stars_enabled:
+            if self.worker_concurrency < 2:
+                raise ValueError("Stars requires reserved urgent worker capacity")
+            if self.telegram_test_environment != (self.payment_environment == "test"):
+                raise ValueError("Stars payment environment must match Telegram transport")
+        return self
 
 
 @lru_cache

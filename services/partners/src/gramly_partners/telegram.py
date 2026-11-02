@@ -27,16 +27,19 @@ def plain_payload(value: Any) -> Any:
 
 
 class Telegram:
-    def __init__(self, client: httpx.AsyncClient, base_url: str = "https://api.telegram.org"):
+    def __init__(self, client: httpx.AsyncClient, base_url: str = "https://api.telegram.org", *,
+                 test_environment: bool = False):
         self.client = client
         self.base_url = base_url.rstrip("/")
+        self.test_environment = test_environment
 
     async def call(self, token: str, method: str, payload: dict[str, Any] | None = None) -> Any:
         if not token:
             raise TelegramError("token_missing")
         try:
             response = await self.client.post(
-                f"{self.base_url}/bot{token}/{method}", json=payload or {}, timeout=8,
+                f"{self.base_url}/bot{token}/{'test/' if self.test_environment else ''}{method}",
+                json=payload or {}, timeout=3 if method == "answerPreCheckoutQuery" else 8,
             )
         except httpx.ConnectError as exc:
             raise TelegramError("telegram_connect", retry_after=5) from exc

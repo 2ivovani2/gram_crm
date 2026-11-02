@@ -54,7 +54,8 @@ def run() -> None:
     async def execute() -> dict:
         settings = get_settings()
         async with httpx.AsyncClient(follow_redirects=False) as client:
-            return await reconcile(settings, Telegram(client, settings.telegram_api_base_url), apply=args.apply)
+            return await reconcile(settings, Telegram(client, settings.telegram_api_base_url,
+                                                       test_environment=settings.telegram_test_environment), apply=args.apply)
 
     try:
         print(json.dumps(asyncio.run(execute())))

@@ -18,9 +18,11 @@ from sqlalchemy.orm import aliased
 
 from .bot import bot_operation, client_event, connect, enqueue, owner_event
 from .config import Settings, get_settings
+from .content_models import ContentCycle
 from .crypto import TokenKeyring
 from .db import build_session_factory
-from .models import InboxEvent, ManagedBot, Outbox, Owner, OwnerState, utcnow
+from .models import InboxEvent, ManagedBot, Outbox, Owner, OwnerState, PayoutRequest, utcnow
+from .payment_models import PaymentEvent, PaymentOrder, PaymentReceipt
 from .telegram import Telegram, TelegramError
 
 DEPTH = Gauge("partners_queue_depth", "Ready durable work", ["queue", "status"])
@@ -28,6 +30,7 @@ AGE = Gauge("partners_oldest_pending_age_seconds", "Age of ready durable work", 
 HEARTBEAT = Gauge("partners_worker_heartbeat_timestamp_seconds", "Worker loop heartbeat")
 PAUSED = Gauge("partners_hello_paused", "Background work paused to protect Hello")
 METRICS_UPDATED = Gauge("partners_queue_metrics_updated_seconds", "Last successful bounded queue sample")
+CONTENT_DEFICIT = Gauge("partners_content_deficit", "Outstanding bundle slots in pending cycles")
 logger = logging.getLogger(__name__)
 
 
@@ -49,6 +52,9 @@ async def claim(sessions: async_sessionmaker[AsyncSession], model: Any, lease_se
         available = or_(and_(model.status == "pending", model.due_at <= now),
                         and_(model.status == "processing", model.lease_until < now))
         query = select(model).where(available)
+        if model is Outbox and lane in {"payment", "normal"}:
+            query = query.where(Outbox.method == "answerPreCheckoutQuery" if lane == "payment"
+                                else Outbox.method != "answerPreCheckoutQuery")
         if model is InboxEvent and background_paused:
             query = query.where(~InboxEvent.source_key.like("client:%"))
         if model is Outbox:
@@ -61,7 +67,7 @@ async def claim(sessions: async_sessionmaker[AsyncSession], model: Any, lease_se
             source = func.concat(func.coalesce(Outbox.bot_id, 0), ":", Outbox.chat_id)
             after = (cursors or {}).get("outbox", "")
             query = query.where(or_(Outbox.method.not_in(["sendMessage", "sendPhoto"]), ~blocked))
-            query = query.order_by((Outbox.method != "deleteMessage"),
+            query = query.order_by((Outbox.method != "answerPreCheckoutQuery"), (Outbox.method != "deleteMessage"),
                                    case((source > after, 0), else_=1), source, model.due_at, model.id)
         else:
             if lane:
@@ -117,6 +123,12 @@ async def retry(sessions: async_sessionmaker[AsyncSession], model: Any, identifi
                 bot.status, bot.last_error_code = "error", exc.code
                 if changed:
                     bot.revision += 1
+                    from .content import record_state
+                    await record_state(session, bot, "error")
+                    from .content import notify
+                    await notify(session, f"bot-error:{bot.id}:{bot.revision}", "bot_error",
+                                 "Боту требуется внимание владельца", {"bot_id": bot.id, "title": bot.title,
+                                                                       "error_code": exc.code})
                     owner = await session.get(Owner, bot.owner_id)
                     if owner:
                         import html
@@ -145,7 +157,14 @@ async def process_inbox(sessions: async_sessionmaker[AsyncSession], settings: Se
                 row.attempts -= 1
                 return
         payload = json.loads(keyring.decrypt(row.payload_ciphertext))
-        if row.source_key == "owner":
+        if row.source_key.startswith("payment:"):
+            from .payments import process_update
+            realm = row.source_key.split(":")[2]
+            ingress_is_test = (realm == "test" if realm in {"test", "live"}
+                               else settings.telegram_test_environment)
+            await process_update(session, settings, keyring, payload, bot_id=row.bot_id,
+                                 ingress_is_test=ingress_is_test)
+        elif row.source_key == "owner":
             await owner_event(session, settings, keyring, telegram, payload)
         elif payload.get("kind") == "connect_token" and row.source_key.startswith("operation:onboard:"):
             owner = await session.get(Owner, payload.get("owner_id"))
@@ -169,8 +188,9 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                                    .with_for_update())
         if row is None:
             return
-        locked = await session.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"),
-                                      {"key": lock_key(f"partners:send:{row.bot_id}:{row.chat_id}")})
+        locked = row.method == "answerPreCheckoutQuery" or await session.scalar(
+            text("SELECT pg_try_advisory_xact_lock(:key)"),
+            {"key": lock_key(f"partners:send:{row.bot_id}:{row.chat_id}")})
         if not locked:
             row.status, row.lease_token, row.lease_until = "pending", None, None
             row.due_at = utcnow() + timedelta(seconds=0.5)
@@ -225,15 +245,28 @@ async def hello_busy(client: httpx.AsyncClient, endpoint: str) -> bool:
 async def update_metrics(sessions: async_sessionmaker[AsyncSession]) -> None:
     async with sessions() as session:
         await session.execute(text("SET LOCAL statement_timeout='2s'"))
-        for name, model in (("inbox", InboxEvent), ("outbox", Outbox)):
+        models = (("inbox", InboxEvent, ("pending", "processing", "dead", "unknown")),
+                  ("outbox", Outbox, ("pending", "processing", "dead", "unknown")),
+                  ("payment_orders", PaymentOrder, ("queued", "creating", "invoice_unknown", "pending")),
+                  ("payment_events", PaymentEvent, ("pending",)),
+                  ("payment_receipts", PaymentReceipt, ("overpayment", "refund_requested", "refund_unknown", "unmatched")),
+                  ("payouts", PayoutRequest, ("approved", "processing", "unknown")))
+        for name, model, statuses in models:
             rows = (await session.execute(select(model.status, func.count(), func.min(model.due_at))
-                    .where(model.status.in_(["pending", "processing", "dead", "unknown"]))
+                    .where(model.status.in_(statuses))
                     .group_by(model.status))).all()
             states = {status: (count, due) for status, count, due in rows}
-            for status in ("pending", "processing", "dead", "unknown"):
+            for status in statuses:
                 DEPTH.labels(name, status).set(states.get(status, (0, None))[0])
-            due = states.get("pending", (0, None))[1]
+            age_statuses = ("pending", "processing") if name in {"inbox", "outbox"} else statuses
+            due = min((states[status][1] for status in age_statuses if status in states and states[status][1]), default=None)
             AGE.labels(name).set(max(0, (utcnow() - due).total_seconds()) if due else 0)
+        urgent_due = await session.scalar(select(func.min(InboxEvent.due_at)).where(
+            InboxEvent.source_key.like("payment:%"), InboxEvent.status == "pending"))
+        AGE.labels("payment_stars").set(max(0, (utcnow() - urgent_due).total_seconds()) if urgent_due else 0)
+        deficit = await session.scalar(select(func.coalesce(func.sum(ContentCycle.target - ContentCycle.assigned), 0))
+                                        .where(ContentCycle.status == "pending"))
+        CONTENT_DEFICIT.set(deficit)
         METRICS_UPDATED.set_to_current_time()
 
 
@@ -247,7 +280,7 @@ async def work(settings: Settings) -> None:
     paused = True
     loop = asyncio.get_running_loop()
     async with httpx.AsyncClient(follow_redirects=False, limits=httpx.Limits(max_connections=4)) as client:
-        telegram = Telegram(client, settings.telegram_api_base_url)
+        telegram = Telegram(client, settings.telegram_api_base_url, test_environment=settings.telegram_test_environment)
 
         async def diagnostics() -> None:
             nonlocal paused, pressure_since
@@ -273,8 +306,9 @@ async def work(settings: Settings) -> None:
             while True:
                 worked = False
                 # Every lane gets a turn; each lane rotates across Telegram bot sources.
-                for model, handler, lane in ((Outbox, process_outbox, None), (InboxEvent, process_inbox, "owner"),
-                                             (InboxEvent, process_inbox, "operation"), (InboxEvent, process_inbox, "client")):
+                lanes = ((Outbox, process_outbox, "normal"), (InboxEvent, process_inbox, "owner"),
+                                             (InboxEvent, process_inbox, "operation"), (InboxEvent, process_inbox, "client"))
+                for model, handler, lane in lanes:
                     try:
                         item = await claim(sessions, model, settings.lease_seconds, background_paused=paused,
                                            lane=lane, cursors=cursors)
@@ -291,13 +325,43 @@ async def work(settings: Settings) -> None:
                     except Exception:
                         logger.warning("partners_worker_dependency_unavailable")
                         await asyncio.sleep(1)
+                try:
+                    from . import content, payments
+                    worked = await payments.tick(sessions, settings, telegram, keyring) or worked
+                    if not paused:
+                        worked = await content.tick(sessions) or worked
+                except Exception:
+                    logger.warning("partners_domain_work_unavailable")
                 if not worked:
                     await asyncio.sleep(settings.worker_poll_seconds)
+
+        async def urgent() -> None:
+            # Reserved capacity: slow provider/configuration work cannot hold a pre-checkout answer.
+            while True:
+                worked = False
+                for model, handler in ((InboxEvent, process_inbox), (Outbox, process_outbox)):
+                    try:
+                        item = await claim(sessions, model, settings.lease_seconds, lane="payment")
+                        if item:
+                            worked = True
+                            try:
+                                async with asyncio.timeout(4):
+                                    await handler(sessions, settings, telegram, keyring, *item)
+                            except TelegramError as exc:
+                                await retry(sessions, model, *item, exc, settings, keyring)
+                            except Exception:
+                                await retry(sessions, model, *item, TelegramError("payment_worker_failure", retry_after=1),
+                                            settings, keyring)
+                    except Exception:
+                        logger.warning("partners_urgent_work_unavailable")
+                if not worked:
+                    await asyncio.sleep(0.1)
 
         try:
             async with asyncio.TaskGroup() as tasks:
                 tasks.create_task(diagnostics())
-                for _ in range(settings.worker_concurrency):
+                tasks.create_task(urgent())
+                for _ in range(max(1, settings.worker_concurrency - 1)):
                     tasks.create_task(runner())
         finally:
             await engine.dispose()

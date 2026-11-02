@@ -26,6 +26,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from .admin_api import router as admin_router
     from .app_api import router as app_router
     from .media import router as media_router
+    from .payments import router as payments_router
+    from .team import router as staff_admin_router
+    from .team_api import router as team_router
     from .webhooks import router as webhook_router
 
     current = settings or get_settings()
@@ -42,13 +45,17 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(app_router)
     app.include_router(admin_router)
     app.include_router(media_router)
+    app.include_router(staff_admin_router)
+    app.include_router(team_router)
+    app.include_router(payments_router)
     app.include_router(webhook_router)
     app.mount("/metrics", make_asgi_app())
 
     @app.middleware("http")
     async def correlate(request: Request, call_next):
         request_id = uuid.uuid4().hex
-        kind = ("owner" if request.url.path == "/webhooks/owner" else
+        kind = ("crypto" if request.url.path == "/webhooks/payments/crypto" else
+                "owner" if request.url.path == "/webhooks/owner" else
                 "client" if request.url.path.startswith("/webhooks/clients/") else None)
         started = perf_counter() if kind else None
         try:
@@ -86,7 +93,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                             raise ValueError
         except Exception as exc:
             raise HTTPException(503, "Partners не готов принимать события") from exc
-        return {"status": "ready", "mode": "test"}
+        return {"status": "ready", "mode": current.default_ledger_mode}
 
     return app
 

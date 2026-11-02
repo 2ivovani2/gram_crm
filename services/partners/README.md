@@ -1,9 +1,10 @@
 # GramlyPartners backend
 
-Isolated, allowlisted pilot. All sales, ledger entries and payouts are test-only;
-the database rejects real-money rows. Buyer checkout/content delivery are not
-implemented by this release. No Hello settings, database singleton or financial
-models are imported.
+Isolated, allowlisted FastAPI pilot. Task88 adds content bundles, durable allocation,
+individual staff permissions, central Stars/Crypto Pay checkout and USDT payouts.
+Real payment flags default off; RUB remains a server-only mock and old rows remain
+test data. Buyer catalogue, tasks and content delivery UX remain a separate release.
+No Hello settings, database singleton or financial models are imported.
 
 ## Run locally
 
@@ -15,6 +16,23 @@ Use a separate PostgreSQL database. Install `services/partners[dev]` and `ffmpeg
   versions needed to decrypt pending events and backups; never commit keys.
 - `INTERFACE_BOT_TOKEN`, `INTERFACE_WEBHOOK_SECRET`, `INTERFACE_BOT_USERNAME`.
 - `PILOT_OWNER_IDS`: JSON list of Telegram user IDs; empty means nobody can enter.
+- `SUPER_ADMIN_TELEGRAM_ID`, `SUPER_ADMIN_SSO_USERNAME`: explicitly configured protected
+  staff identity. Staff outside the owner allowlist can use Team, not owner APIs.
+  SSO groups alone grant no Partners permission; staff bindings and capabilities are
+  checked on every request. No first-login bootstrap is provided.
+- `DEFAULT_LEDGER_MODE=test`: owner/admin display default; never changes a provider's
+  trusted payment realm or converts existing test rows to real money.
+- `PAYMENT_ENVIRONMENT=test`, `TELEGRAM_TEST_ENVIRONMENT=false`: Stars ingress is bound
+  to the Telegram transport at durable admission. For Stars sandbox, explicitly use
+  test transport and test-environment bot credentials. Never reuse live credentials
+  in sandbox. Disabling new checkout does not stop processing existing receipts.
+- `STARS_ENABLED=false`, `CRYPTO_PAY_ENABLED=false`: enable only after reviewed provider
+  smoke tests, approved purchase terms and payment support are configured.
+- `CRYPTO_PAY_API_TOKEN`, `CRYPTO_PAY_API_BASE_URL`: own Partners app; official testnet
+  `https://testnet-pay.crypt.bot` or production `https://pay.crypt.bot`, matching the
+  environment. Do not reuse Hello's keys. HMAC webhook path is `/webhooks/payments/crypto`.
+- `PAYMENT_TERMS_URL`, `PAYMENT_SUPPORT_USERNAME`: customer terms and `/paysupport` contact.
+  `PAYMENT_INVOICE_TTL_SECONDS=3600`, `PAYMENT_POLL_SECONDS=30` bound checkout lifetime.
 - `MINI_APP_URL`, `PUBLIC_WEBHOOK_BASE_URL`: Partners HTTPS origin.
 - `HELLO_REGISTRY_URL`, `HELLO_REGISTRY_SECRET`: authenticated ownership preflight.
 - `HELLO_PRESSURE_URL`: internal Prometheus query endpoint for background throttling.
@@ -53,6 +71,39 @@ USD decimal strings at the API boundary and integer cents in PostgreSQL. Mock
 sales snapshot the program and revenue split; payouts reserve available funds
 under an owner row lock. A database trigger makes the ledger append-only.
 
+## Task88 operations
+
+`docs/gramlypartners-task88-contract.md` describes the extended API. Team and SSO
+admin use the same handlers, CSRF/proxy proof and per-action capability checks.
+Published bundles have immutable ordered media; archive/delete revokes the current
+publication. The initial/monthly cycle targets 15 distinct bundles per instance;
+partial allocations remain durable deficits. Paused instances retain their stock
+without receiving new allocations. Background allocation yields to Hello.
+
+`create_order` is a server-only integration helper with an idempotency key and a
+snapshot of the buyer, instance, bundle, price, rate and revenue shares. All Stars
+invoices use the central interface bot. Payment receipts are committed before
+processing and separated by the trusted provider realm. Verified payment records
+a sale, append-only ledger credit and durable purchase event in one transaction.
+The buyer-flow release will consume that event; this release does not send bought
+videos or expose an anonymous credit/checkout API.
+
+Configure an approved net USD-per-Star rate before new Stars orders. This is an
+accounting estimate, not received USD: Gramly advances the owner's share for payout.
+Net 75% goes to the owner; no second platform fee is taken on withdrawal. Minimum
+real payout is 10 USD, reserved under a lock and approved by an operator. Crypto Pay
+transfers must be explicitly enabled in the provider's own app. Unknown transfer
+results retain the reservation and reconcile by constant spend_id/getTransfers.
+Disabling checkout flags stops new orders, not pending receipts, refunds or
+reconciliation. Do not switch transport or provider credentials as a kill switch.
+
+RUB mock is super-admin-only and never funds live balance. Test and live history
+are displayed separately. Provider/receipt mismatches and excess payments remain
+recorded for refund or operator reconciliation; never replay a raw webhook manually.
+Configure terms and support before live use. Crypto checkout for Telegram digital
+goods conflicts with Telegram's published Stars-only rules; the chosen integration
+retains this platform-policy risk.
+
 ## Verification
 
 Use an isolated database whose name includes `_test`; the suite refuses to
@@ -62,11 +113,18 @@ storage is substituted in tests; no Telegram or payment provider is contacted.
 ```sh
 PYTHONPATH=services/partners/src \
 PARTNERS_TEST_DATABASE_URL=postgresql+asyncpg://test@127.0.0.1:5432/gramly_partners_test \
-python -m pytest services/partners/tests -q
+python -m pytest services/partners/tests -q --ignore=services/partners/tests/test_content.py --ignore=services/partners/tests/test_payments.py
 python -m ruff check services/partners
 ```
 
+Run `test_content.py` and `test_payments.py` in their own separate disposable
+databases: their fixtures create/drop metadata. The latter additionally requires
+`PARTNERS_PAYMENTS_TEST_DATABASE_URL`. CI creates these two databases explicitly.
+`ops/partners/check_legacy_upgrade.py` checks 0002→0003 using only a newly created
+local/CI `gramly_partners_migration_test`, and drops that database afterwards.
+
 The initial migration seeds the closed-pilot `circles` program and FAQ. Its
 downgrade intentionally refuses to delete financial history: roll back the
-application image, preserving the schema. Staging load, actual S3/Telegram and
+application image that understands the task88 schema, preserving financial data.
+Do not roll back to a mock-only image after enabling real payments. Staging load, actual S3/Telegram and
 backup recovery must pass before production enablement.

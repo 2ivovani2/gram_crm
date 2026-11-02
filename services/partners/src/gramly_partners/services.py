@@ -89,8 +89,9 @@ def program_json(row: Program) -> dict:
 
 
 async def bot_json(session: AsyncSession, row: ManagedBot) -> dict:
+    from .content import instance_summary
     program = await session.get(Program, row.program_id)
-    return {"id": row.id, "telegram_id": row.telegram_id, "username": row.username, "title": row.title,
+    return {**await instance_summary(session, row.id), "id": row.id, "telegram_id": row.telegram_id, "username": row.username, "title": row.title,
             "status": row.status, "program_id": row.program_id, "program_name": program.name if program else "",
             "revision": row.revision, "last_error_code": row.last_error_code, "owner_id": row.owner_id}
 
@@ -106,23 +107,36 @@ async def owner_bot(session: AsyncSession, owner_id: int, bot_id: int, *, lock: 
 def sale_json(row: Sale, bot: ManagedBot) -> dict:
     return {"id": row.id, "created_at": row.created_at.isoformat(), "bot_id": row.bot_id,
             "bot_title": bot.title, "program_name": row.program_name, "buyer_username": row.buyer_username,
-            "gross_usd": usd(row.gross_cents), "gateway_fee_usd": usd(row.fee_cents),
+            "gross_usd": usd(row.gross_cents), "gateway_fee_usd": usd(row.fee_cents) if row.fee_cents is not None else None,
+            "provider": row.provider, "original_currency": row.original_currency,
+            "original_amount": row.original_amount, "valuation_kind": row.valuation_kind,
+            "rate_snapshot": row.rate_snapshot,
             "owner_income_usd": usd(row.owner_cents), "platform_income_usd": usd(row.platform_cents),
             "status": row.status, "is_test": row.is_test}
 
 
 def payout_json(row: PayoutRequest) -> dict:
     return {"id": row.id, "created_at": row.created_at.isoformat(), "amount_usd": usd(row.amount_cents),
-            "status": row.status, "is_test": row.is_test, "owner_id": row.owner_id}
+            "status": row.status, "is_test": row.is_test, "owner_id": row.owner_id,
+            "recipient_telegram_id": row.recipient_telegram_id,
+            "provider": "mock" if row.is_test else "crypto_pay",
+            "original_currency": "USD" if row.is_test else "USDT",
+            "original_amount": usd(row.amount_cents) if row.is_test else row.asset_amount,
+            "valuation_kind": "test" if row.is_test else "actual_usd", "rate_snapshot": row.rate_snapshot}
 
 
-async def balance(session: AsyncSession, owner_id: int) -> dict:
+async def balance(session: AsyncSession, owner_id: int, is_test: bool = True) -> dict:
     values = (await session.execute(select(LedgerEntry.kind, func.sum(LedgerEntry.amount_cents))
-                                   .where(LedgerEntry.owner_id == owner_id, LedgerEntry.is_test.is_(True))
+                                   .where(LedgerEntry.owner_id == owner_id, LedgerEntry.is_test.is_(is_test))
                                    .group_by(LedgerEntry.kind))).all()
     kinds = {kind: int(amount) for kind, amount in values}
+    stars = await session.scalar(select(func.coalesce(func.sum(LedgerEntry.amount_cents), 0)).where(
+        LedgerEntry.owner_id == owner_id, LedgerEntry.is_test.is_(is_test),
+        LedgerEntry.valuation_kind == "stars_estimate"))
+    # Approved policy: Gramly advances liquidity against the Stars accounting estimate.
     return {"available_usd": usd(sum(kinds.values())),
-            "reserved_usd": usd(-kinds.get("reserve", 0) - kinds.get("reserve_release", 0))}
+            "reserved_usd": usd(-kinds.get("reserve", 0) - kinds.get("reserve_release", 0)),
+            "stars_equivalent_usd": usd(int(stars or 0))}
 
 
 async def create_mock_sale(session: AsyncSession, *, bot_id: int, buyer_telegram_id: int,
@@ -152,16 +166,23 @@ async def create_mock_sale(session: AsyncSession, *, bot_id: int, buyer_telegram
     return sale_json(row, bot)
 
 
-async def request_payout(session: AsyncSession, owner_id: int, amount: Decimal | str) -> dict:
-    await session.scalar(select(Owner).where(Owner.id == owner_id).with_for_update())
+async def request_payout(session: AsyncSession, owner_id: int, amount: Decimal | str,
+                         is_test: bool = True) -> dict:
+    owner = await session.scalar(select(Owner).where(Owner.id == owner_id).with_for_update())
+    if not owner:
+        raise HTTPException(404, "Владелец не найден")
     amount_cents = cents(amount)
-    current = await balance(session, owner_id)
+    current = await balance(session, owner_id, is_test)
+    if not is_test and amount_cents < 1000:
+        raise HTTPException(422, "Минимальная выплата — 10 USD")
     if amount_cents <= 0 or amount_cents > cents(current["available_usd"]):
-        raise HTTPException(409, "Недостаточно доступных тестовых средств")
-    row = PayoutRequest(owner_id=owner_id, amount_cents=amount_cents)
+        raise HTTPException(409, "Недостаточно доступных средств выбранного режима")
+    row = PayoutRequest(owner_id=owner_id, amount_cents=amount_cents, is_test=is_test,
+                        recipient_telegram_id=owner.telegram_id, spend_id="partners-" + uuid4().hex)
     session.add(row)
     await session.flush()
-    session.add(LedgerEntry(owner_id=owner_id, payout_id=row.id, kind="reserve", amount_cents=-amount_cents))
+    session.add(LedgerEntry(owner_id=owner_id, payout_id=row.id, kind="reserve", amount_cents=-amount_cents,
+                            is_test=is_test, valuation_kind="test" if is_test else "actual_usd"))
     return payout_json(row)
 
 
@@ -172,14 +193,23 @@ async def settle_payout(session: AsyncSession, payout_id: int, approve: bool) ->
     await session.scalar(select(Owner).where(Owner.id == initial.owner_id).with_for_update())
     row = await session.scalar(select(PayoutRequest).where(PayoutRequest.id == payout_id)
                                .with_for_update().execution_options(populate_existing=True))
-    target = "paid" if approve else "rejected"
+    target = ("paid" if row.is_test else "approved") if approve else "rejected"
     if row.status in {"paid", "rejected"}:
         if row.status != target:
             raise HTTPException(409, "Заявка уже завершена")
         return payout_json(row)
+    if not row.is_test:
+        if row.status in {"processing", "unknown"}:
+            raise HTTPException(409, "Выплата сверяется с провайдером; резерв пока нельзя освободить")
+        if approve:
+            if not row.recipient_telegram_id or row.recipient_telegram_id < 1:
+                raise HTTPException(409, "Получатель выплаты не подтверждён")
+            row.status = "approved"
+            return payout_json(row)
     row.status = target
     session.add(LedgerEntry(owner_id=row.owner_id, payout_id=row.id, kind="reserve_release",
-                           amount_cents=row.amount_cents))
+                           amount_cents=row.amount_cents, is_test=row.is_test,
+                           valuation_kind="test" if row.is_test else "actual_usd"))
     if approve:
         session.add(LedgerEntry(owner_id=row.owner_id, payout_id=row.id, kind="payout",
                                amount_cents=-row.amount_cents))
@@ -196,24 +226,29 @@ def period_bounds(date_from: date | None, date_to: date | None) -> tuple[date, d
             datetime.combine(end + timedelta(days=1), time.min, MOSCOW).astimezone(UTC))
 
 
-async def totals(session: AsyncSession, bot_ids: list[int], start: datetime, end: datetime) -> dict:
+async def totals(session: AsyncSession, bot_ids: list[int], start: datetime, end: datetime,
+                 is_test: bool = True) -> dict:
     amounts = (await session.execute(select(func.count(Sale.id), func.coalesce(func.sum(Sale.gross_cents), 0),
-                                           func.coalesce(func.sum(Sale.owner_cents), 0))
+                                           func.coalesce(func.sum(Sale.owner_cents), 0),
+                                           func.coalesce(func.sum(Sale.owner_cents).filter(Sale.valuation_kind == "stars_estimate"), 0))
                                     .where(Sale.bot_id.in_(bot_ids), Sale.created_at >= start,
-                                           Sale.created_at < end, Sale.status == "confirmed", Sale.is_test.is_(True))))
-    count, sales, income = amounts.one()
-    cohort = select(StartEvent.bot_id, StartEvent.telegram_user_id).where(
+                                           Sale.created_at < end, Sale.status == "confirmed", Sale.is_test.is_(is_test))))
+    count, sales, income, stars = amounts.one()
+    cohort = select(StartEvent.bot_id, StartEvent.telegram_user_id, StartEvent.instance_id).where(
         StartEvent.bot_id.in_(bot_ids), StartEvent.occurred_at >= start, StartEvent.occurred_at < end,
-        StartEvent.is_test.is_(True)).distinct().subquery()
-    started = int(await session.scalar(select(func.count()).select_from(cohort)) or 0)
+        StartEvent.is_test.is_(is_test)).distinct().subquery()
+    people = select(cohort.c.bot_id, cohort.c.telegram_user_id).distinct().subquery()
+    started = int(await session.scalar(select(func.count()).select_from(people)) or 0)
     buyers_query = select(cohort.c.bot_id, cohort.c.telegram_user_id).join(
-        Sale, (Sale.bot_id == cohort.c.bot_id) & (Sale.buyer_telegram_id == cohort.c.telegram_user_id)).where(
-        Sale.created_at >= start, Sale.created_at < end, Sale.status == "confirmed", Sale.is_test.is_(True)
+        Sale, (Sale.bot_id == cohort.c.bot_id) & (Sale.buyer_telegram_id == cohort.c.telegram_user_id)
+        & Sale.instance_id.is_not_distinct_from(cohort.c.instance_id)).where(
+        Sale.created_at >= start, Sale.created_at < end, Sale.status == "confirmed", Sale.is_test.is_(is_test)
     ).distinct().subquery()
     buyers = int(await session.scalar(select(func.count()).select_from(buyers_query)) or 0)
     conversion = (f"{Decimal(buyers) * 100 / Decimal(started):.2f}" if started else None)
     return {"sales_count": count, "sales_usd": usd(sales), "owner_income_usd": usd(income),
-            "conversion_percent": conversion, "started_users": started, "buyers": buyers}
+            "conversion_percent": conversion, "started_users": started, "buyers": buyers,
+            "stars_equivalent_usd": usd(stars)}
 
 
 def bucket_start(value: date, group: str) -> date:
@@ -234,7 +269,7 @@ def next_bucket(value: date, group: str) -> date:
 
 
 async def dashboard(session: AsyncSession, owner_id: int, bot_id: int | None, date_from: date | None,
-                    date_to: date | None, group: str) -> dict:
+                    date_to: date | None, group: str, is_test: bool = True) -> dict:
     if bot_id is not None:
         await owner_bot(session, owner_id, bot_id)
     bot_ids = list((await session.scalars(select(ManagedBot.id).where(
@@ -242,8 +277,8 @@ async def dashboard(session: AsyncSession, owner_id: int, bot_id: int | None, da
     first, last, start, end = period_bounds(date_from, date_to)
     today = datetime.now(MOSCOW).date()
     _, _, today_start, today_end = period_bounds(today, today)
-    summary = await totals(session, bot_ids, start, end)
-    daily = await totals(session, bot_ids, today_start, today_end)
+    summary = await totals(session, bot_ids, start, end, is_test)
+    daily = await totals(session, bot_ids, today_start, today_end, is_test)
     # Bound chart work to 120 buckets; long periods require coarser grouping, not unbounded SQL.
     buckets = []
     current = bucket_start(first, group)
@@ -256,18 +291,19 @@ async def dashboard(session: AsyncSession, owner_id: int, bot_id: int | None, da
     sale_bucket = func.date_trunc(group, func.timezone("Europe/Moscow", Sale.created_at))
     amounts = (await session.execute(select(sale_bucket, func.sum(Sale.gross_cents), func.sum(Sale.owner_cents))
         .where(Sale.bot_id.in_(bot_ids), Sale.created_at >= start, Sale.created_at < end,
-               Sale.status == "confirmed", Sale.is_test.is_(True)).group_by(sale_bucket))).all()
+               Sale.status == "confirmed", Sale.is_test.is_(is_test)).group_by(sale_bucket))).all()
     amount_map = {row[0].date(): (row[1], row[2]) for row in amounts}
     start_bucket = func.date_trunc(group, func.timezone("Europe/Moscow", StartEvent.occurred_at)).label("bucket")
-    cohort = select(start_bucket, StartEvent.bot_id, StartEvent.telegram_user_id).where(
+    cohort = select(start_bucket, StartEvent.bot_id, StartEvent.telegram_user_id, StartEvent.instance_id).where(
         StartEvent.bot_id.in_(bot_ids), StartEvent.occurred_at >= start, StartEvent.occurred_at < end,
-        StartEvent.is_test.is_(True)).distinct().cte("cohort")
-    counts = (await session.execute(select(cohort.c.bucket, func.count()).group_by(cohort.c.bucket))).all()
+        StartEvent.is_test.is_(is_test)).distinct().cte("cohort")
+    people = select(cohort.c.bucket, cohort.c.bot_id, cohort.c.telegram_user_id).distinct().subquery()
+    counts = (await session.execute(select(people.c.bucket, func.count()).group_by(people.c.bucket))).all()
     count_map = {row[0].date(): row[1] for row in counts}
     buyers = select(cohort.c.bucket, cohort.c.bot_id, cohort.c.telegram_user_id).join(
         Sale, (Sale.bot_id == cohort.c.bot_id) & (Sale.buyer_telegram_id == cohort.c.telegram_user_id)
-        & (sale_bucket == cohort.c.bucket)).where(Sale.created_at >= start, Sale.created_at < end,
-            Sale.status == "confirmed", Sale.is_test.is_(True)).distinct().cte("buyers")
+        & (sale_bucket == cohort.c.bucket) & Sale.instance_id.is_not_distinct_from(cohort.c.instance_id)).where(Sale.created_at >= start, Sale.created_at < end,
+            Sale.status == "confirmed", Sale.is_test.is_(is_test)).distinct().cte("buyers")
     counts = (await session.execute(select(buyers.c.bucket, func.count()).group_by(buyers.c.bucket))).all()
     buyer_map = {row[0].date(): row[1] for row in counts}
     series = []
@@ -277,6 +313,6 @@ async def dashboard(session: AsyncSession, owner_id: int, bot_id: int | None, da
         conversion = f"{Decimal(buyer_map.get(left, 0)) * 100 / started:.2f}" if started else None
         series.append({"date": left.isoformat(), "sales_usd": usd(sales),
                        "owner_income_usd": usd(income), "conversion_percent": conversion})
-    return {"is_test": True, "currency": "USD", "period": {"date_from": first.isoformat(),
+    return {"is_test": is_test, "currency": "USD", "period": {"date_from": first.isoformat(),
             "date_to": last.isoformat(), "timezone": "Europe/Moscow"}, "today": daily, "totals": summary,
-            "balance": await balance(session, owner_id), "series": series, "bots_count": len(bot_ids)}
+            "balance": await balance(session, owner_id, is_test), "series": series, "bots_count": len(bot_ids)}

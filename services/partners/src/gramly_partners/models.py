@@ -93,6 +93,7 @@ class StartEvent(Base):
                      Index("partners_start_cohort", "bot_id", "occurred_at", "telegram_user_id"))
     id: Mapped[int] = mapped_column(primary_key=True)
     bot_id: Mapped[int] = mapped_column(ForeignKey("partners_managed_bot.id", ondelete="RESTRICT"))
+    instance_id: Mapped[int | None] = mapped_column(ForeignKey("partners_program_assignment.id", ondelete="RESTRICT"))
     telegram_user_id: Mapped[int] = mapped_column(BigInteger)
     update_id: Mapped[str] = mapped_column(String(128))
     occurred_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
@@ -102,13 +103,21 @@ class StartEvent(Base):
 class Sale(Base):
     __tablename__ = "partners_sale"
     __table_args__ = (
-        CheckConstraint("gross_cents > 0 AND fee_cents >= 0 AND fee_cents <= gross_cents"),
+        CheckConstraint("gross_cents > 0 AND (fee_cents IS NULL OR (fee_cents >= 0 AND fee_cents <= gross_cents))"),
         CheckConstraint("owner_cents >= 0 AND platform_cents >= 0"),
-        CheckConstraint("gross_cents = fee_cents + owner_cents + platform_cents"),
-        CheckConstraint("is_test = true"),
+        CheckConstraint("gross_cents = coalesce(fee_cents, 0) + owner_cents + platform_cents"),
         Index("partners_sale_period", "bot_id", "created_at"),
     )
     id: Mapped[int] = mapped_column(primary_key=True)
+    order_id: Mapped[str | None] = mapped_column(ForeignKey("partners_payment_order.id", ondelete="RESTRICT"), unique=True)
+    instance_id: Mapped[int | None] = mapped_column(ForeignKey("partners_program_assignment.id", ondelete="RESTRICT"))
+    bundle_id: Mapped[int | None] = mapped_column(ForeignKey("partners_catalog_item.id", ondelete="RESTRICT"))
+    publication_version: Mapped[int | None] = mapped_column(Integer)
+    provider: Mapped[str] = mapped_column(String(32), default="mock")
+    original_currency: Mapped[str] = mapped_column(String(8), default="USD")
+    original_amount: Mapped[str] = mapped_column(String(64), default="")
+    valuation_kind: Mapped[str] = mapped_column(String(24), default="test")
+    rate_snapshot: Mapped[dict] = mapped_column(JSONB, default=dict)
     provider_reference: Mapped[str] = mapped_column(String(128), unique=True)
     owner_id: Mapped[int] = mapped_column(ForeignKey("partners_owner.id", ondelete="RESTRICT"), index=True)
     bot_id: Mapped[int] = mapped_column(ForeignKey("partners_managed_bot.id", ondelete="RESTRICT"))
@@ -118,7 +127,7 @@ class Sale(Base):
     buyer_telegram_id: Mapped[int] = mapped_column(BigInteger)
     buyer_username: Mapped[str] = mapped_column(String(64), default="")
     gross_cents: Mapped[int] = mapped_column(BigInteger)
-    fee_cents: Mapped[int] = mapped_column(BigInteger)
+    fee_cents: Mapped[int | None] = mapped_column(BigInteger)
     owner_cents: Mapped[int] = mapped_column(BigInteger)
     platform_cents: Mapped[int] = mapped_column(BigInteger)
     status: Mapped[str] = mapped_column(String(24), default="confirmed")
@@ -128,10 +137,21 @@ class Sale(Base):
 
 class PayoutRequest(Base):
     __tablename__ = "partners_payout_request"
-    __table_args__ = (CheckConstraint("amount_cents > 0"), CheckConstraint("is_test = true"),
-                     CheckConstraint("status IN ('requested','processing','paid','rejected')"))
+    __table_args__ = (CheckConstraint("amount_cents > 0"),                      CheckConstraint("status IN ('requested','approved','processing','unknown','paid','rejected')"),
+                     CheckConstraint("is_test OR amount_cents >= 1000"),
+                     Index("partners_payout_claim", "status", "due_at"))
     id: Mapped[int] = mapped_column(primary_key=True)
     owner_id: Mapped[int] = mapped_column(ForeignKey("partners_owner.id", ondelete="RESTRICT"), index=True)
+    asset_amount: Mapped[str | None] = mapped_column(String(64))
+    rate_snapshot: Mapped[dict] = mapped_column(JSONB, default=dict)
+    recipient_telegram_id: Mapped[int | None] = mapped_column(BigInteger)
+    spend_id: Mapped[str | None] = mapped_column(String(64), unique=True)
+    provider_transfer_id: Mapped[str | None] = mapped_column(String(128), unique=True)
+    attempts: Mapped[int] = mapped_column(Integer, default=0)
+    due_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    lease_until: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    lease_token: Mapped[str | None] = mapped_column(String(64))
+    last_error_code: Mapped[str | None] = mapped_column(String(64))
     amount_cents: Mapped[int] = mapped_column(BigInteger)
     status: Mapped[str] = mapped_column(String(24), default="requested")
     is_test: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -141,12 +161,12 @@ class PayoutRequest(Base):
 class LedgerEntry(Base):
     __tablename__ = "partners_ledger_entry"
     __table_args__ = (UniqueConstraint("sale_id", "kind"), UniqueConstraint("payout_id", "kind"),
-                     CheckConstraint("is_test = true"),
-                     CheckConstraint("kind IN ('commission','reserve','reserve_release','payout')"))
+                                  CheckConstraint("kind IN ('commission','reserve','reserve_release','payout','refund')"))
     id: Mapped[int] = mapped_column(primary_key=True)
     owner_id: Mapped[int] = mapped_column(ForeignKey("partners_owner.id", ondelete="RESTRICT"), index=True)
     sale_id: Mapped[int | None] = mapped_column(ForeignKey("partners_sale.id", ondelete="RESTRICT"))
     payout_id: Mapped[int | None] = mapped_column(ForeignKey("partners_payout_request.id", ondelete="RESTRICT"))
+    valuation_kind: Mapped[str] = mapped_column(String(24), default="test")
     kind: Mapped[str] = mapped_column(String(24))
     amount_cents: Mapped[int] = mapped_column(BigInteger)
     is_test: Mapped[bool] = mapped_column(Boolean, default=True)
@@ -165,10 +185,17 @@ class Media(Base):
 
 class CatalogItem(Base):
     __tablename__ = "partners_catalog_item"
-    __table_args__ = (CheckConstraint("state IN ('draft','published','archived')"),)
+    __table_args__ = (CheckConstraint("state IN ('draft','published','archived','deleted')"),
+                     CheckConstraint("publication_version >= 1"),
+                     CheckConstraint("price_cents IS NULL OR price_cents > 0"),
+                     Index("partners_catalog_published", "program_id", "id",
+                           postgresql_where=text("state = 'published'")))
     id: Mapped[int] = mapped_column(primary_key=True)
     program_id: Mapped[int] = mapped_column(ForeignKey("partners_program.id", ondelete="RESTRICT"))
     title: Mapped[str] = mapped_column(String(256))
+    description: Mapped[str] = mapped_column(Text, default="")
+    publication_version: Mapped[int] = mapped_column(Integer, default=1)
+    price_cents: Mapped[int | None] = mapped_column(BigInteger)
     media_id: Mapped[str] = mapped_column(ForeignKey("partners_media.id", ondelete="RESTRICT"))
     state: Mapped[str] = mapped_column(String(24), default="draft")
     sort_order: Mapped[int] = mapped_column(Integer, default=0)
@@ -251,3 +278,7 @@ class Outbox(Base):
     last_error_code: Mapped[str | None] = mapped_column(String(64))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     sent_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+
+
+# Register domain tables for Alembic and isolated metadata-based tests.
+from . import content_models, payment_models, team_models  # noqa: E402,F401

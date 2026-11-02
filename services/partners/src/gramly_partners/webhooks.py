@@ -31,7 +31,7 @@ async def bounded_update(request: Request) -> dict[str, Any]:
         identifier = update.get("update_id")
         if type(identifier) is not int or not 0 <= identifier <= 2**63 - 1:
             raise ValueError
-        for name in ("message", "callback_query"):
+        for name in ("message", "callback_query", "pre_checkout_query"):
             node = update.get(name)
             if node is not None and not isinstance(node, dict):
                 raise ValueError
@@ -45,7 +45,7 @@ async def bounded_update(request: Request) -> dict[str, Any]:
 
 
 def actor_id(update: dict[str, Any]) -> int | None:
-    sender = (update.get("callback_query") or update.get("message") or {}).get("from", {})
+    sender = (update.get("pre_checkout_query") or update.get("callback_query") or update.get("message") or {}).get("from", {})
     value = sender.get("id") if isinstance(sender, dict) else None
     return value if type(value) is int and 0 < value <= 2**63 - 1 else None
 
@@ -70,13 +70,17 @@ async def store(request: Request, secret: str, bot_id: int | None) -> dict[str, 
                     raise HTTPException(403, "Нет доступа")
                 update = await bounded_update(request)
                 keyring = TokenKeyring.parse(settings.token_encryption_keys)
-                source = f"client:{bot_id}" if bot_id is not None else "owner"
+                message = update.get("message") or {}
+                payment = bool(update.get("pre_checkout_query") or message.get("successful_payment")
+                               or message.get("refunded_payment"))
+                realm = "test" if settings.telegram_test_environment else "live"
+                source = ((f"payment:stars:{realm}:{bot_id or 'owner'}") if payment
+                          else f"client:{bot_id}" if bot_id is not None else "owner")
                 identifier = await session.scalar(insert(InboxEvent).values(
                     source_key=source, update_id=update["update_id"], actor_telegram_id=actor_id(update),
                     bot_id=bot_id, payload_ciphertext=keyring.encrypt(json.dumps(update)),
                 ).on_conflict_do_nothing(index_elements=["source_key", "update_id"]).returning(InboxEvent.id))
                 # Remove a token message before potentially slow onboarding; both intents commit together.
-                message = update.get("message") or {}
                 content = str(message.get("text") or message.get("caption") or "")
                 if identifier is not None and bot_id is None and TOKEN_PATTERN.search(content):
                     chat = message.get("chat") or {}
