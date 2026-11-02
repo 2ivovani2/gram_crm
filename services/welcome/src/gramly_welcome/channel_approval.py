@@ -87,7 +87,7 @@ async def set_channel_approval(
             ManagedBot.owner_id == owner_id,
             ManagedBot.is_active.is_(True),
         )
-        .with_for_update(of=ManagedBot)
+        .with_for_update(key_share=True, of=ManagedBot)
     )
     if bot is None:
         raise LookupError("Канал не найден")

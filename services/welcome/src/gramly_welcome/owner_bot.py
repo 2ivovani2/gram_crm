@@ -1489,7 +1489,7 @@ async def receive_replacement_token(message: Message, owner: Owner, state: FSMCo
         async with session_factory() as session:
             current = await session.scalar(select(ManagedBot).where(
                 ManagedBot.id == managed.id, ManagedBot.owner_id == owner.id, ManagedBot.is_active.is_(True)
-            ).with_for_update())
+            ).with_for_update(key_share=True))
             if current is None:
                 raise ValueError("Bot access changed")
             await resolve_incident(session, current.id, "invalid_bot_token")

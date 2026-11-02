@@ -148,7 +148,7 @@ def template_view(row: MessageTemplate) -> dict[str, Any]:
 
 async def install_template(session: AsyncSession, *, owner_id: int, bot_id: int, template_id: int, key: str) -> dict[str, Any]:
     bot = await session.scalar(select(ManagedBot).where(ManagedBot.id == bot_id,
-        ManagedBot.owner_id == owner_id, ManagedBot.is_active.is_(True)).with_for_update())
+        ManagedBot.owner_id == owner_id, ManagedBot.is_active.is_(True)).with_for_update(key_share=True))
     if bot is None:
         raise ContentValidationError("Бот недоступен")
     from .setup_access import assert_content_edit_allowed

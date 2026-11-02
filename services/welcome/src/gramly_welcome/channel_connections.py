@@ -23,7 +23,7 @@ async def connect_channels(
 ) -> None:
     bot = await session.scalar(select(ManagedBot).where(
         ManagedBot.id == bot_id, ManagedBot.owner_id == owner_id, ManagedBot.is_active.is_(True),
-    ).with_for_update())
+    ).with_for_update(key_share=True))
     if bot is None:
         raise LookupError("Нет доступа к боту")
     for chat in chats:
@@ -51,7 +51,7 @@ async def connect_channels(
 async def disconnect_channel(session: AsyncSession, *, owner_id: int, channel_id: int) -> None:
     channel = await session.scalar(select(Channel).join(ManagedBot).where(
         Channel.id == channel_id, ManagedBot.owner_id == owner_id,
-    ).with_for_update())
+    ).with_for_update(key_share=True))
     if channel is None:
         raise LookupError("Нет доступа к каналу")
     bot = await session.get(ManagedBot, channel.bot_id)

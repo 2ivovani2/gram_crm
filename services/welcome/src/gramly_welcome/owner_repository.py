@@ -123,7 +123,7 @@ async def set_audience_captcha(
 ) -> ManagedBot | None:
     bot = cast(ManagedBot | None, await session.scalar(select(ManagedBot).where(
         ManagedBot.id == bot_id, ManagedBot.owner_id == owner_id, ManagedBot.is_active.is_(True),
-    ).with_for_update().execution_options(populate_existing=True)))
+    ).with_for_update(key_share=True).execution_options(populate_existing=True)))
     if bot is None:
         return None
     if revision is not None and revision != (bot.audience_captcha_revision or 0):
@@ -360,7 +360,7 @@ async def save_welcome_message(
     media: dict[str, Any] | None,
 ) -> WelcomeMessageVersion:
     await guard_legacy_content(session, bot_id, owner_id=owner_id)
-    await session.execute(select(ManagedBot.id).where(ManagedBot.id == bot_id).with_for_update())
+    await session.execute(select(ManagedBot.id).where(ManagedBot.id == bot_id).with_for_update(key_share=True))
     version_number = (
         int(
             await session.scalar(
@@ -469,7 +469,7 @@ async def finalize_due_albums(session: AsyncSession, limit: int = 20) -> list[tu
         )
         if draft.finalized_version_id is None:
             await session.execute(
-                select(ManagedBot.id).where(ManagedBot.id == draft.bot_id).with_for_update()
+                select(ManagedBot.id).where(ManagedBot.id == draft.bot_id).with_for_update(key_share=True)
             )
             try:
                 await assert_content_edit_allowed(session, draft.bot_id)

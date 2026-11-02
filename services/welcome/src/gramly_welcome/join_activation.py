@@ -130,7 +130,7 @@ async def load_activation_context(
         ).join(JoinRequest, JoinRequest.id == JoinRequestActivation.join_request_id))).one_or_none()
         if identity is None:
             return None
-        await session.get(ManagedBot, identity[0], with_for_update=True, populate_existing=True)
+        await session.get(ManagedBot, identity[0], with_for_update={"key_share": True}, populate_existing=True)
         await session.get(Channel, identity[1], with_for_update=True, populate_existing=True)
         query = query.with_for_update().execution_options(populate_existing=True)
     activation = await session.scalar(query)
