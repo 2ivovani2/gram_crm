@@ -128,7 +128,7 @@ async def save_broadcast(
             ManagedBot.owner_id == owner_id,
             ManagedBot.is_active.is_(True),
         )
-        .with_for_update()
+        .with_for_update(key_share=True)
     )
     if bot is None:
         raise ContentValidationError("Бот недоступен")

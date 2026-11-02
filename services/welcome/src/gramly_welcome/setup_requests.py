@@ -368,7 +368,7 @@ async def create_request(
                 ManagedBot.is_active.is_(True),
             )
             .order_by(ManagedBot.id)
-            .with_for_update()
+            .with_for_update(key_share=True)
         )
     )
     if len(bots) != len(set(bot_ids)):
@@ -675,7 +675,7 @@ async def accept_package(
                 ManagedBot.is_active.is_(True),
             )
             .order_by(ManagedBot.id)
-            .with_for_update()
+            .with_for_update(key_share=True)
         )
     )
     if len(bots) != len(bot_ids):

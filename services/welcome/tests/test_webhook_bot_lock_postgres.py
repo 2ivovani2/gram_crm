@@ -1,14 +1,28 @@
-"""Foreign-key inserts must proceed while non-key bot diagnostics are held open."""
+"""Webhook foreign-key inserts must proceed while non-key bot state transactions stay open."""
 import asyncio
 import os
 import uuid
+from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
 from gramly_welcome.bot_diagnostics import record_incident, resolve_incident
-from gramly_welcome.models import Base, InboxEvent, InboxSource, ManagedBot, Owner, OwnerNotification
+from gramly_welcome.join_activation import load_activation_context
+from gramly_welcome.models import (
+    Base,
+    Channel,
+    Contact,
+    InboxEvent,
+    InboxSource,
+    JoinRequest,
+    JoinRequestActivation,
+    ManagedBot,
+    Owner,
+    OwnerNotification,
+)
+from gramly_welcome.owner_repository import set_audience_captcha
 from gramly_welcome.repository import insert_inbox_event
 
 DATABASE_URL = os.getenv('WELCOME_TEST_DATABASE_URL')
@@ -16,8 +30,8 @@ pytestmark = pytest.mark.skipif(not DATABASE_URL, reason='Local PostgreSQL requi
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize('action', ['record', 'resolve'])
-async def test_diagnostics_do_not_block_webhook_foreign_keys(action: str) -> None:
+@pytest.mark.parametrize('action', ['record', 'resolve', 'activation', 'settings'])
+async def test_bot_state_transactions_do_not_block_webhook_foreign_keys(action: str) -> None:
     assert DATABASE_URL
     schema = 'webhook_bot_lock_' + uuid.uuid4().hex
     engine = create_async_engine(DATABASE_URL,
@@ -39,11 +53,32 @@ async def test_diagnostics_do_not_block_webhook_foreign_keys(action: str) -> Non
             if action == 'resolve':
                 await record_incident(session, bot_id, 'invalid_bot_token')
             session.add(InboxSource(source_key='fixture', bot_id=bot_id))
+            if action == 'activation':
+                channel = Channel(bot_id=bot_id, telegram_id=-2, title='isolated')
+                contact = Contact(bot_id=bot_id, telegram_id=3)
+                session.add_all([channel, contact])
+                await session.flush()
+                request = JoinRequest(bot_id=bot_id, channel_id=channel.id,
+                    contact_id=contact.id, telegram_update_id=10)
+                session.add(request)
+                await session.flush()
+                activation = JoinRequestActivation(public_id=uuid.uuid4(), join_request_id=request.id,
+                    bot_id=bot_id, contact_id=contact.id, token_digest='test', due_at=datetime.now(UTC),
+                    expires_at=datetime.now(UTC) + timedelta(minutes=5))
+                session.add(activation)
+                await session.flush()
+                activation_id = activation.id
         async with sessions() as diagnostics, diagnostics.begin():
             if action == 'record':
                 await record_incident(diagnostics, bot_id, 'invalid_bot_token')
-            else:
+            elif action == 'resolve':
                 await resolve_incident(diagnostics, bot_id, 'invalid_bot_token')
+            elif action == 'activation':
+                assert await load_activation_context(diagnostics, activation_id=activation_id,
+                    for_update=True) is not None
+            else:
+                assert await set_audience_captcha(diagnostics, owner_id=owner.id, bot_id=bot_id,
+                    enabled=False) is not None
             # Hold the diagnostics transaction open. Both a preexisting source
             # and a first event must remain independently durable.
             async def ingest(source: str, update_id: int) -> None:
@@ -59,7 +94,7 @@ async def test_diagnostics_do_not_block_webhook_foreign_keys(action: str) -> Non
             refreshed = await session.get(ManagedBot, bot_id)
             assert refreshed is not None
             assert ('invalid_bot_token' in refreshed.delivery_issues) == (action == 'record')
-            assert len(list(await session.scalars(select(OwnerNotification)))) == 1
+            assert len(list(await session.scalars(select(OwnerNotification)))) == (1 if action in {'record', 'resolve'} else 0)
     finally:
         async with engine.begin() as connection:
             await connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))

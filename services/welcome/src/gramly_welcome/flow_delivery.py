@@ -208,7 +208,7 @@ async def _legacy_welcome_flow(session: AsyncSession, bot: ManagedBot) -> tuple[
         WelcomeMessageVersion.bot_id == bot.id, WelcomeMessageVersion.is_active.is_(True)))
     if legacy is None:
         return None
-    await session.execute(select(ManagedBot.id).where(ManagedBot.id == bot.id).with_for_update())
+    await session.execute(select(ManagedBot.id).where(ManagedBot.id == bot.id).with_for_update(key_share=True))
     existing = (await session.execute(select(ContentFlow, ContentFlowVersion)
         .join(ContentFlowVersion, ContentFlowVersion.flow_id == ContentFlow.id)
         .where(ContentFlow.bot_id == bot.id, ContentFlow.kind == "welcome",
