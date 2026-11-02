@@ -56,8 +56,9 @@ async def test_diagnostics_do_not_block_webhook_foreign_keys(action: str) -> Non
             assert len(list(await session.scalars(select(InboxEvent)))) == 2
             assert {r.source_key: r.pending_count for r in await session.scalars(select(InboxSource))} == {
                 'fixture': 1, 'new-fixture': 1}
-            bot = await session.get(ManagedBot, bot_id)
-            assert ('invalid_bot_token' in bot.delivery_issues) == (action == 'record')
+            refreshed = await session.get(ManagedBot, bot_id)
+            assert refreshed is not None
+            assert ('invalid_bot_token' in refreshed.delivery_issues) == (action == 'record')
             assert len(list(await session.scalars(select(OwnerNotification)))) == 1
     finally:
         async with engine.begin() as connection:
