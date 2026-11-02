@@ -1,0 +1,154 @@
+import asyncio
+import hashlib
+import json
+import tempfile
+from collections.abc import AsyncIterator
+from uuid import uuid4
+
+import boto3
+from botocore.config import Config
+from fastapi import APIRouter, HTTPException, Request, UploadFile
+from fastapi.responses import StreamingResponse
+
+from .auth import AdminDep, MutationAdminDep, SessionDep, SettingsDep
+from .models import Media
+from .services import mutate
+
+router = APIRouter(prefix="/api/admin/v1/partners/media", tags=["partners-media"])
+
+
+def storage(settings):
+    if not settings.s3_endpoint_url or not settings.s3_access_key_id or not settings.s3_secret_access_key:
+        raise HTTPException(503, "Хранилище GramlyPartners не настроено")
+    return boto3.client("s3", endpoint_url=settings.s3_endpoint_url, region_name=settings.s3_region_name,
+                        aws_access_key_id=settings.s3_access_key_id,
+                        aws_secret_access_key=settings.s3_secret_access_key,
+                        config=Config(connect_timeout=2, read_timeout=10, retries={"max_attempts": 2},
+                                      s3={"addressing_style": settings.s3_addressing_style}))
+
+
+async def validate_video(path: str) -> None:
+    try:
+        process = await asyncio.create_subprocess_exec(
+            "ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe", "-show_entries",
+            "format=format_name,duration:stream=codec_type,codec_name,width,height", "-of", "json", path,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
+        )
+    except OSError:
+        raise HTTPException(503, "Проверка видео временно недоступна") from None
+    try:
+        stdout, _ = await asyncio.wait_for(process.communicate(), timeout=10)
+    except BaseException:
+        process.kill()
+        await process.wait()
+        raise
+    try:
+        info = json.loads(stdout)
+        videos = [stream for stream in info.get("streams", []) if stream.get("codec_type") == "video"]
+        duration = float(info["format"]["duration"])
+        if (process.returncode or "mp4" not in info["format"]["format_name"].split(",")
+                or len(videos) != 1 or not 0 < duration <= 60
+                or videos[0].get("width", 0) <= 0 or videos[0].get("width") != videos[0].get("height")
+                or videos[0].get("codec_name") != "h264"):
+            raise ValueError
+    except (ValueError, TypeError, KeyError):
+        raise HTTPException(422, "Нужен квадратный MP4/H.264 длительностью до 60 секунд") from None
+
+
+@router.post("")
+async def upload(request: Request, admin: MutationAdminDep, session: SessionDep,
+                 settings: SettingsDep) -> dict:
+    # Bound the complete multipart body before Starlette parses/spools it.
+    declared = request.headers.get("content-length", "")
+    if declared.isdigit() and int(declared) > settings.media_max_bytes + 65536:
+        raise HTTPException(413, "Файл больше 20 МиБ")
+    slots = getattr(request.app.state, "partners_media_slots", None)
+    if slots is None:
+        # Assignment occurs before yielding, so all requests in this app share the configured bulkhead.
+        slots = request.app.state.partners_media_slots = asyncio.Semaphore(settings.media_upload_concurrency)
+    try:
+        async with asyncio.timeout(120):
+            async with slots:
+                return await _upload(request, admin, session, settings)
+    except TimeoutError:
+        raise HTTPException(408, "Загрузка заняла слишком долго") from None
+
+
+async def _upload(request, admin, session, settings) -> dict:
+    # Bound chunked multipart input while Starlette spools files to disk.
+    original_receive = request._receive
+    received = 0
+    async def bounded_receive():
+        nonlocal received
+        message = await original_receive()
+        received += len(message.get("body", b""))
+        if received > settings.media_max_bytes + 65536:
+            raise HTTPException(413, "Файл больше 20 МиБ")
+        return message
+    request._receive = bounded_receive
+    async with request.form(max_files=1, max_fields=0, max_part_size=settings.media_max_bytes) as form:
+        file = form.get("file")
+        if not isinstance(file, UploadFile) and not (hasattr(file, "read") and hasattr(file, "filename")):
+            raise HTTPException(422, "Добавьте один видеофайл")
+        size = 0
+        digest = hashlib.sha256()
+        with tempfile.NamedTemporaryFile(suffix=".mp4") as handle:
+            while chunk := await file.read(256 * 1024):
+                size += len(chunk)
+                if size > settings.media_max_bytes:
+                    raise HTTPException(413, "Файл больше 20 МиБ")
+                digest.update(chunk)
+                handle.write(chunk)
+            handle.flush()
+            if not size:
+                raise HTTPException(422, "Пустой файл")
+            await validate_video(handle.name)
+            content_hash = digest.hexdigest()
+            async def operation() -> dict:
+                media_id = str(uuid4())
+                key = f"partners/catalog/{media_id}/{content_hash}.mp4"
+                client = storage(settings)
+                handle.seek(0)
+                upload_task = asyncio.create_task(asyncio.to_thread(
+                    client.upload_fileobj, handle, settings.s3_bucket_name, key,
+                    ExtraArgs={"ContentType": "video/mp4"}))
+                try:
+                    await asyncio.shield(upload_task)
+                except BaseException:
+                    await asyncio.gather(upload_task, return_exceptions=True)
+                    raise
+                finally:
+                    client.close()
+                session.add(Media(id=media_id, storage_key=key, size_bytes=size,
+                                  content_type="video/mp4", uploaded_by=admin.username))
+                return {"id": media_id, "preview_url": f"/api/admin/v1/partners/media/{media_id}",
+                        "size_bytes": size, "content_type": "video/mp4"}
+            try:
+                return await mutate(request, session, f"admin:{admin.username}", {"sha256": content_hash},
+                                    operation, actor=admin.username, resource="media")
+            except HTTPException:
+                raise
+            except Exception:
+                raise HTTPException(503, "Не удалось сохранить файл. Повторите загрузку с тем же ключом") from None
+
+
+@router.get("/{media_id}")
+async def preview(media_id: str, admin: AdminDep, session: SessionDep, settings: SettingsDep):
+    row = await session.get(Media, media_id)
+    if not row:
+        raise HTTPException(404, "Файл не найден")
+    client = storage(settings)
+    try:
+        result = await asyncio.to_thread(client.get_object, Bucket=settings.s3_bucket_name, Key=row.storage_key)
+    except Exception:
+        client.close()
+        raise HTTPException(503, "Файл временно недоступен") from None
+    async def chunks() -> AsyncIterator[bytes]:
+        try:
+            while chunk := await asyncio.to_thread(result["Body"].read, 256 * 1024):
+                yield chunk
+        finally:
+            result["Body"].close()
+            client.close()
+    return StreamingResponse(chunks(), media_type="video/mp4", headers={"Cache-Control": "no-store",
+        "X-Content-Type-Options": "nosniff", "Content-Disposition": "inline"})

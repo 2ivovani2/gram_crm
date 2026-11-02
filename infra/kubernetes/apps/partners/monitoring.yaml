@@ -1,0 +1,80 @@
+apiVersion: monitoring.coreos.com/v1
+kind: ServiceMonitor
+metadata:
+  name: gramly-partners
+  namespace: gramly-partners
+  labels: {release: kube-prometheus-stack}
+spec:
+  selector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [gramly-partners-api, gramly-partners-worker]
+  endpoints:
+    - {port: http, path: /metrics, interval: 30s, scrapeTimeout: 5s}
+    - {port: metrics, path: /metrics, interval: 30s, scrapeTimeout: 5s}
+---
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: gramly-partners
+  namespace: observability
+  labels: {release: kube-prometheus-stack, app.kubernetes.io/part-of: gramly-partners}
+spec:
+  groups:
+    - name: gramly.partners.health
+      rules:
+        - alert: GramlyPartnersWebhookSlow
+          expr: histogram_quantile(0.99, sum by (le) (rate(partners_webhook_duration_seconds_bucket{namespace="gramly-partners",status="200"}[5m]))) > 0.25
+          for: 10m
+          labels: {severity: warning}
+          annotations: {summary: "GramlyPartners webhook p99 exceeds 250ms"}
+        - alert: GramlyPartnersDiagnosticsStale
+          expr: time() - min(partners_queue_metrics_updated_seconds{namespace="gramly-partners"}) > 600
+          for: 2m
+          labels: {severity: warning}
+          annotations: {summary: "GramlyPartners queue diagnostics are over ten minutes old"}
+        - alert: GramlyPartnersQueueDelayed
+          expr: max(partners_oldest_pending_age_seconds{namespace="gramly-partners"}) > 60
+          for: 5m
+          labels: {severity: warning}
+          annotations: {summary: "GramlyPartners durable queue has waited over a minute"}
+        - alert: GramlyPartnersWorkerMissing
+          expr: absent(partners_worker_heartbeat_timestamp_seconds{namespace="gramly-partners"}) or (time() - max(partners_worker_heartbeat_timestamp_seconds{namespace="gramly-partners"}) > 90)
+          for: 2m
+          labels: {severity: critical}
+          annotations: {summary: "GramlyPartners worker heartbeat is missing or stale"}
+        - alert: GramlyPartnersYieldingToHello
+          expr: max(partners_hello_paused{namespace="gramly-partners"}) > 0
+          for: 15m
+          labels: {severity: warning}
+          annotations: {summary: "GramlyPartners background work has yielded to Hello for fifteen minutes"}
+        - alert: GramlyPartnersManualReviewRequired
+          expr: sum(partners_queue_depth{namespace="gramly-partners",status=~"dead|unknown"}) > 0
+          for: 5m
+          labels: {severity: warning}
+          annotations: {summary: "GramlyPartners has failed or ambiguous operations requiring review"}
+        - alert: GramlyPartnersReplicaUnavailable
+          expr: max(kube_deployment_status_replicas_unavailable{namespace="gramly-partners"}) > 0
+          for: 5m
+          labels: {severity: warning}
+          annotations: {summary: "A GramlyPartners deployment has an unavailable replica"}
+        - alert: GramlyPartnersDatabaseMemoryHigh
+          expr: max(container_memory_working_set_bytes{namespace="gramly-partners",container="postgres"}) > 1400 * 1024 * 1024
+          for: 5m
+          labels: {severity: warning}
+          annotations: {summary: "GramlyPartners PostgreSQL is approaching its 1536Mi memory limit"}
+        - alert: GramlyPartnersDatabaseNotReady
+          expr: min(cnpg_collector_up{namespace="gramly-partners"}) < 1
+          for: 2m
+          labels: {severity: critical}
+          annotations: {summary: "GramlyPartners PostgreSQL exporter cannot inspect an instance"}
+        - alert: GramlyPartnersDatabaseMetricsMissing
+          expr: absent(cnpg_collector_up{namespace="gramly-partners"}) == 1
+          for: 10m
+          labels: {severity: warning}
+          annotations: {summary: "GramlyPartners PostgreSQL diagnostics are unavailable"}
+        - alert: GramlyPartnersOOM
+          expr: sum(increase(container_oom_events_total{namespace="gramly-partners"}[15m])) > 0
+          labels: {severity: critical}
+          annotations: {summary: "GramlyPartners container exhausted memory"}

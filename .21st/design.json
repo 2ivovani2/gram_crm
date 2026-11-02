@@ -114,6 +114,24 @@
         "AnimatedNumber",
         "EditorStageRail"
       ]
+    },
+    {
+      "product": "GramlyPartners",
+      "date": "2026-11-02",
+      "direction": "Purple product-scoped Telegram partner dashboard with existing Cubigator, Onest/Manrope and Lumen primitives",
+      "reference": "User-authorized GRAMLY PP Telegram channel mockups",
+      "catalogReferences": [
+        "https://21st.dev/@uvain/components/revenue-charts-kpi",
+        "https://21st.dev/@felipemenezes098/components/content-11"
+      ],
+      "implementation": "Original project components; catalog metadata used for composition only, no generated or retrieved component code installed",
+      "constraints": [
+        "Own product sessions and finance",
+        "Mock-only pilot",
+        "No changes to Hello accent or existing referral programme",
+        "Six screens, four mobile navigation items",
+        "No new frontend dependency"
+      ]
     }
   ],
   "evidence": [

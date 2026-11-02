@@ -1,0 +1,76 @@
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata: {name: gramly-partners-backups, namespace: gramly-partners}
+spec:
+  configuration:
+    destinationPath: s3://gramly-backups/cnpg/gramly-partners
+    endpointURL: https://ewr1.vultrobjects.com
+    s3Credentials:
+      accessKeyId: {name: gramly-partners-backup-s3, key: AWS_ACCESS_KEY_ID}
+      secretAccessKey: {name: gramly-partners-backup-s3, key: AWS_SECRET_ACCESS_KEY}
+      region: {name: gramly-partners-backup-s3, key: AWS_REGION}
+    wal: {compression: gzip, maxParallel: 2}
+    data: {compression: gzip, jobs: 1}
+  retentionPolicy: 30d
+  instanceSidecarConfiguration:
+    resources:
+      requests: {cpu: 50m, memory: 64Mi}
+      limits: {cpu: 250m, memory: 256Mi}
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata: {name: gramly-partners-postgres, namespace: gramly-partners}
+spec:
+  instances: 2
+  priorityClassName: gramly-partners-background
+  imageName: ghcr.io/cloudnative-pg/postgresql:17.10-standard-trixie@sha256:78c4fdf165e8ffb1b5b7a7fc6b22b3cf37890a338b4c1c8c4d913896129a86da
+  primaryUpdateStrategy: supervised
+  bootstrap:
+    initdb:
+      database: gramly_partners
+      owner: gramly_partners
+      secret: {name: gramly-partners-postgres-app}
+      encoding: UTF8
+      postInitApplicationSQL:
+        - >-
+          CREATE FUNCTION public.partners_sync_ready() RETURNS boolean
+          LANGUAGE sql SECURITY DEFINER SET search_path = pg_catalog
+          AS 'SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_stat_replication WHERE state = ''streaming'' AND sync_state IN (''sync'', ''quorum''))';
+        - REVOKE ALL ON FUNCTION public.partners_sync_ready() FROM PUBLIC;
+        - GRANT EXECUTE ON FUNCTION public.partners_sync_ready() TO gramly_partners;
+  storage: {storageClass: vultr-block-storage-retain, size: 20Gi}
+  resources:
+    requests: {cpu: 500m, memory: 768Mi}
+    limits: {cpu: "2", memory: 1536Mi}
+  affinity:
+    enablePodAntiAffinity: true
+    podAntiAffinityType: required
+    topologyKey: kubernetes.io/hostname
+    nodeSelector: {gramly.tech/partners-capacity: approved}
+  postgresql:
+    synchronous: {method: any, number: 1, dataDurability: required}
+    parameters:
+      max_connections: "60"
+      shared_buffers: 256MB
+      synchronous_commit: "on"
+      statement_timeout: "2000"
+      lock_timeout: "1000"
+      # External Telegram/media calls are bounded; do not kill their durable intent transaction at 10s.
+      idle_in_transaction_session_timeout: "60000"
+  monitoring: {enablePodMonitor: true}
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters: {barmanObjectName: gramly-partners-backups}
+  enableSuperuserAccess: false
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata: {name: gramly-partners-daily, namespace: gramly-partners}
+spec:
+  schedule: "0 15 2 * * *"
+  backupOwnerReference: self
+  cluster: {name: gramly-partners-postgres}
+  method: plugin
+  pluginConfiguration: {name: barman-cloud.cloudnative-pg.io}
+  target: prefer-standby

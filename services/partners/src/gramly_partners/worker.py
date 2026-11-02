@@ -1,0 +1,313 @@
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import json
+import logging
+import random
+import secrets
+from datetime import timedelta
+from pathlib import Path
+from typing import Any
+
+import httpx
+from prometheus_client import Gauge, start_http_server
+from sqlalchemy import and_, case, func, or_, select, text, update
+from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
+from sqlalchemy.orm import aliased
+
+from .bot import bot_operation, client_event, connect, enqueue, owner_event
+from .config import Settings, get_settings
+from .crypto import TokenKeyring
+from .db import build_session_factory
+from .models import InboxEvent, ManagedBot, Outbox, Owner, OwnerState, utcnow
+from .telegram import Telegram, TelegramError
+
+DEPTH = Gauge("partners_queue_depth", "Ready durable work", ["queue", "status"])
+AGE = Gauge("partners_oldest_pending_age_seconds", "Age of ready durable work", ["queue"])
+HEARTBEAT = Gauge("partners_worker_heartbeat_timestamp_seconds", "Worker loop heartbeat")
+PAUSED = Gauge("partners_hello_paused", "Background work paused to protect Hello")
+METRICS_UPDATED = Gauge("partners_queue_metrics_updated_seconds", "Last successful bounded queue sample")
+logger = logging.getLogger(__name__)
+
+
+def lock_key(value: str) -> int:
+    return int.from_bytes(hashlib.sha256(value.encode()).digest()[:8], "big", signed=True)
+
+
+async def claim(sessions: async_sessionmaker[AsyncSession], model: Any, lease_seconds: int,
+                *, background_paused: bool = False, lane: str | None = None,
+                cursors: dict[str, str] | None = None) -> tuple[int, str] | None:
+    now = utcnow()
+    async with sessions() as session, session.begin():
+        if model is Outbox:
+            # A crash after Telegram accepted a send must never replay the business response blindly.
+            await session.execute(update(Outbox).where(
+                Outbox.status == "processing", Outbox.lease_until < now,
+                Outbox.method.in_(["sendMessage", "sendPhoto"]),
+            ).values(status="unknown", last_error_code="send_outcome_unknown", lease_token=None, lease_until=None))
+        available = or_(and_(model.status == "pending", model.due_at <= now),
+                        and_(model.status == "processing", model.lease_until < now))
+        query = select(model).where(available)
+        if model is InboxEvent and background_paused:
+            query = query.where(~InboxEvent.source_key.like("client:%"))
+        if model is Outbox:
+            prior = aliased(Outbox)
+            blocked = select(prior.id).where(
+                prior.id < Outbox.id, prior.chat_id == Outbox.chat_id,
+                prior.bot_id.is_not_distinct_from(Outbox.bot_id),
+                prior.method.in_(["sendMessage", "sendPhoto"]), prior.status.in_(["pending", "processing"]),
+            ).exists()
+            source = func.concat(func.coalesce(Outbox.bot_id, 0), ":", Outbox.chat_id)
+            after = (cursors or {}).get("outbox", "")
+            query = query.where(or_(Outbox.method.not_in(["sendMessage", "sendPhoto"]), ~blocked))
+            query = query.order_by((Outbox.method != "deleteMessage"),
+                                   case((source > after, 0), else_=1), source, model.due_at, model.id)
+        else:
+            if lane:
+                query = query.where(InboxEvent.source_key == "owner" if lane == "owner"
+                                    else InboxEvent.source_key.like(f"{lane}:%"))
+            after = (cursors or {}).get(lane or "all", "")
+            source = case((InboxEvent.source_key == "owner", func.concat("owner:", InboxEvent.actor_telegram_id)),
+                          else_=InboxEvent.source_key)
+            priority = case((InboxEvent.source_key == "owner", 0),
+                            (InboxEvent.source_key.like("operation:%"), 1), else_=2)
+            query = query.order_by(*([priority] if lane is None else []),
+                                   case((source > after, 0), else_=1),
+                                   source, model.due_at, model.id)
+        row = await session.scalar(query.limit(1).with_for_update(skip_locked=True))
+        if row is None:
+            return None
+        row.status, row.lease_token = "processing", secrets.token_hex(16)
+        row.lease_until = now + timedelta(seconds=lease_seconds)
+        row.attempts += 1
+        if model is InboxEvent and cursors is not None:
+            cursors[lane or "all"] = (f"owner:{row.actor_telegram_id}" if row.source_key == "owner" else row.source_key)
+        elif model is Outbox and cursors is not None:
+            cursors["outbox"] = f"{row.bot_id or 0}:{row.chat_id}"
+        return row.id, row.lease_token
+
+
+async def retry(sessions: async_sessionmaker[AsyncSession], model: Any, identifier: int, lease: str,
+                exc: TelegramError, settings: Settings, keyring: TokenKeyring) -> None:
+    async with sessions() as session, session.begin():
+        row = await session.scalar(select(model).where(model.id == identifier, model.lease_token == lease)
+                                   .with_for_update())
+        if row is None:
+            return
+        row.last_error_code = exc.code
+        row.lease_until, row.lease_token = None, None
+        if exc.ambiguous:
+            row.status = "unknown" if model is Outbox else "dead"
+        elif exc.retry_after is not None and row.attempts < settings.max_attempts:
+            row.status = "pending"
+            row.due_at = utcnow() + timedelta(seconds=max(exc.retry_after, min(300, 2**row.attempts)) + random.random())
+        else:
+            row.status = "dead"
+        if model is InboxEvent and row.status == "dead":
+            row.payload_ciphertext = keyring.encrypt("{}")
+            row.finished_at = utcnow()
+            if (row.source_key == "owner" or row.source_key.startswith("operation:onboard:")) and row.actor_telegram_id in settings.pilot_owner_ids:
+                enqueue(session, keyring, row.actor_telegram_id,
+                        "⚠️ Не удалось завершить действие. Откройте /start и повторите попытку. Токен потребуется отправить заново.")
+        if row.bot_id and (exc.code == "token_revoked" or (model is InboxEvent and row.status == "dead")):
+            bot = await session.scalar(select(ManagedBot).where(ManagedBot.id == row.bot_id).with_for_update())
+            if bot is not None and bot.status != "detached":
+                changed = bot.status != "error" or bot.last_error_code != exc.code
+                bot.status, bot.last_error_code = "error", exc.code
+                if changed:
+                    bot.revision += 1
+                    owner = await session.get(Owner, bot.owner_id)
+                    if owner:
+                        import html
+                        enqueue(session, keyring, owner.telegram_id,
+                                f"⚠️ Боту <b>{html.escape(bot.title)}</b> нужно внимание. "
+                                "Проверьте состояние в кабинете. При отзыве токена подключите его заново через выбор ПП.")
+
+
+async def process_inbox(sessions: async_sessionmaker[AsyncSession], settings: Settings, telegram: Telegram,
+                        keyring: TokenKeyring, identifier: int, lease: str) -> None:
+    async with sessions() as session, session.begin():
+        row = await session.scalar(select(InboxEvent).where(InboxEvent.id == identifier,
+                                   InboxEvent.lease_token == lease).with_for_update())
+        if row is None:
+            return
+        if row.actor_telegram_id is not None and row.source_key == "owner":
+            locked = await session.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"),
+                                          {"key": lock_key(f"partners:owner:{row.actor_telegram_id}")})
+            earlier = await session.scalar(select(InboxEvent.id).where(
+                InboxEvent.source_key == "owner", InboxEvent.actor_telegram_id == row.actor_telegram_id,
+                InboxEvent.id < row.id, InboxEvent.status.in_(["pending", "processing"]),
+            ).limit(1))
+            if not locked or earlier:
+                row.status, row.lease_token, row.lease_until = "pending", None, None
+                row.due_at = utcnow() + timedelta(seconds=0.5)
+                row.attempts -= 1
+                return
+        payload = json.loads(keyring.decrypt(row.payload_ciphertext))
+        if row.source_key == "owner":
+            await owner_event(session, settings, keyring, telegram, payload)
+        elif payload.get("kind") == "connect_token" and row.source_key.startswith("operation:onboard:"):
+            owner = await session.get(Owner, payload.get("owner_id"))
+            if owner and owner.telegram_id in settings.pilot_owner_ids:
+                state = OwnerState(owner_id=owner.id, program_id=payload.get("program_id"), step="token", revision=1)
+                await connect(session, settings, keyring, telegram, owner, state, payload.get("token", ""))
+        elif row.source_key.startswith("operation:"):
+            await bot_operation(session, settings, keyring, telegram, row, payload)
+        else:
+            await client_event(session, settings, keyring, row, payload)
+        row.status, row.finished_at = "done", utcnow()
+        row.lease_token, row.lease_until = None, None
+        # Keep the deduplication receipt without retaining completed token-bearing updates.
+        row.payload_ciphertext = keyring.encrypt("{}")
+
+
+async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: Settings, telegram: Telegram,
+                         keyring: TokenKeyring, identifier: int, lease: str) -> None:
+    async with sessions() as session, session.begin():
+        row = await session.scalar(select(Outbox).where(Outbox.id == identifier, Outbox.lease_token == lease)
+                                   .with_for_update())
+        if row is None:
+            return
+        locked = await session.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"),
+                                      {"key": lock_key(f"partners:send:{row.bot_id}:{row.chat_id}")})
+        if not locked:
+            row.status, row.lease_token, row.lease_until = "pending", None, None
+            row.due_at = utcnow() + timedelta(seconds=0.5)
+            row.attempts -= 1
+            return
+        if row.method in {"sendMessage", "sendPhoto"}:
+            earlier = await session.scalar(select(Outbox).where(
+                Outbox.id < row.id, Outbox.chat_id == row.chat_id, Outbox.bot_id == row.bot_id,
+                Outbox.method.in_(["sendMessage", "sendPhoto"]), Outbox.status.in_(["pending", "processing"]),
+            ).order_by(Outbox.id).limit(1))
+            if earlier:
+                row.status, row.lease_token, row.lease_until = "pending", None, None
+                row.due_at = max(utcnow() + timedelta(seconds=0.5), earlier.due_at)
+                row.attempts -= 1
+                return
+            last_sent = await session.scalar(select(func.max(Outbox.sent_at)).where(
+                Outbox.chat_id == row.chat_id, Outbox.bot_id == row.bot_id))
+            if last_sent and (utcnow() - last_sent).total_seconds() < 1:
+                row.status, row.lease_token, row.lease_until = "pending", None, None
+                row.due_at = last_sent + timedelta(seconds=1)
+                row.attempts -= 1
+                return
+        token = settings.interface_bot_token
+        if row.bot_id:
+            bot = await session.get(ManagedBot, row.bot_id)
+            if bot is None or not bot.token_ciphertext or bot.status in {"detached", "detaching", "error"}:
+                row.status, row.last_error_code = "dead", "bot_unavailable"
+                return
+            token = keyring.decrypt(bot.token_ciphertext)
+        await telegram.call(token, row.method, json.loads(keyring.decrypt(row.payload_ciphertext)))
+        row.status, row.sent_at = "sent", utcnow()
+        row.lease_token, row.lease_until = None, None
+        row.payload_ciphertext = keyring.encrypt("{}")
+
+
+async def hello_busy(client: httpx.AsyncClient, endpoint: str) -> bool:
+    if not endpoint:
+        return True
+    query = ('(max(welcome_oldest_pending_age_seconds{namespace="gramly-welcome",'
+             'queue=~"owner|owner_reply|deliveries|approvals|join_activations"}) > bool 5) '
+             '+ (time()-max(welcome_queue_metrics_updated_seconds{namespace="gramly-welcome",kind="active"}) > bool 600)')
+    try:
+        response = await client.get(endpoint, params={"query": query}, timeout=2)
+        data = response.json()
+        values = data.get("data", {}).get("result", [])
+        return response.status_code != 200 or data.get("status") != "success" or not values or any(
+            float(item["value"][1]) != 0 for item in values)
+    except (httpx.HTTPError, ValueError, KeyError, TypeError):
+        return True
+
+
+async def update_metrics(sessions: async_sessionmaker[AsyncSession]) -> None:
+    async with sessions() as session:
+        await session.execute(text("SET LOCAL statement_timeout='2s'"))
+        for name, model in (("inbox", InboxEvent), ("outbox", Outbox)):
+            rows = (await session.execute(select(model.status, func.count(), func.min(model.due_at))
+                    .where(model.status.in_(["pending", "processing", "dead", "unknown"]))
+                    .group_by(model.status))).all()
+            states = {status: (count, due) for status, count, due in rows}
+            for status in ("pending", "processing", "dead", "unknown"):
+                DEPTH.labels(name, status).set(states.get(status, (0, None))[0])
+            due = states.get("pending", (0, None))[1]
+            AGE.labels(name).set(max(0, (utcnow() - due).total_seconds()) if due else 0)
+        METRICS_UPDATED.set_to_current_time()
+
+
+async def work(settings: Settings) -> None:
+    keyring = TokenKeyring.parse(settings.token_encryption_keys)
+    if not settings.interface_bot_token or not settings.pilot_owner_ids:
+        raise RuntimeError("Configure Partners owner bot and pilot allowlist before starting worker")
+    sessions = build_session_factory(settings)
+    engine = sessions.kw["bind"]
+    pressure_since: float | None = None
+    paused = True
+    loop = asyncio.get_running_loop()
+    async with httpx.AsyncClient(follow_redirects=False, limits=httpx.Limits(max_connections=4)) as client:
+        telegram = Telegram(client, settings.telegram_api_base_url)
+
+        async def diagnostics() -> None:
+            nonlocal paused, pressure_since
+            while True:
+                HEARTBEAT.set_to_current_time()
+                Path("/tmp/partners-worker-heartbeat").touch()
+                busy = await hello_busy(client, settings.hello_pressure_url)
+                if busy:
+                    paused, pressure_since = True, None
+                else:
+                    pressure_since = pressure_since or loop.time()
+                    paused = loop.time() - pressure_since < 60
+                PAUSED.set(int(paused))
+                try:
+                    async with asyncio.timeout(2.5):
+                        await update_metrics(sessions)
+                except Exception:
+                    logger.warning("partners_metrics_unavailable")
+                await asyncio.sleep(10)
+
+        async def runner() -> None:
+            cursors: dict[str, str] = {}
+            while True:
+                worked = False
+                # Every lane gets a turn; each lane rotates across Telegram bot sources.
+                for model, handler, lane in ((Outbox, process_outbox, None), (InboxEvent, process_inbox, "owner"),
+                                             (InboxEvent, process_inbox, "operation"), (InboxEvent, process_inbox, "client")):
+                    try:
+                        item = await claim(sessions, model, settings.lease_seconds, background_paused=paused,
+                                           lane=lane, cursors=cursors)
+                        if item:
+                            worked = True
+                            try:
+                                async with asyncio.timeout(settings.lease_seconds - 5):
+                                    await handler(sessions, settings, telegram, keyring, *item)
+                            except TelegramError as exc:
+                                await retry(sessions, model, *item, exc, settings, keyring)
+                            except Exception:
+                                await retry(sessions, model, *item, TelegramError("worker_failure", retry_after=10,
+                                            ambiguous=model is Outbox), settings, keyring)
+                    except Exception:
+                        logger.warning("partners_worker_dependency_unavailable")
+                        await asyncio.sleep(1)
+                if not worked:
+                    await asyncio.sleep(settings.worker_poll_seconds)
+
+        try:
+            async with asyncio.TaskGroup() as tasks:
+                tasks.create_task(diagnostics())
+                for _ in range(settings.worker_concurrency):
+                    tasks.create_task(runner())
+        finally:
+            await engine.dispose()
+
+
+def run() -> None:
+    logging.basicConfig(level=logging.WARNING)
+    start_http_server(9090)
+    asyncio.run(work(get_settings()))
+
+
+if __name__ == "__main__":
+    run()

@@ -1,0 +1,12 @@
+# Merge this spec into gramly-partners-postgres only after creating the named basic-auth Secret.
+# It does not grant cross-database access, superuser, pg_monitor, or new cloud resources.
+spec:
+  managed:
+    roles:
+      - name: gramly_partners_staging
+        ensure: present
+        login: true
+        superuser: false
+        createdb: false
+        createrole: false
+        passwordSecret: {name: gramly-partners-staging-postgres-app}

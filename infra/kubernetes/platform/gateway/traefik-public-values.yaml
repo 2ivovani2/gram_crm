@@ -21,6 +21,8 @@ providers:
       - gramly-crm
       - gramly-staging
       - gramly-welcome
+      - gramly-partners
+      - gramly-partners-staging
       - devtools
       - observability
   kubernetesGateway:
@@ -33,6 +35,8 @@ providers:
       - gramly-crm
       - gramly-staging
       - gramly-welcome
+      - gramly-partners
+      - gramly-partners-staging
       - devtools
       - observability
 

@@ -1,0 +1,119 @@
+.partners-admin {
+  background: var(--p-bg);
+  padding: 24px;
+  border-radius: 12px;
+  min-width: 0;
+}
+.partners-admin-nav {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin: 24px 0;
+}
+.partners-admin-nav button {
+  padding: 10px 16px;
+}
+.partners-admin-records {
+  display: grid;
+  gap: 12px;
+}
+.partners-admin-records > div,
+.partners-admin-records > article,
+.partners-admin-program,
+.partners-admin-catalog > div,
+.partners-admin-catalog > article {
+  background: var(--p-surface);
+  border: 1px solid var(--p-line);
+  border-radius: 10px;
+  padding: 22px;
+}
+.partners-admin-records dl {
+  display: flex;
+  gap: 25px;
+  flex-wrap: wrap;
+}
+.partners-admin-records dt {
+  font-size: 12px;
+  color: var(--p-muted);
+}
+.partners-admin-records dd {
+  margin: 6px 0;
+}
+.partners-admin-form {
+  display: grid;
+  gap: 16px;
+  max-width: 700px;
+  margin: 25px 0;
+  padding: 24px;
+  border: 1px solid var(--p-line);
+  border-radius: 10px;
+}
+.partners-admin-form > button {
+  justify-self: start;
+}
+.partners-admin-form video,
+.partners-admin-catalog video {
+  max-width: 100%;
+  width: 260px;
+  max-height: 260px;
+  background: #000;
+  border-radius: 10px;
+}
+.partners-admin-catalog {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(260px, 1fr));
+  gap: 16px;
+}
+.partners-admin-catalog h3 {
+  margin-top: 15px;
+}
+.partners-admin-program {
+  margin-bottom: 15px;
+}
+.partners-admin-program button {
+  margin-top: 15px;
+}
+.partners-admin .partners-checkbox {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+.partners-admin .partners-checkbox input {
+  min-height: 20px;
+  width: 20px;
+}
+.partners-admin .partners-dialog .partners-admin-form {
+  border: 0;
+  padding: 0;
+}
+.partners-admin .partners-kpis {
+  margin-top: 20px;
+}
+.partners-admin .partners-error {
+  white-space: normal;
+}
+.partners-admin form small {
+  line-height: 1.5;
+}
+.partners-admin input[type="file"] {
+  width: 100%;
+  font-size: 13px;
+}
+@media (max-width: 700px) {
+  .partners-admin {
+    padding: 15px;
+  }
+  .partners-admin-form {
+    padding: 15px;
+  }
+  .partners-admin-nav {
+    gap: 6px;
+  }
+  .partners-admin-nav button {
+    padding: 10px;
+    font-size: 12px;
+  }
+  .partners-admin-catalog {
+    grid-template-columns: 1fr;
+  }
+}

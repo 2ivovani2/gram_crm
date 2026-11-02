@@ -482,3 +482,24 @@ html:has(.gramly-home)::-webkit-scrollbar-thumb:active, .gramly-home ::-webkit-s
  .gramly-home *, .gramly-home *::before, .gramly-home *::after { animation:none !important; transition:none !important; scroll-behavior:auto !important; }
  .m-product-report,.m-hello-demo .m-message { transform:none; }
 }
+
+/* GramlyPartners has a product-scoped purple accent; Hello and View keep theirs. */
+.m-partners { padding-top:0; }
+.m-product-chapter--partners { background:#e9e4f5; }
+.m-chip--partners { background:#d4c5fa; color:#36215f; font-size:10px; }
+.m-product-chapter--partners h2 { font:600 clamp(36px,4.5vw,64px)/1.04 var(--g-display); letter-spacing:-.055em; margin:26px 0; }
+.m-partners-note { font-size:12px !important; line-height:1.65 !important; margin-top:18px !important; }
+.m-action--partners { --action-bg:#5b36a5; --action-ink:#fff; --action-hover:#36215f; --action-hover-ink:#fff; }
+.m-partners-unavailable { opacity:.8; cursor:default; }
+.m-partners-console { min-width:0; background:#21182f; color:#f8f5ff; border:1px solid #ffffff15; border-radius:24px; padding:28px; }
+.m-partners-console header { display:flex; align-items:center; flex-wrap:wrap; gap:12px; justify-content:space-between; }
+.m-partners-console header b { font:700 18px/1.2 var(--g-display); letter-spacing:-.04em; }
+.m-partners-console header span { background:#cbb3ff20; color:#d9c7ff; border-radius:8px; padding:7px 9px; font-size:10px; }
+.m-partners-console__greeting { font-size:16px; line-height:1.5; color:#c1b3d4; margin:36px 0 26px; }
+.m-partners-console__greeting strong { color:#f8f5ff; font:600 clamp(24px,2.6vw,36px)/1.2 var(--g-display); letter-spacing:-.04em; }
+.m-partners-console__rows { display:grid; gap:12px; }
+.m-partners-console__rows > div { display:grid; gap:8px; border-top:1px solid #ffffff20; padding-top:16px; padding-bottom:4px; }
+.m-partners-console__rows span { font-size:11px; color:#c1b3d4; }
+.m-partners-console__rows b { font-size:13px; font-weight:500; line-height:1.6; overflow-wrap:anywhere; }
+.m-partners-console footer { font-size:10px; color:#c1b3d4; margin-top:28px; line-height:1.6; }
+@media(max-width:600px) { .m-partners-console { padding:22px; } .m-chip--partners { white-space:normal; line-height:1.6; } }

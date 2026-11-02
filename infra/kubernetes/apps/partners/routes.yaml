@@ -1,0 +1,32 @@
+apiVersion: gateway.networking.k8s.io/v1
+kind: Gateway
+metadata:
+  name: gramly-partners-public
+  namespace: traefik-public
+  labels: {gramly.tech/controller: public}
+  annotations: {cert-manager.io/cluster-issuer: letsencrypt-production}
+spec:
+  gatewayClassName: gramly-public
+  listeners:
+    - name: partners-https
+      hostname: partners.gramly.tech
+      protocol: HTTPS
+      port: 8443
+      tls:
+        mode: Terminate
+        certificateRefs: [{kind: Secret, name: partners-gramly-tech-tls}]
+      allowedRoutes:
+        namespaces:
+          from: Selector
+          selector:
+            matchLabels: {kubernetes.io/metadata.name: gramly-partners}
+---
+apiVersion: gateway.networking.k8s.io/v1
+kind: HTTPRoute
+metadata: {name: gramly-partners, namespace: gramly-partners}
+spec:
+  parentRefs:
+    - {name: gramly-partners-public, namespace: traefik-public, sectionName: partners-https}
+  hostnames: [partners.gramly.tech]
+  rules:
+    - backendRefs: [{name: gramly-partners-web, port: 8080}]

@@ -21,6 +21,7 @@ from .editor_assets import admin_router as emoji_admin_router
 from .editor_assets import router as editor_assets_router
 from .editor_conflicts import router as editor_conflicts_router
 from .metrics import API_GC_FROZEN_OBJECTS
+from .partners_registry import router as partners_registry_router
 from .scenario_api import router as scenario_router
 from .setup_api import router as setup_router
 
@@ -57,6 +58,7 @@ app.include_router(setup_router)
 app.include_router(editor_conflicts_router)
 app.include_router(editor_assets_router)
 app.include_router(emoji_admin_router)
+app.include_router(partners_registry_router)
 app.mount("/metrics", make_asgi_app())
 
 logger = logging.getLogger(__name__)

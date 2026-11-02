@@ -14,6 +14,7 @@ class Settings(BaseSettings):
     interface_bot_token: str = ""
     interface_bot_username: str = ""
     interface_webhook_secret: str = ""
+    partners_registry_secret: str = Field(default="", repr=False)
     view_bot_token: str = ""
     view_bot_username: str = ""
     view_webhook_secret: str = ""
