@@ -42,8 +42,9 @@ async def record_incident(
 ) -> None:
     if kind not in {"invalid_bot_token", "external_approval"}:
         raise ValueError("Unsupported bot incident")
+    # Diagnostics change no keys; do not block webhook foreign-key inserts.
     bot = await session.scalar(select(ManagedBot).where(ManagedBot.id == bot_id)
-                               .with_for_update().execution_options(populate_existing=True))
+                               .with_for_update(key_share=True).execution_options(populate_existing=True))
     if bot is None:
         return
     key = f"{kind}:{channel_id}" if kind == "external_approval" else kind
@@ -90,7 +91,7 @@ async def resolve_incident(
     session: AsyncSession, bot_id: int, key: str, *, expected_id: str | None = None,
 ) -> None:
     bot = await session.scalar(select(ManagedBot).where(ManagedBot.id == bot_id)
-                               .with_for_update().execution_options(populate_existing=True))
+                               .with_for_update(key_share=True).execution_options(populate_existing=True))
     if bot is None or key not in (bot.delivery_issues or {}):
         return
     if expected_id is not None and bot.delivery_issues[key].get("id") != expected_id:
