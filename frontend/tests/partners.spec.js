@@ -184,21 +184,25 @@ for (const width of [390, 430, 1440])
       await expect(
         page.getByText("Тестовый баланс", { exact: true }),
       ).toBeVisible();
+      await page.getByRole("button", { name: "Изменить период и бота", exact: true }).click();
       await expect(page.getByLabel("С даты", { exact: true })).toHaveValue(
         "2026-11-01",
       );
       await expect(page.getByLabel("По дату", { exact: true })).toHaveValue(
         "2026-11-30",
       );
+      await page.getByRole("button", { name: "Отмена", exact: true }).click();
+      await expect(page.getByRole("dialog")).not.toBeVisible();
       const contrast = await page
-        .locator(".partners-kpis strong")
+        .locator(".partners-balance > strong")
         .first()
         .evaluate((node) => {
-          const rgb = (value) =>
-            value
-              .match(/[\d.]+/g)
-              .slice(0, 3)
-              .map(Number);
+          const context = document.createElement("canvas").getContext("2d");
+          const rgb = (value) => {
+            context.fillStyle = value;
+            context.fillRect(0, 0, 1, 1);
+            return Array.from(context.getImageData(0, 0, 1, 1).data).slice(0, 3);
+          };
           const luminance = (values) =>
             values
               .map((value) => {
@@ -260,6 +264,34 @@ for (const width of [390, 430, 1440])
         ),
       ).toBeTruthy();
     });
+
+test("compact filters preserve selection on cancel and apply the whole query explicitly", async ({ page }) => {
+  const queries = [];
+  await setup(page, { routeOverride: async (r, path) => {
+    if (path === "/dashboard") queries.push(Object.fromEntries(new URL(r.request().url()).searchParams));
+    return false;
+  } });
+  await expect.poll(() => queries.at(-1)?.date_from).toBe("2026-11-01");
+  const trigger = page.getByRole("button", { name: "Изменить период и бота", exact: true });
+  const before = queries.length;
+  await trigger.click();
+  await page.getByLabel("С даты", { exact: true }).fill("2026-11-05");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).not.toBeVisible();
+  await expect(trigger).toBeFocused();
+  expect(queries).toHaveLength(before);
+  await trigger.click();
+  await expect(page.getByLabel("С даты", { exact: true })).toHaveValue("2026-11-01");
+  await page.getByLabel("С даты", { exact: true }).fill("2026-11-05");
+  await page.getByRole("combobox", { name: "Бот", exact: true }).selectOption("7");
+  await page.getByRole("combobox", { name: "Группировка", exact: true }).selectOption("week");
+  expect(queries).toHaveLength(before);
+  await page.getByRole("button", { name: "Применить", exact: true }).click();
+  await expect.poll(() => queries.at(-1)).toMatchObject({ bot_id: "7", date_from: "2026-11-05", date_to: "2026-11-30", group: "week" });
+  await expect(trigger).toContainText("5 нояб.");
+  await expect(trigger).toContainText(bot.title);
+  await expect(trigger).toBeFocused();
+});
 
 test("conversion with no measurements keeps its table without drawing zero points", async ({ page }) => {
   await setup(page, { routeOverride: async (r, path) => {

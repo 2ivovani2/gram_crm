@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Button, Card } from "@santi020k/lumen-react";
+import { AdminMetricCard, AdminSectionPanel } from "./admin-ui";
 import {
   Bot,
   Content,
@@ -56,26 +57,26 @@ function Overview() {
     <ErrorNotice error={r.error} retry={r.reload} />
   ) : r.data ? (
     <>
-      <div className="partners-kpis period">
+      <div className="partners-admin-metrics">
         {[
-          ["Владельцы", r.data.owners_count],
-          [
-            "Работают ботов",
-            `${r.data.active_bots_count} / ${r.data.bots_count}`,
-          ],
           ["Тестовые продажи", usd(r.data.sales_usd)],
-          ["Доля Gramly", usd(r.data.platform_income_usd)],
           ["Тестовый доход владельцев", usd(r.data.owner_income_usd)],
-          ["Заявки на вывод", r.data.pending_payouts],
-          ["События в очереди", r.data.queue_depth],
+          ["Доля Gramly", usd(r.data.platform_income_usd)],
         ].map(([label, value]) => (
-          <Card key={String(label)}>
-            <small>{label}</small>
-            <strong>{value}</strong>
-          </Card>
+          <AdminMetricCard key={String(label)} label={String(label)} value={value} />
         ))}
       </div>
-      <p>
+      <AdminSectionPanel title="Состояние сервиса">
+        <dl className="partners-admin-health">
+          {[
+            ["Владельцы", r.data.owners_count],
+            ["Работают ботов", `${r.data.active_bots_count} / ${r.data.bots_count}`],
+            ["Заявки на вывод", r.data.pending_payouts],
+            ["События в очереди", r.data.queue_depth],
+          ].map(([label, value]) => <div key={String(label)}><dt>{label}</dt><dd>{value}</dd></div>)}
+        </dl>
+      </AdminSectionPanel>
+      <p className="partners-admin-note">
         Все денежные показатели этого раздела тестовые и не входят в выручку
         Hello.
       </p>
@@ -122,7 +123,7 @@ function Records({
             ) : (
               <div className="partners-admin-records">
                 {r.data.items.map((row) => (
-                  <Card key={row.id}>
+                  <Card key={row.id} className={`partners-admin-record partners-admin-record--${path}`}>
                     {"first_name" in row ? (
                       <>
                         <h3>
@@ -870,15 +871,11 @@ export default function AdminPartners({
   }, [dirty]);
   return (
     <section className="partners-admin" data-product="partners">
-      <div className="partners-test-notice">
-        GramlyPartners · Закрытый пилот. Платежи и выплаты тестовые, финансовые
-        показатели Hello не меняются.
-      </div>
       <nav className="partners-admin-nav" aria-label="Разделы GramlyPartners">
         {panels.map((p) => (
           <Button
             key={p}
-            variant={panel === p ? "default" : "outline"}
+            variant="ghost"
             aria-current={panel === p ? "page" : undefined}
             onClick={() =>
               guard(() => {

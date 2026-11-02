@@ -130,6 +130,7 @@ export function Confirm({
   children,
   busy,
   disabled = false,
+  confirmLabel = "Подтвердить",
   onCancel,
   onConfirm,
 }: {
@@ -137,9 +138,17 @@ export function Confirm({
   children: React.ReactNode;
   busy: boolean;
   disabled?: boolean;
+  confirmLabel?: string;
   onCancel: () => void;
   onConfirm: () => void;
 }) {
+  const returnFocus = useRef<HTMLElement | null>(
+    typeof document !== "undefined" && document.activeElement instanceof HTMLElement
+      ? document.activeElement : null,
+  );
+  useEffect(() => () => {
+    if (returnFocus.current?.isConnected) returnFocus.current.focus({ preventScroll: true });
+  }, []);
   return (
     <Dialog
       open
@@ -156,7 +165,7 @@ export function Confirm({
           Отмена
         </Button>
         <Button loading={busy} disabled={disabled} onClick={onConfirm}>
-          Подтвердить
+          {confirmLabel}
         </Button>
       </div>
     </Dialog>

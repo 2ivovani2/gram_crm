@@ -11,7 +11,8 @@
   "sources": {
     "tokens": [
       "frontend/welcome/src/gramly-theme.css",
-      "frontend/styles/tokens.css"
+      "frontend/styles/tokens.css",
+      "frontend/welcome/src/partners/brand.css"
     ],
     "components": [
       "frontend/welcome/src/editor/exit-dialog.tsx",
@@ -118,13 +119,16 @@
     {
       "product": "GramlyPartners",
       "date": "2026-11-02",
-      "direction": "Purple product-scoped Telegram partner dashboard with existing Cubigator, Onest/Manrope and Lumen primitives",
+      "direction": "Reference-led balance-first Telegram cabinet: prominent balance/payout, large chart, compact today strip, explicit Apply/Cancel filters and minimal forms; violet scoped to Partners",
       "reference": "User-authorized GRAMLY PP Telegram channel mockups",
       "catalogReferences": [
         "https://21st.dev/@uvain/components/revenue-charts-kpi",
-        "https://21st.dev/@felipemenezes098/components/content-11"
+        "https://21st.dev/@felipemenezes098/components/content-11",
+        "https://21st.dev/@ssychui/components/balance-chart",
+        "https://21st.dev/@romanvasnev/components/finance-bento",
+        "https://mcp.21st.dev/@ravikatiyar162/components/financial-dashboard"
       ],
-      "implementation": "Original project components; catalog metadata used for composition only, no generated or retrieved component code installed",
+      "implementation": "Original project components and Lumen; public catalog metadata/previews used for composition only, no generated or retrieved component code installed. Shared product palette: frontend/welcome/src/partners/brand.css. Admin inherits Hello shell; landing uses an empty semantic cabinet demonstration.",
       "constraints": [
         "Own product sessions and finance",
         "Mock-only pilot",

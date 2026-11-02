@@ -1,11 +1,13 @@
 # GramlyPartners — прогресс реализации
 
-Обновлено: 02.11.2026 21:17 +0300. Этап: локальная интеграция; review-ветка и ожидание Vultr.
+Обновлено: 02.11.2026 22:00 +0300. Этап: редизайн проверен локально; ожидание Vultr и реального выпуска.
 
 ## Сейчас
 
+- Новый дизайн: реализовано выбранное направление «Ближе к референсу: заметный баланс, график и минимум форм». Mini App: баланс и вывод сразу, крупный график, компактные показатели и фильтр с явным «Применить». Админка встроена в светлый Hello shell. Лендинг показывает кабинет и закрытый тест без выдуманных продаж.
 - Готово и проверено локально: backend, owner/runtime, модели/миграции, mock-финансы и каталог; **42 PostgreSQL/runtime тест**, **10 Hello-registry тестов**, **14 Django landing тестов**.
-- UI: чистая release-ветка на актуальном main; production build и TypeScript, 14 browser-сценариев и дополнительный browser→локальный API тест идемпотентной выплаты. Визуально проверены 390/430/1440 px, обе темы, длинные названия и сохранение ввода при ошибке. Ошибка Partners оставляет навигацию Hello; null-конверсия не превращается в ноль.
+- UI: основной агент повторно проверил production build, TypeScript и **22/22 Chromium-сценария** (15 Partners + 7 существующих Hello-admin). Отдельно 12/12 admin-проверок на Chromium/Firefox/WebKit. Визуально проверены 390/430/1440 px, обе темы, длинные названия, отсутствие горизонтального скролла и сохранение ввода при ошибке. Фильтр сохраняет черновик до подтверждения и возвращает фокус. Ошибка Partners оставляет навигацию Hello; null-конверсия не превращается в ноль. Предыдущий browser→локальный API тест идемпотентной выплаты также зелёный.
+- 21st: использованы публичные страницы и preview Balance Chart, Finance Bento, Financial Dashboard; код каталога не устанавливался. Общая палитра Partners вынесена в brand.css. Локальный 21st review: 0 ошибок и предупреждений; scoped premium audit: 0 findings. Независимый агент: PASS, существенных регрессий не найдено.
 - Инфраструктура: 14 offline-тестов, ограниченные отдельные workloads и синхронный CNPG. Исправлено распознавание quorum standby в production и staging readiness.
 - Аудит зависимостей отдельного venv: известных уязвимостей не найдено. Bandit high и Ruff проходят. Webhook HTTP-метрика проверена тестом. Локальный Docker-образ пока не собран: VM не имеет свободного места, ограниченная очистка неиспользуемого build-кеша не сняла проблему; чужие образы и volumes не удалялись.
 - Параллельные направления завершили локальные проверки UI и emptyDir recovery tooling. Реальный physical restore ещё не выполнен. **Дополнительный recovery-диск пользователь отклонил.**
@@ -37,9 +39,9 @@
 | B3 | Подключение и жизненный цикл клиентского бота | готово | основной агент | B1/B2 | полный mock workflow token→configure→sale→payout→detach |
 | B4 | USD-ledger, mock-платежи, выплаты и отчёты | готово | partners_backend_build | B1 | concurrent sale/payout, immutable ledger, period boundaries |
 | B5 | Admin API, медиа и каталог | готово | partners_backend_build | B1 | 6 media tests; configured concurrency, timeout, opaque UUID |
-| U1 | Mini App и фиолетовая тема | готово | partners_ui_build | C1 | clean TypeScript/build; 14 browser tests; 390/430/1440 px |
-| U2 | Изолированный раздел hello-admin | готово | partners_ui_build | C1 | lazy/render failure isolation + 7 существующих admin-регрессий |
-| U3 | Лендинг и deep link | готово | partners_ui_build | C1 | 14 Django tests; 14 lessons / 1 player; responsive QA |
+| U1 | Mini App и фиолетовая тема | готово | partners_ui_build + основной агент | C1 | финальный balance-first дизайн; 15 Partners tests; TypeScript/build; 390/430/1440, обе темы |
+| U2 | Изолированный раздел hello-admin | готово | partners_backend_build + основной агент | C1 | Lumen/Hello shell; 12 admin tests в 3 engines + 7 регрессий Hello; lazy/render failure isolation |
+| U3 | Лендинг и deep link | готово | основной агент | C1 | 14 Django tests; 14 lessons / 1 player; 390/430/1440 без overflow и JS errors; закрытый доступ |
 | I1 | Workloads, CNPG, секреты и маршруты | на проверке | partners_infra_build | C1 | код готов; проверяется чистая release-ветка / реальный rollout не выполнялся |
 | I2 | CI, Docker Hub, метрики и recovery | на проверке | partners_infra_build | I1 | код готов; проверяется чистая release-ветка / реальный rollout не выполнялся |
 | V1 | Интеграция, регрессия Hello, security checks | на проверке | основной агент | B*/U*/I* | локальные suites/build/audit зелёные; удалённый CI ещё не запущен |
@@ -61,8 +63,9 @@
 
 - Рабочая ветка выпуска: `codex/gramlypartners-pilot`, checkout `/private/tmp/gramlypartners-release-20261102`; база main `3235d2b0`. Старые незавершённые правки Hello из исходного checkout не включаются.
 - Визуальное превью на synthetic-данных: `/private/tmp/gramlypartners-preview-20261102/`.
+- Финальный редизайн на synthetic-данных: `/private/tmp/gramlypartners-redesign-20261102/final/`; лендинг и responsive-замеры — в родительском каталоге.
 - Причина отказа Vultr: `/private/tmp/gramlypartners-vultr-limit-20261102.jpg`.
 - Остаточный риск: между Hello и Partners пока нет общей атомарной регистрации Telegram ID; для закрытого пилота используются отдельные новые клиентские боты.
 - Object Storage, срез 02.11.2026: 258/1000 GB unarchived и 412/1000 GB bandwidth; существующий Standard $18/месяц. Новая подписка на этом срезе не требуется; credentials/права/реальные backup не проверены.
 - Баннер owner-бота: отдельный тёмный `owner-banner-v1.png` с Cubigator и фиолетовым акцентом; три inline-кнопки остаются действиями Telegram.
-- Черновой PR создаётся с `[skip ci]`: нагрузка удалённого CI отложена до новой ёмкости. Это не зелёный CI; перед promotion нужен прогон без skip и все реальные gates.
+- Черновой [PR #231](https://git.gramly.tech/gramly/gram_crm/pulls/231) создан с `[skip ci]`: нагрузка удалённого CI отложена до новой ёмкости. Это не зелёный CI; перед promotion нужен прогон без skip и все реальные gates.

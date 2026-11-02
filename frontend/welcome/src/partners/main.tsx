@@ -48,6 +48,7 @@ const screens: Screen[] = [
 const params = (values: Record<string, string>) =>
   new URLSearchParams(Object.entries(values).filter(([, v]) => v)).toString();
 const iconPaths: Record<string, string> = {
+  Фильтр: "M4 7h16M7 12h10M10 17h4",
   Главная: "M3 11 12 3l9 8M5 10v11h14V10M9 21v-7h6v7",
   Статистика: "M4 21V12M11 21V4M18 21V8",
   "Мои боты": "M4 7h16v13H4zM12 3v4M8 12h1M15 12h1M8 16h8",
@@ -97,7 +98,7 @@ function Chart({ data }: { data: Dashboard }) {
       }
       const command = connected ? "L" : "M";
       connected = true;
-      return `${command}${30 + (i * 660) / Math.max(1, values.length - 1)},${180 - (v / max) * 140}`;
+      return `${command}${20 + (i * 360) / Math.max(1, values.length - 1)},${180 - (v / max) * 140}`;
     })
     .join(" ");
   return (
@@ -130,25 +131,25 @@ function Chart({ data }: { data: Dashboard }) {
           {!measured.length ? (
             <Empty>Нет данных о конверсии за выбранный период.</Empty>
           ) : <svg
-            viewBox="0 0 720 220"
+            viewBox="0 0 400 220"
             className={`partners-line-chart ${metric === "income" ? "income" : ""}`}
             role="img"
             aria-label={`${metric === "sales" ? "Сумма продаж" : metric === "income" ? "Доход владельца" : "Конверсия"}, ${measured.length} точек. Точные значения в таблице ниже.`}
           >
-            <path className="grid" d="M30 40H690M30 110H690M30 180H690" />
+            <path className="grid" d="M20 40H380M20 110H380M20 180H380" />
             <path className="series" d={points} />
             {values.map((v, i) => v === null ? null : (
               <circle
                 key={i}
-                cx={30 + (i * 660) / Math.max(1, values.length - 1)}
+                cx={20 + (i * 360) / Math.max(1, values.length - 1)}
                 cy={180 - (v / max) * 140}
                 r="4"
               />
             ))}
-            <text x="30" y="208">
+            <text x="20" y="208">
               {data.series[0]?.date}
             </text>
-            <text x="690" y="208" textAnchor="end">
+            <text x="380" y="208" textAnchor="end">
               {data.series.at(-1)?.date}
             </text>
           </svg>}
@@ -188,91 +189,73 @@ function Chart({ data }: { data: Dashboard }) {
 }
 
 function Stats({
-  query,
-  home,
-  onPayout,
-  onPeriod,
+  query, home, filters, onPayout, onPeriod,
 }: {
   query: string;
   home: boolean;
+  filters: React.ReactNode;
   onPayout: () => void;
   onPeriod: (period: Dashboard["period"]) => void;
 }) {
-  const { data, busy, error, reload } = useResource<Dashboard>(
-    `/dashboard?${query}`,
-  );
-  useEffect(() => {
-    if (data) onPeriod(data.period);
-  }, [data, onPeriod]);
-  if (busy) return <Loading />;
-  if (error) return <ErrorNotice error={error} retry={reload} />;
-  if (!data) return null;
-  return (
-    <>
-      {home && (
-        <div className="partners-kpis" aria-label="Показатели за сегодня">
-          <Card>
-            <small>Продажи сегодня</small>
-            <strong>{data.today.sales_count}</strong>
-          </Card>
-          <Card>
-            <small>Сумма продаж сегодня</small>
-            <strong>{usd(data.today.sales_usd)}</strong>
-          </Card>
-          <Card>
-            <small>Ваш доход сегодня</small>
-            <strong>{usd(data.today.owner_income_usd)}</strong>
-          </Card>
-        </div>
-      )}
-      <div className="partners-dashboard-grid">
+  const { data, busy, error, reload } = useResource<Dashboard>(`/dashboard?${query}`);
+  useEffect(() => { if (data) onPeriod(data.period); }, [data, onPeriod]);
+  return <>
+    <div className={`partners-overview ${home ? "with-balance" : ""}`}>
+      {home && <div className="partners-account">{data && <>
         <Card className="partners-balance">
-          <Icon name="Выплаты" />
-          <h2>Тестовый баланс</h2>
+          <div className="partners-balance-heading"><h2>Тестовый баланс</h2><span>USD</span></div>
           <strong>{usd(data.balance.available_usd)}</strong>
-          <p>
-            Доступно для тестовой заявки. Зарезервировано:{" "}
-            {usd(data.balance.reserved_usd)}.
-          </p>
-          <Button onClick={onPayout}>Тестовый вывод →</Button>
-          <small>
-            75% после комиссии шлюза — владельцу. Реальных переводов нет.
-          </small>
+          <p>В резерве <b>{usd(data.balance.reserved_usd)}</b></p>
+          <Button onClick={onPayout}>Тестовый вывод <Icon name="Выплаты" /></Button>
+          <small>Реальных переводов нет</small>
         </Card>
+        <section className="partners-today" aria-label="Показатели за сегодня">
+          <h2>Сегодня</h2>
+          <dl><div><dt>Продажи</dt><dd>{data.today.sales_count}</dd></div><div><dt>Сумма</dt><dd>{usd(data.today.sales_usd)}</dd></div><div><dt>Ваш доход</dt><dd>{usd(data.today.owner_income_usd)}</dd></div></dl>
+        </section>
+        <p className="partners-account-terms">75% после комиссии шлюза — владельцу.</p>
+      </>}</div>}
+      <section className="partners-performance" aria-label="Результаты за период">
+        {filters}
+        {busy ? <Loading /> : error ? <ErrorNotice error={error} retry={reload} /> : data ? <>
         <Chart data={data} />
+        <dl className="partners-kpis period">
+          <div><dt>Продажи</dt><dd><strong>{data.totals.sales_count}</strong></dd></div>
+          <div><dt>Сумма продаж</dt><dd><strong>{usd(data.totals.sales_usd)}</strong></dd></div>
+          <div><dt>Ваш доход</dt><dd><strong>{usd(data.totals.owner_income_usd)}</strong></dd></div>
+          <div><dt>Конверсия</dt><dd><strong>{data.totals.conversion_percent === null ? "Нет данных" : `${data.totals.conversion_percent}%`}</strong><small>{data.totals.buyers} покупателей / {data.totals.started_users} запусков</small></dd></div>
+        </dl>
+        <p className="partners-footnote">{data.period.date_from} — {data.period.date_to} · Москва · {data.bots_count} ботов</p>
+        </> : null}
+      </section>
+    </div>
+  </>;
+}
+
+type ReportSelection = { botId: string; from: string; to: string; group: string };
+function ReportFilter({ selection, bots, onApply, withGrouping }: {
+  selection: ReportSelection;
+  bots: Bot[];
+  onApply: (next: ReportSelection) => void;
+  withGrouping: boolean;
+}) {
+  const [open, setOpen] = useState(false), [draft, setDraft] = useState(selection);
+  const periodDate = (value: string) => value ? new Intl.DateTimeFormat("ru-RU", { day: "numeric", month: "short", year: "numeric", timeZone: "UTC" }).format(new Date(`${value}T00:00:00Z`)) : "";
+  const period = selection.from && selection.to ? `${periodDate(selection.from)} — ${periodDate(selection.to)}` : selection.from ? `С ${periodDate(selection.from)}` : selection.to ? `По ${periodDate(selection.to)}` : "Текущий месяц";
+  const invalid = Boolean(draft.from && draft.to && draft.from > draft.to);
+  return <>
+    <Button className="partners-filter-trigger" variant="outline" aria-label="Изменить период и бота" aria-describedby="partners-filter-summary" aria-haspopup="dialog" aria-expanded={open} onClick={() => { setDraft(selection); setOpen(true); }}>
+      <span id="partners-filter-summary"><b>{bots.find(b => String(b.id) === selection.botId)?.title || "Все боты"}</b><small>{period}</small></span><Icon name="Фильтр" />
+    </Button>
+    {open && <Confirm title="Период и бот" busy={false} confirmLabel="Применить" disabled={invalid} onCancel={() => setOpen(false)} onConfirm={() => { onApply(draft); setOpen(false); }}>
+      <div className="partners-filter-fields">
+        <label>Бот<select value={draft.botId} onChange={e => setDraft({ ...draft, botId: e.target.value })}><option value="">Все боты</option>{bots.map(b => <option value={b.id} key={b.id}>{b.title}</option>)}</select></label>
+        <div className="partners-date-pair"><label>С даты<input type="date" value={draft.from} onChange={e => setDraft({ ...draft, from: e.target.value })}/></label><label>По дату<input type="date" value={draft.to} min={draft.from} onChange={e => setDraft({ ...draft, to: e.target.value })}/></label></div>
+        {withGrouping && <label>Группировка<select value={draft.group} onChange={e => setDraft({ ...draft, group: e.target.value })}><option value="day">День</option><option value="week">Неделя</option><option value="month">Месяц</option><option value="quarter">Три месяца</option></select></label>}
+        {invalid ? <p role="alert">Дата окончания должна быть не раньше даты начала.</p> : <small>Время отчётов — московское. Пустые даты — текущий месяц.</small>}
       </div>
-      <div className="partners-kpis period">
-        <Card>
-          <small>Продажи за период</small>
-          <strong>{data.totals.sales_count}</strong>
-        </Card>
-        <Card>
-          <small>Сумма продаж</small>
-          <strong>{usd(data.totals.sales_usd)}</strong>
-        </Card>
-        <Card>
-          <small>Ваш доход</small>
-          <strong>{usd(data.totals.owner_income_usd)}</strong>
-        </Card>
-        <Card>
-          <small>Конверсия в покупку</small>
-          <strong>
-            {data.totals.conversion_percent === null
-              ? "Нет данных"
-              : `${data.totals.conversion_percent}%`}
-          </strong>
-          <small>
-            {data.totals.buyers} покупателей / {data.totals.started_users}{" "}
-            запусков
-          </small>
-        </Card>
-      </div>
-      <p className="partners-footnote">
-        {data.period.date_from} — {data.period.date_to} · Москва ·{" "}
-        {data.bots_count} ботов. Тестовые показатели.
-      </p>
-    </>
-  );
+    </Confirm>}
+  </>;
 }
 
 function Bots({
@@ -393,7 +376,7 @@ function Bots({
           <p>
             {selected.title}.{" "}
             {action === "detach"
-              ? "Сценарии остановятся, токен и наш webhook будут удалены. История продаж и начислений сохранится."
+              ? "Бот отключится от GramlyPartners. Сценарии остановятся, история продаж и начислений сохранится."
               : action === "pause"
                 ? "Новые сценарии остановятся. История и начисления сохранятся."
                 : "История прежней программы сохранится."}
@@ -651,6 +634,10 @@ function Cabinet({ session }: { session: Session }) {
   }, []);
   const bots = useResource<{ items: Bot[] }>("/bots");
   const query = params({ bot_id: botId, date_from: from, date_to: to, group });
+  const filters = <ReportFilter selection={{botId, from, to, group}} bots={bots.data?.items || []} withGrouping={screen !== "Продажи"} onApply={next => {
+    periodTouched.current = true;
+    setBotId(next.botId); setFrom(next.from); setTo(next.to); setGroup(next.group);
+  }}/>;
   useEffect(() => {
     document.title = `${screen} · GramlyPartners`;
   }, [screen]);
@@ -680,90 +667,19 @@ function Cabinet({ session }: { session: Session }) {
       <main>
         <header className="partners-topbar">
           <Logo />
-          <span>Тестовый режим · USD</span>
+          <span>Кабинет партнёра</span>
         </header>
-        <div className="partners-test-notice" role="note">
-          Закрытый пилот. Продажи, начисления и выводы тестовые. Покупательские
-          сценарии «Кружков» пока недоступны.
-        </div>
         <div className="partners-page-title">
-          <div>
-            <span className="partners-eyebrow">GRAMLYPARTNERS / КАБИНЕТ</span>
-            <h1>
-              {screen === "Главная"
-                ? `Привет, ${session.owner.first_name}!`
-                : screen}
-            </h1>
-            <p>
-              {screen === "Главная"
-                ? "Ваши боты, продажи и доход — в одном месте."
-                : "Все суммы в USD. Время отчётов — московское."}
-            </p>
+          <div><h1>{screen === "Главная" ? `Привет, ${session.owner.first_name}!` : screen}</h1>
+            <details className="partners-pilot"><summary>Тестовый кабинет · USD</summary><p>Закрытый пилот. Продажи, начисления и выводы тестовые, реальных переводов нет. Покупательские сценарии «Кружков» пока недоступны.</p></details>
           </div>
-          <img
-            className="partners-brand-motif"
-            src="/partners/cubigator-wave.png"
-            width="160"
-            height="160"
-            alt="Cubigator — маскот Gramly"
-          />
+          <img className="partners-brand-motif" src="/partners/cubigator-wave.png" width="72" height="72" alt="Cubigator — маскот Gramly" />
         </div>
-        {["Главная", "Статистика", "Продажи"].includes(screen) && (
-          <div className="partners-filters">
-            <label>
-              Бот
-              <select value={botId} onChange={(e) => setBotId(e.target.value)}>
-                <option value="">Все боты</option>
-                {bots.data?.items.map((b) => (
-                  <option value={b.id} key={b.id}>
-                    {b.title}
-                  </option>
-                ))}
-              </select>
-            </label>
-            <label>
-              С даты
-              <input
-                type="date"
-                value={from}
-                onChange={(e) => {
-                  periodTouched.current = true;
-                  setFrom(e.target.value);
-                }}
-              />
-            </label>
-            <label>
-              По дату
-              <input
-                type="date"
-                value={to}
-                min={from}
-                onChange={(e) => {
-                  periodTouched.current = true;
-                  setTo(e.target.value);
-                }}
-              />
-            </label>
-            {screen !== "Продажи" && (
-              <label>
-                Группировка
-                <select
-                  value={group}
-                  onChange={(e) => setGroup(e.target.value)}
-                >
-                  <option value="day">День</option>
-                  <option value="week">Неделя</option>
-                  <option value="month">Месяц</option>
-                  <option value="quarter">Три месяца</option>
-                </select>
-              </label>
-            )}
-          </div>
-        )}
         {["Главная", "Статистика"].includes(screen) && (
           <Stats
             query={query}
             home={screen === "Главная"}
+            filters={filters}
             onPayout={() => setScreen("Выплаты")}
             onPeriod={initializePeriod}
           />
@@ -783,11 +699,7 @@ function Cabinet({ session }: { session: Session }) {
               }}
             />
           ))}
-        {screen === "Продажи" && (
-          <Sales
-            query={params({ bot_id: botId, date_from: from, date_to: to })}
-          />
-        )}
+        {screen === "Продажи" && <>{filters}<Sales query={params({ bot_id: botId, date_from: from, date_to: to })}/></>}
         {screen === "Выплаты" && <Payouts />}
         {screen === "FAQ" && <FAQPage />}
         {screen === "Ещё" && (
