@@ -13,6 +13,9 @@ WEBHOOK_LATENCY = Histogram(
     ("source",),
     buckets=(0.01, 0.025, 0.05, 0.1, 0.25, 0.5, 1, 2),
 )
+API_GC_FROZEN_OBJECTS = Gauge(
+    "welcome_api_gc_frozen_objects", "Objects frozen at API startup"
+)
 WORKER_EVENTS = Counter("welcome_worker_events_total", "Processed inbox events", ("result",))
 WORKER_ACTIVE = Gauge("welcome_worker_active", "Active Gramly Welcome worker processes", ("kind",))
 DELIVERY_INFLIGHT = Gauge(

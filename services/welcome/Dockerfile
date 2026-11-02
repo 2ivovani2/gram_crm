@@ -21,4 +21,4 @@ RUN python -m pip install --upgrade "pip>=26.2.1,<27" "setuptools>=84.1.0,<85" \
 
 USER 10001:10001
 EXPOSE 8080
-CMD ["uvicorn", "gramly_welcome.main:app", "--host", "0.0.0.0", "--port", "8080", "--proxy-headers"]
+CMD ["uvicorn", "gramly_welcome.main:app", "--host", "0.0.0.0", "--port", "8080", "--proxy-headers", "--timeout-keep-alive", "120"]
