@@ -12,7 +12,7 @@ async function setup(page, { theme = "dark", failFirstInstall = false } = {}) {
   await page.route("https://fonts.googleapis.com/**", route=>route.fulfill({contentType:"text/css",body:""}));
   await page.addInitScript(theme => {
     localStorage.setItem("gramly-hello-theme", theme);
-    window.Telegram = {WebApp: {initData: "local-synthetic-session", colorScheme: theme, ready(){}, expand(){}, openTelegramLink(){}}};
+    window.Telegram = {WebApp: {initData: "local-synthetic-session", colorScheme: theme, ready(){}, expand(){}, openTelegramLink(){}, close(){}}};
   }, theme);
   await page.route("https://telegram.org/**", route => route.fulfill({body: "", contentType: "application/javascript"}));
   const installs = [];

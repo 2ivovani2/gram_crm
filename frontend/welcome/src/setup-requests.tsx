@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { api, requestId } from "./api";
+import { openOwnerBotFlow } from "./owner-bot-navigation";
 import { PageIntro, WorkspaceIcon } from "./miniapp-workspace";
 import { FlowDialog } from "./editor/flow-dialog";
 import { ExitDialog } from "./editor/exit-dialog";
@@ -145,6 +146,11 @@ function CreateForm({
           <a
             className="button acid"
             href={`https://t.me/${botUsername}?start=setup_create`}
+            onClick={event => {
+              event.preventDefault();
+              event.stopPropagation();
+              openOwnerBotFlow(botUsername, "setup_create");
+            }}
           >
             Подключить бота в Telegram
           </a>
