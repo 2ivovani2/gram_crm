@@ -1,9 +1,13 @@
 # GramlyPartners backend
 
-Isolated, allowlisted FastAPI pilot. Task88 adds content bundles, durable allocation,
-individual staff permissions, central Stars/Crypto Pay checkout and USDT payouts.
-Real payment flags default off; RUB remains a server-only mock and old rows remain
-test data. Buyer catalogue, tasks and content delivery UX remain a separate release.
+Isolated FastAPI service with explicit public registration. Task88 includes content
+bundles, durable allocation, SSO-only team administration, central Stars/Crypto Pay
+checkout and USDT payouts. Buyers can browse assigned bundles, purchase through
+configured providers and retrieve verified purchases. Inactivity reminders have
+persistent opt-out and are cancelled when stale or unavailable.
+Real payment flags default off; RUB remains a server-only mock. View-credit packs,
+a buyer wallet and reward tasks from the reference are not implemented in this
+release; current prices buy complete bundles. Never label these missing flows ready.
 No Hello settings, database singleton or financial models are imported.
 
 ## Run locally
@@ -128,3 +132,24 @@ downgrade intentionally refuses to delete financial history: roll back the
 application image that understands the task88 schema, preserving financial data.
 Do not roll back to a mock-only image after enabling real payments. Staging load, actual S3/Telegram and
 backup recovery must pass before production enablement.
+
+## Database maintenance and statistics
+
+Workers remove technical history in indexed batches of at most1000, each in its own
+transaction (2s SQL /100ms lock timeout): done Inbox receipts after180days, sent or
+cancelled Outbox after30days, WebSession more than1day past expiry. Active, dead,
+unknown and financial records are retained. Backlogs get another batch after1s;
+empty queues are checked after60s. Cleanup yields to Hello and exposes progress.
+
+Active diagnostics run separately from delivery. Historical dead/unknown counts use
+one shared300s snapshot. Owner/admin aggregates use30s snapshots, one nonblocking
+refresh slot across replicas and a2s whole-query budget; failures retain matching
+old values with measurement time and a stale indicator. Different filters never
+reuse a mismatching payload. Financial balance and payout validation remain fresh.
+Client connections force custom PostgreSQL plans, preserving partial-index choices.
+`ops/partners/check_queue_plans.py` is a guarded finite local rehearsal, not a
+production-capacity benchmark.
+
+Migrations0004–0006 add buyer access, reminder deduplication, maintenance indexes,
+report snapshots and conditional replacement of untouched test-only seed text.
+Rollback uses compatible images; financial/access history is never downgraded away.

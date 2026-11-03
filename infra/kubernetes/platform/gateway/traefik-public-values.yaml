@@ -1,3 +1,7 @@
+image:
+  digest: sha256:9c3b91d5fb7770853ca5c1124a23c34bf2d9b47ffaebeab2614cbaf410dcb2ac
+versionOverride: v3.7.10
+
 deployment:
   replicas: 2
 
@@ -17,6 +21,7 @@ providers:
     namespaces:
       - traefik-public
       - identity
+      - vpn
       - gramly-hello
       - gramly-crm
       - gramly-staging
@@ -31,6 +36,7 @@ providers:
     namespaces:
       - traefik-public
       - identity
+      - vpn
       - gramly-hello
       - gramly-crm
       - gramly-staging

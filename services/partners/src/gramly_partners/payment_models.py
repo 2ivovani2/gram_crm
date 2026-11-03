@@ -117,7 +117,8 @@ class PaymentEvent(Base):
 
 class PaymentDomainEvent(Base):
     __tablename__ = "partners_payment_domain_event"
-    __table_args__ = (UniqueConstraint("order_id", "kind"),)
+    __table_args__ = (UniqueConstraint("order_id", "kind"),
+                     Index("partners_payment_domain_pending", "status", "id"))
     id: Mapped[int] = mapped_column(primary_key=True)
     order_id: Mapped[str] = mapped_column(ForeignKey("partners_payment_order.id", ondelete="RESTRICT"))
     kind: Mapped[str] = mapped_column(String(32), default="purchase_confirmed")

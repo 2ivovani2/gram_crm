@@ -1,91 +1,75 @@
 # GramlyPartners — прогресс реализации
 
-Обновлено: 03.11.2026 23:48, Минск. Этап: повторное ревью релиза перед добавлением согласованной ёмкости и staging.
+Обновлено: 04.11.2026 02:29, Минск. Этап: финальная проверка кода → CI → staging → production.
+Приоритет: Hello → View → Partners. Приложение ещё не выпущено; webhook owner-бота не переключён.
 
 ## Сейчас
 
-- Лимит Vultr подтверждён в аккаунте: $450/месяц. 03.11 создан ровно один новый пул `gramly-partners`, 3×`vhp-4c-8gb-amd`, fixed size 3, $144/месяц; консоль показала «New Node Pool created!». Старый пул не менялся. Все три новых узла Ready без MemoryPressure/DiskPressure; `gramly.tech/partners-capacity=approved` установлена только им. CI runner перенесён на `gramly-partners-c4b8879d611d` и готов3/3; DB/PVC и Partners rollout пока не выполнялись. Подтверждение: `/private/tmp/gramlypartners-nodepool-created-20261103.jpg`.
-- Повторное ревью `3235d2b0..c091ab88` завершено: 106 изменённых файлов, все 71 source-файл security inventory просмотрены. Codex Security scan `2761054b-6604-4ac2-8468-7c44a4a36a58` sealed: одна Medium/P2 находка справедливости очереди. Воспроизведение нагрузки не выполнялось; статическая проверка и конечный regression для исправления. Отчёт: `/Users/zhopniy_vlom/.codex/state/plugins/codex-security/scans/gramlypartners-release-20261102/c091ab886f66f0edc93ff49451b7133fa6ef0c2e_20261103T200139Z_ovsrxk3t/report.md`.
-- Исправлены в release checkout, проверка в работе: приоритет удаления внутри справедливого обхода источников; owner webhook принимает `pre_checkout_query`; migration Job имеет отдельный DB-only egress; migration0002 допускает повтор после частично созданных/invalid concurrent indexes; неподтверждённый Stars refund создаёт одно уведомление команды и безопасно сверяется; страницы админки сбрасываются при смене live/test. Проверено: 117 PostgreSQL-тестов (56core/18content/43payments), 15 offline ops, 47browser. После merge main `d4c9a349` повторно прошли tsc/build и42browser, включая подключения Hello. Логи `/private/tmp/gramlypartners-regression-20261103.log`, `/private/tmp/gramlypartners-browser-20261103.log`, `/private/tmp/gramlypartners-merged-frontend-20261103.log`.
-- Перед promotion включаются свежие изменения main: Hello #232/#233/#234, включая исправление подключения бота. Нельзя выпускать shared frontend из старого base поверх действующего Hello.
+- Готов код каталога, подтверждённой покупки целого комплекта и выдачи кружков. Это не кошелёк расходуемых просмотров из референса; его и задания не объявляем готовыми.
+- Реализовано одно уведомление после180секунд бездействия, отмена устаревшей отправки, сохранённая отписка. Два наблюдения референса не доказывают весь его алгоритм.
+- Очистка технических данных и кеш статистики проверены на отдельной PostgreSQL; активные/неоднозначные операции и финансы сохраняются.
+- Новые3ноды Ready; CNPG2/2 с обязательной синхронной репликой,2×20Gi Bound. Базовый backup+WAL получены; полное восстановление и отказные испытания ещё впереди.
+- Изолированные бакеты и TLS-шлюз существующего Vultr S3 проверены. Платная новая подписка и дополнительные диски не создавались.
+- Пользователь открыл кабинет REG.RU с доменами; настраиваются новые DNS-адреса. Старые записи Hello/почты сохраняются.
+- PartnersAPI/web образы текущего кода ещё не собраны/не выпущены; новый CI не объявлен зелёным по старому запуску.
 
-- Owner-аватар установлен в @GramlyPartnersBot 03.11 через Telegram Bot API; getUserProfilePhotos подтвердил новое фото. Оригинал пользователя сохранён в `frontend/welcome/public/partners/owner-avatar.jpg` (JPEG 1254×1254). Webhook не менялся.
-- Готов код №88: неизменяемые комплекты, экземпляры и месячные циклы, частичные пакеты до 15, пополнение дефицита, персональные права, Stars/Crypto Pay и RUB-mock. Покупательский каталог, задания, лайки и выдача купленных видео остаются следующим ТЗ.
-- Деньги: центральный получатель Gramly; Stars — учётная USD-оценка с авансированием доли владельца; 75% нетто без второго удержания при выводе; реальный USDT-вывод от 10 USD после одобрения. Тестовые и реальные записи разделены. Боевые флаги выключены; реальных счетов и переводов при разработке не создавали.
-- Основной агент независимо подтвердил **108 backend-тестов** на отдельных PostgreSQL16 БД: 55 API/runtime/права, 18 распределение, 35 финансовые протоколы. **14 offline ops-тестов** также прошли. Миграция 0002→0003 сохранила старые медиа/тестовые финансы и immutable ledger; Alembic check не нашёл расхождения моделей.
-- UI: независимо повторены **39/39 Chromium-сценариев** (32 Partners/Team + 7 регрессий Hello), TypeScript и production build. Браузерные проверки используют synthetic fixtures; реальный API browser smoke №88 не проводился. Визуально просмотрены 390/430/1440 px в обеих темах, длинные названия, конфликты, неполные пакеты и получатель выплаты. Новый дизайн сохраняет баланс, график и компактные формы; Team доступен по индивидуальным правам, SSO сам по себе их не выдаёт.
-- 21st: ранее просмотрены Balance Chart, Finance Bento, Financial Dashboard; использованы существующие Lumen и брендовые токены. Scoped 21st review: 0 findings, scoped premium audit: 0. Полный strict audit отметил один существующий textarea-маркер вне Partners (`bot-audience-settings.tsx:96`); этот Hello-файл не менялся.
-- Независимое денежное ревью: закрыты смешение Stars realm, бесконечная сверка брошенных счетов и перезапись paid/refunded при гонке polling. Realm берётся из фактического Telegram transport и сохраняется при admission. Ruff и Bandit high прошли. Build успешен с предупреждением о чанке main больше 500 KB.
-- Бюджет: ровно три новых узла + 40 ГиБ DB-дисков, ожидаемо $148/месяц до налогов, потолок $150. Новые S3-подписки и дополнительные staging/recovery-диски не согласованы. Пользователь отклонил дополнительный recovery-диск; подготовлен emptyDir recovery tooling, реальное восстановление ещё не проверено.
-- Не пройдены: удалённый зелёный CI, Docker images/promotion, staging и провайдерские sandbox-проверки, общий нагрузочный тест с Hello, physical backup restore/failover, контролируемая боевая оплата/выплата и сутки наблюдения. До включения требуются собственные credentials Partners, явная привязка суперадминистратора, утверждённый курс Stars, terms/support и все release gates.
 ## Общий чеклист
 
-- [x] Прочитано ТЗ №87, зафиксированы уточнения.
-- [x] Завершён первичный аудит backend, UI и инфраструктуры.
-- [x] Просмотрены Telegram-референсы и подобраны направления через 21st.
-- [x] Зафиксированы контракты API, модели и миграции (0001/0002 и совместимая 0003).
-- [x] Реализованы backend и owner-бот; проверены локально, реальный Telegram ещё не подключён.
-- [x] Реализованы Mini App и раздел hello-admin; проверены локально.
-- [x] Реализованы каталог кружков и тестовые финансовые операции; внешние S3/Telegram проверки впереди.
-- [x] Обновлён лендинг; оба продукта и все 14 уроков сохранены.
-- [x] Реализовано №88 в коде и локально проверено; реальные провайдеры ещё не подтверждены.
-- [ ] Подготовлена и проверена реальная инфраструктура и мониторинг.
-- [ ] Пройдены интеграционные, нагрузочные и отказные проверки.
-- [ ] Выполнены staging, закрытый production-пилот и наблюдение.
+- [x] Прочитаны №87/№88, уточнена модель owner-бота и hello-admin.
+- [x] Backend, owner-бот, очереди, каталог и финансовые протоколы проверены локально.
+- [x] Mini App и hello-admin проверены на synthetic-данных;51 browser-тест, TypeScript и build.
+- [x] Изоляция S3, новые ноды, синхронная БД и первичный backup подготовлены.
+- [ ] Текущие изменения прошли удалённый CI и опубликованы immutable-образы.
+- [ ] Staging: полный поток покупки/выдачи, очистка, кеш и ошибки зависимостей.
+- [ ] Восстановление backup+WAL, failover и совместная нагрузка вне production-БД Hello.
+- [ ] Production: DNS/TLS, минимальная интеграция Hello registry/SSO, реальные ответы ботов.
+- [ ] Наблюдение минимум сутки и отчёт с измеренными ограничениями.
 
 ## Проверяемые задачи
 
 | ID | Задача | Статус | Ответственный | Зависимость | Результат / доказательство |
 |---|---|---|---|---|---|
-| A89 | Повторное ревью всех изменений релиза | готово | основной агент + независимые ревьюеры | `c091ab88` | 71/71 source inventory; sealed scan, одна Medium/P2; функциональные блокеры исправлены и проверяются |
-| I89 | Проверка лимита/цены, создание 3 новых нод и 40Gi DB | на проверке | основной агент | A89 + фактический лимит Vultr | пул3×4CPU/8GB Ready ($144); CI перенесён, 40Gi DB ещё не выделены |
-| C1 | API, авторизация, денежные типы и состояния | готово | основной агент | аудит | docs/gramlypartners-contract.md; контракт передан агентам |
-| B1 | Сервис, модели и миграция | готово | partners_backend_build | C1 | 42 tests; Alembic upgrade/check в изолированной PostgreSQL16 |
-| B2 | Encrypted inbox, lease, worker и owner-бот | готово | основной агент | B1 | lease/replay/fairness/order/unknown-send regression; encrypted receipts |
-| B3 | Подключение и жизненный цикл клиентского бота | готово | основной агент | B1/B2 | полный mock workflow token→configure→sale→payout→detach |
-| B4 | USD-ledger, mock-платежи, выплаты и отчёты | готово | partners_backend_build | B1 | concurrent sale/payout, immutable ledger, period boundaries |
-| B5 | Admin API, медиа и каталог | готово | partners_backend_build | B1 | 6 media tests; configured concurrency, timeout, opaque UUID |
-| U1 | Mini App и фиолетовая тема | готово | partners_ui_build + основной агент | C1 | финальный balance-first дизайн; 15 Partners tests; TypeScript/build; 390/430/1440, обе темы |
-| U2 | Изолированный раздел hello-admin | готово | partners_backend_build + основной агент | C1 | Lumen/Hello shell; 12 admin tests в 3 engines + 7 регрессий Hello; lazy/render failure isolation |
-| U3 | Лендинг и deep link | готово | основной агент | C1 | 14 Django tests; 14 lessons / 1 player; 390/430/1440 без overflow и JS errors; закрытый доступ |
-| I1 | Workloads, CNPG, секреты и маршруты | на проверке | partners_infra_build | C1 | код готов; проверяется чистая release-ветка / реальный rollout не выполнялся |
-| I2 | CI, Docker Hub, метрики и recovery | на проверке | partners_infra_build | I1 | код готов; проверяется чистая release-ветка / реальный rollout не выполнялся |
-| V1 | Интеграция, регрессия Hello, security checks | на проверке | основной агент | B*/U*/I* | локальные suites/build/audit зелёные; удалённый CI ещё не запущен |
-| V2 | Staging, нагрузка и backup restore | заблокировано | основной агент | V1 + ёмкость | лимит450 подтверждён; пул3/3Ready; provider/restore/load gates впереди |
-| R1 | Закрытый production-пилот и сутки наблюдения | не начато | основной агент | V2 | — |
-| C88 | Контракты и совместимые миграции №88 | готово | основной агент | C1 | контракт №88; legacy upgrade и Alembic check прошли |
-| B88 | Комплекты, циклы, распределение и события | готово | partners_infra_build + основной агент | C88 | 18/18 PostgreSQL tests; частичные пакеты, pause/history, competition |
-| F88 | Платёжные адаптеры, возвраты, выплаты и раздельный ledger | готово | partners_backend_build + основной агент | C88 | 35/35 protocol tests; реальный provider I/O ещё не выполнялся |
-| A88 | Персональные права, сессии, общие API, runtime | готово | основной агент | C88 | 55/55 API/runtime tests; отзыв прав, CSRF, protected root, urgent lane |
-| U88 | Командная Mini App и hello-admin | готово | partners_ui_build + основной агент | C88 | 39/39 Chromium; TypeScript/build; обе темы и 3 ширины |
-| V88 | Локальная интеграционная и отказная регрессия №88 | готово | основной агент | B88/F88/A88/U88 | 108 backend + 14 ops + 39 browser; изолированные БД/fixtures, без реальных провайдеров |
+| A89 | Повторное ревью релизного кода | в работе | основной + security reviewer | текущий diff | Старый sealed scan относится только к предыдущему diff; новые runtime/cache изменения проходят отдельный просмотр |
+| I89 |3ноды и40Gi БД в согласованном бюджете | готово | infrastructure | согласование |3×4CPU/8GB +2×20Gi, около$148/мес до налогов; не доказательство прикладной ёмкости |
+| C90 | Клиентские боты через owner-бота | на проверке | основной | registry + staging | durable подключение, пауза/смена/отключение; покупательская заглушка заменена |
+| A90 | Управление только hello-admin | готово | backend/UI | уточнение пользователя | Telegram team routes/nav удалены; SSO-права на сервере, актуальная UI-регрессия51тест |
+| S90 | Отдельные бакеты общего Vultr S3 | готово | infrastructure | ноды | TLS gateway2/2,20MiB multipart/16MiB backup hash,52 denial; /private/tmp/partners-s3-foundation-proof-20261104.json |
+| C91 | Референс покупателя и уведомления | на проверке | основной | @crug_robot | Меню/магазин/лента/задания/2уведомления наблюдались; награды и полный график неизвестны |
+| B91 | Каталог, покупки целых комплектов, выдача | готово | buyer agent + основной | принятая модель цен |46 buyer +24 delivery-теста; callbacks/actor/instance/version/media проверяются повторно перед отправкой |
+| F91 | Кошелёк, расходуемые пакеты, задания | не начато | основной | отдельные финансовые правила | Не подменяем существующими покупками комплектов; лимит явно обозначен в кабинете |
+| N91 | Уведомления, отписка, отмена | готово | UI/runtime agent + основной | B91 |27тестов;180сек, поколение таймера, новые действия и pending Inbox отменяют устаревшее |
+| N92 | Пауза и неизвестный результат отправки | готово | security reviewer + основной | очереди | 24 delivery-теста: locked media не блокирует precheckout/owner, >100 просроченных sendMessage/sendPhoto/sendVideoNote не переигрываются |
+| C1 | Контракты API/авторизации/денег | готово | основной | №87/88 | docs/gramlypartners-contract.md; docs/gramlypartners-task88-contract.md |
+| B1 | FastAPI, модели и миграции | готово | основной | C1 |0004/0005/0006; fresh/legacy0002 upgrade, Alembic check и сохранение правок админа проверены |
+| B2 | Encrypted Inbox, lease, worker | готово | backend + основной | B1 | дедупликация/справедливость/неоднозначная отправка; общий runtime без моделей Hello |
+| B3 | Жизненный цикл ботов | готово | backend + основной | B2 | локальный token→configure→purchase→payout→detach; production registry ещё не включён |
+| B4 | Деньги и протоколы платежей | готово | payment agent + основной | C1 |43 protocol-теста, USD cents/75%нетто, тестовые/реальные суммы разделены; провайдерский боевой расчёт не проверен |
+| B5 | Медиа, каталог и серверные права | готово | backend | B1 | ограниченные загрузки, opaqueID, потоковая выдача с проверкой хеша и доступа |
+| U1 | Фиолетовый Mini App | готово | UI agent | C1 | balance-first, обе темы/390/430/1440,51 browser-тест/tsc/build вместе с админкой |
+| U2 | Hello-admin | готово | UI/backend | A90 | существующий Lumen shell, изоляция ошибок, кешированная статистика с временем/устареванием |
+| U3 | Лендинг | на проверке | основной | public release | существующий Django public landing; Hello/View и14уроков сохранены; свежая image-проверка впереди |
+| I1 | Workloads, CNPG, секреты, маршруты | на проверке | infrastructure + основной | I89 | runtime Secrets, DB2/2, pull probes; приложение ещё не запущено |
+| I2 | CI, Docker Hub, мониторинг | на проверке | основной | текущий commit |21 ops-тест, recovery image опубликован; API/web текущего кода ещё нет |
+| M1 | Порционная очистка технической истории | готово | maintenance agent + основной |0005 |13 maintenance-тестов:1000строк/commit, Inbox180д, Outbox30д, expired sessions+1д; финансы/unknown не удаляются |
+| M2 | Статистика без полного пересчёта на каждый запрос | готово | maintenance/UI + основной |0005 |30сек агрегаты,300сек исторические счётчики, один refresh на все pod,2сек бюджет, stale/time, баланс свежий |
+| M3 | Планы запросов по большой истории | готово | security reviewer | индексы/custom plans |100k+100k исторических записей, активные/retention partial indexes,0.03–4.63мс; это не нагрузочный тест |
+| V1 | Удалённый CI текущего commit | не начато | основной | финальное ревью | Старый запуск561 не подтверждает текущие изменения |
+| V2 | Staging, backup restore, отказ и нагрузка | не начато | основной/infrastructure | V1 + образы | Без дополнительных PVC; recovery emptyDir, отдельная staging-БД и роль |
+| R1 | Публичный production и наблюдение | не начато | основной | V2 | Не объявлять готовым до фактического ответа/TLS/SSO |
+| B88 | Комплекты, циклы, распределение | готово | content agent | C1 |18 PostgreSQL-тестов: дефицит/пауза/история/конкуренция |
+| F88 | Stars/CryptoPay/возвраты/выплаты | на проверке | payment agent + основной | настройки провайдеров | Код и43 protocol-теста есть; реальные флаги выключены до достоверных credentials/курса/пилотной оплаты |
+| A88 | Отдельные права/CSRF/ревизии/сессии | готово | backend | C1 | backend tests; staff-доступ только через hello-admin |
+| V88 | Локальная регрессия | готово | основной | последние изменения |241 backend-тест; финальные core70/delivery24 и migration/self-check зелёные |
 
-Статусы: `не начато`, `в работе`, `на проверке`, `готово`, `заблокировано`. Код без успешной проверки остаётся «на проверке». Отчёт агента сам по себе не доказывает готовность. Общий файл обновляет основной агент.
+## Доказательства и ограничения
 
-## Границы
-
-- Название GramlyPartners; Hello → View → Partners.
-- Общий каталог, отдельные пользователи/финансы/доступ по ботам.
-- №88 расширяет реализацию реальными Stars/Crypto Pay и выплатами; RUB остаётся mock. Боевые флаги пока выключены; настоящие переводы в ходе разработки не выполняются.
-- Покупательские сценарии «Кружков» — следующее ТЗ.
-- Разрешены 3 узла + 40 ГиБ до $150/месяц до налогов. S3-подписки не согласованы; дополнительные recovery-диски отклонены.
-- Существующие незавершённые правки Hello не откатываются и автоматически не выпускаются.
-
-## Доказательства локальной проверки
-
-- Рабочая ветка выпуска: `codex/gramlypartners-pilot`, checkout `/private/tmp/gramlypartners-release-20261102`; база main `3235d2b0`. Старые незавершённые правки Hello из исходного checkout не включаются.
-- Визуальное превью на synthetic-данных: `/private/tmp/gramlypartners-preview-20261102/`.
-- Редизайн №87 на synthetic-данных: `/private/tmp/gramlypartners-redesign-20261102/final/`; лендинг и responsive-замеры — в родительском каталоге.
-- Причина отказа Vultr: `/private/tmp/gramlypartners-vultr-limit-20261102.jpg`.
-- Остаточный риск: между Hello и Partners пока нет общей атомарной регистрации Telegram ID; для закрытого пилота используются отдельные новые клиентские боты.
-- Object Storage, срез 02.11.2026: 258/1000 GB unarchived и 412/1000 GB bandwidth; существующий Standard $18/месяц. Новая подписка на этом срезе не требуется; credentials/права/реальные backup не проверены.
-- Баннер owner-бота: отдельный тёмный `owner-banner-v1.png` с Cubigator и фиолетовым акцентом; три inline-кнопки остаются действиями Telegram.
-- Черновой [PR #231](https://git.gramly.tech/gramly/gram_crm/pulls/231) создан с `[skip ci]`: нагрузка удалённого CI отложена до новой ёмкости. Это не зелёный CI; перед promotion нужен прогон без skip и все реальные gates.
-
-## Артефакты №88
-
-- UI и результаты QA: `/private/tmp/gramlypartners-task88-ui/final/`, `/private/tmp/gramlypartners-task88-ui/verification.json`.
-- Независимый browser run: `/private/tmp/gramlypartners-task88-root-ui/` (39/39).
-- Проверка миграции: `ops/partners/check_legacy_upgrade.py`; CI запускает отдельные content/payments БД.
-- Подробный контракт: `docs/gramlypartners-task88-contract.md`; runtime/provider настройки — `services/partners/README.md`.
-- Локальные проверки не подтверждают пиковую нагрузку, фактический провайдерский settlement или production SLO.
+- [PR231](https://git.gramly.tech/gramly/gram_crm/pulls/231), checkout /private/tmp/gramlypartners-release-20261102. Незавершённые правки исходного Hello checkout не включаются.
+- Контракт покупательского выпуска: docs/gramlypartners-buyer-release-contract.md. Соответствие №88: docs/gramlypartners-task88-audit.md.
+- Backend: /private/tmp/gramlypartners-full-{core,content,payments,buyer,notices,delivery,maintenance}-20261104.log; финальные изменения перепроверяются.
+- UI: /private/tmp/gramlypartners-statistics-ui-20261104.log и -build-20261104.log.
+- БД: /private/tmp/partners-database-proof-20261104.json; runtime: /private/tmp/gramlypartners-runtime-proof-20261104.json.
+- Recovery preflight: /private/tmp/partners-recovery-preflight-20261104.json. Это ещё не выполненный restore.
+- Очереди: /private/tmp/gramlypartners-queue-plans-20261104.json. Исторические financial/unknown записи сохраняются намеренно.
+- Public controller: /private/tmp/partners-public-watch-proof-20261104.json — прежние routes/LB сохранены, повторные HTTPS200/200/302. Первая неклассифицированная неудачная проверка честно записана.
+- Статусы «готово» относятся к указанной проверке кода/инфраструктуры, а не автоматически к production.
+- Подтверждённой пиковой пропускной способности, боевого settlement и суток наблюдения нового сервиса пока нет.

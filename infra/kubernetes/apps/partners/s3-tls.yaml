@@ -1,0 +1,36 @@
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata: {name: gramly-partners-s3-bootstrap, namespace: gramly-partners, labels: {app.kubernetes.io/component: s3-broker}}
+spec: {selfSigned: {}}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: gramly-partners-s3-ca, namespace: gramly-partners, labels: {app.kubernetes.io/component: s3-broker}}
+spec:
+  isCA: true
+  commonName: gramly-partners-s3-ca
+  secretName: gramly-partners-s3-ca
+  duration: 87600h
+  renewBefore: 8760h
+  privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Always}
+  issuerRef: {name: gramly-partners-s3-bootstrap, kind: Issuer}
+---
+apiVersion: cert-manager.io/v1
+kind: Issuer
+metadata: {name: gramly-partners-s3-ca, namespace: gramly-partners, labels: {app.kubernetes.io/component: s3-broker}}
+spec: {ca: {secretName: gramly-partners-s3-ca}}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata: {name: gramly-partners-s3-tls, namespace: gramly-partners, labels: {app.kubernetes.io/component: s3-broker}}
+spec:
+  secretName: gramly-partners-s3-tls
+  duration: 2160h
+  renewBefore: 360h
+  privateKey: {algorithm: ECDSA, size: 256, rotationPolicy: Always}
+  dnsNames:
+    - gramly-partners-s3.gramly-partners.svc.cluster.local
+    - gramly-partners-s3.gramly-partners.svc
+    - gramly-partners-s3.gramly-partners
+    - gramly-partners-s3
+  issuerRef: {name: gramly-partners-s3-ca, kind: Issuer}

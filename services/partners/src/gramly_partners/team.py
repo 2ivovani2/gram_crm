@@ -48,15 +48,9 @@ async def identity(admin: AdminDep, settings: SettingsDep) -> dict:
 
 
 @router.get("/members")
-async def members(admin: AdminDep, session: SessionDep, settings: SettingsDep) -> dict:
+async def members(admin: AdminDep, session: SessionDep) -> dict:
     rows = list(await session.scalars(select(TeamMember).order_by(TeamMember.telegram_id)))
-    items = [member_json(row) for row in rows if row.telegram_id != settings.super_admin_telegram_id]
-    if settings.super_admin_telegram_id:
-        items.insert(0, {"telegram_id": settings.super_admin_telegram_id,
-                         "sso_username": settings.super_admin_sso_username or None,
-                         "permissions": sorted(PERMISSIONS), "active": True,
-                         "revision": 0, "is_super_admin": True})
-    return {"items": items}
+    return {"items": [member_json(row) for row in rows]}
 
 
 @router.put("/members/{telegram_id}")
@@ -64,8 +58,6 @@ async def member_edit(telegram_id: int, body: MemberEdit, request: Request,
                       admin: MutationAdminDep, session: SessionDep, settings: SettingsDep) -> dict:
     if telegram_id <= 0 or telegram_id >= 2**63:
         raise HTTPException(422, "Некорректный Telegram ID")
-    if telegram_id == settings.super_admin_telegram_id:
-        raise HTTPException(403, "Защищённого администратора нельзя изменить")
     username = (body.sso_username or "").strip() or None
     if username and (username == settings.super_admin_sso_username or any(ord(c) < 32 for c in username)):
         raise HTTPException(409, "Эту SSO-привязку использовать нельзя")
@@ -89,7 +81,7 @@ async def member_edit(telegram_id: int, body: MemberEdit, request: Request,
         row.revision += 1
         await session.flush()
         return member_json(row)
-    return await mutate(request, session, f"staff:{admin.telegram_id}", body.model_dump(mode="json"), operation,
+    return await mutate(request, session, f"staff:{admin.username}", body.model_dump(mode="json"), operation,
                         actor=admin.username, reason=body.reason, resource=f"member:{telegram_id}")
 
 
@@ -106,7 +98,7 @@ async def finance_edit(body: FinanceEdit, request: Request, admin: MutationAdmin
         from .payments import set_finance_settings
         await set_finance_settings(session, body.stars_usd_rate, body.revision)
         return await finance_settings(admin, session, settings)
-    return await mutate(request, session, f"staff:{admin.telegram_id}", body.model_dump(mode="json"), operation,
+    return await mutate(request, session, f"staff:{admin.username}", body.model_dump(mode="json"), operation,
                         actor=admin.username, reason=body.reason, resource="finance-settings")
 
 
@@ -178,5 +170,5 @@ async def bot_action(bot_id: int, body: BotAction, request: Request, admin: Muta
     owner = await session.get(Owner, bot.owner_id)
     async def operation() -> dict:
         return await apply_bot_action(session, settings, owner, bot_id, body)
-    return await mutate(request, session, f"staff:{admin.telegram_id}", body.model_dump(mode="json"), operation,
+    return await mutate(request, session, f"staff:{admin.username}", body.model_dump(mode="json"), operation,
                         actor=admin.username, reason=body.action, resource=f"bot:{bot_id}")

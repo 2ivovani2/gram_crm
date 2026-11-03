@@ -3,10 +3,9 @@ import { origin, setup, pageOf, bot, dashboard } from "./partners-fixtures.js";
 import { team, bundle, mediaIds, nav } from "./partners-team-fixtures.js";
 test.skip(!origin, "Local Partners Vite server required");
 for (const width of [390, 430, 1440])
-  for (const theme of ["dark", "light"])
-    test(`Team read-only ${width} ${theme}`, async ({ page }, testInfo) => {
+  test(`Hello-admin read-only ${width}`, async ({ page }, testInfo) => {
       await page.setViewportSize({ width, height: 932 });
-      const { seen } = await team(page, { theme });
+      const { seen } = await team(page);
       await expect(
         page.getByRole("heading", { name: bundle.title, exact: true }),
       ).toBeVisible();
@@ -46,12 +45,33 @@ for (const width of [390, 430, 1440])
       await expect(page.getByText("must not render")).not.toBeVisible();
       expect(
         seen.some((p) =>
-          ["/bots", "/dashboard", "/sales", "/payouts", "/programs"].includes(
+          ["/summary", "/dashboard", "/sales", "/payouts", "/programs"].includes(
             p,
           ),
         ),
       ).toBe(false);
     });
+
+for (const collected_at of ["2026-11-04T09:00:00Z", null])
+  test(`hello-admin marks stale summary without inventing measurement time ${collected_at}`, async ({ page }) => {
+    await team(page, { permissions: ["analytics.view"], handler: async (r, path) => {
+      if (path !== "/summary") return false;
+      await r.fulfill({ json: { is_test: true, owners_count: 1, bots_count: 1, active_bots_count: 1,
+        sales_count: 1, sales_usd: "10.01", owner_income_usd: "7.51", platform_income_usd: "2.50",
+        pending_payouts: 0, queue_depth: 0, stale: true, collected_at } });
+      return true;
+    } });
+    const notice = page.getByRole("status", { name: "Актуальность статистики" });
+    await expect(notice).toContainText("Статистика устарела");
+    if (collected_at) {
+      await expect(notice.locator("time")).toHaveAttribute("datetime", collected_at);
+      await expect(notice).toContainText("12:00");
+    } else {
+      await expect(notice).toContainText("Время последнего замера не указано.");
+      await expect(notice.locator("time")).toHaveCount(0);
+    }
+    await expect(page.locator(".partners-admin-metrics")).toContainText("10,01");
+  });
 
 test("bundle upload resumes one failed file and creates immutable ordered media IDs", async ({
   page,
@@ -63,11 +83,11 @@ test("bundle upload resumes one failed file and creates immutable ordered media 
   await team(page, {
     permissions: ["content.view", "content.edit"],
     handler: async (r, path) => {
-      if (path === "/team/catalog" && r.request().method() === "GET") {
+      if (path === "/catalog" && r.request().method() === "GET") {
         await r.fulfill({ json: pageOf(items) });
         return true;
       }
-      if (path === "/team/media") {
+      if (path === "/media") {
         const payload = r.request().postData();
         const second = payload.includes('filename="two.mp4"');
         attempts.push({
@@ -85,14 +105,14 @@ test("bundle upload resumes one failed file and creates immutable ordered media 
         await r.fulfill({
           json: {
             id: mediaIds[second ? 1 : 0],
-            preview_url: `/api/v1/team/media/${mediaIds[second ? 1 : 0]}`,
+            preview_url: `/api/admin/v1/partners/media/${mediaIds[second ? 1 : 0]}`,
             size_bytes: 4,
             content_type: "video/mp4",
           },
         });
         return true;
       }
-      if (path === "/team/catalog" && r.request().method() === "POST") {
+      if (path === "/catalog" && r.request().method() === "POST") {
         created = r.request().postDataJSON();
         items.push({ ...bundle, ...created, price_usd: null });
         await r.fulfill({ json: items[0] });
@@ -150,7 +170,7 @@ test("publication and pricing are separately gated and a409 preserves price inpu
   await team(page, {
     permissions: ["content.view", "pricing.manage"],
     handler: async (r, path) => {
-      if (path === "/team/catalog/12/price") {
+      if (path === "/catalog/12/price") {
         calls.push({
           body: r.request().postDataJSON(),
           headers: await r.request().allHeaders(),
@@ -186,6 +206,8 @@ test("publication and pricing are separately gated and a409 preserves price inpu
   expect(calls[0].headers["idempotency-key"]).toBe(
     calls[1].headers["idempotency-key"],
   );
+  expect(calls[0].headers["x-gramly-admin-request"]).toBe("1");
+  expect(calls[0].headers["x-csrf-token"]).toBeUndefined();
 });
 
 test("individual employee flags preserve protected root and create with revision0", async ({
@@ -195,7 +217,7 @@ test("individual employee flags preserve protected root and create with revision
   await team(page, {
     permissions: ["access.manage"],
     handler: async (r, path) => {
-      if (path === "/team/members") {
+      if (path === "/members") {
         await r.fulfill({
           json: {
             items: [
@@ -212,7 +234,7 @@ test("individual employee flags preserve protected root and create with revision
         });
         return true;
       }
-      if (path === "/team/members/202") {
+      if (path === "/members/202") {
         saved = r.request().postDataJSON();
         await r.fulfill({
           json: {
@@ -276,7 +298,7 @@ test("net Stars settings start empty, keep minimum10 and never enable gateways",
   await team(page, {
     permissions: ["pricing.manage"],
     handler: async (r, path) => {
-      if (path !== "/team/settings") return false;
+      if (path !== "/settings") return false;
       if (r.request().method() === "PATCH") {
         saved = r.request().postDataJSON();
         settings = {
@@ -312,7 +334,7 @@ test("analytics-only employee gets analytics without content APIs and sees unkno
     permissions: ["analytics.view"],
     mode: "live",
     handler: async (r, path) => {
-      if (path === "/team/summary") {
+      if (path === "/summary") {
         await r.fulfill({
           json: {
             is_test: false,
@@ -329,7 +351,7 @@ test("analytics-only employee gets analytics without content APIs and sees unkno
         });
         return true;
       }
-      if (path === "/team/sales") {
+      if (path === "/sales") {
         await r.fulfill({
           json: pageOf([
             {
@@ -361,6 +383,7 @@ test("analytics-only employee gets analytics without content APIs and sees unkno
   await expect(
     page.getByText("Реальный учёт.", { exact: false }),
   ).toBeVisible();
+  await expect(page.getByRole("status", { name: "Актуальность статистики" })).toHaveCount(0);
   await expect(
     nav(page).getByRole("button", { name: "Комплекты", exact: true }),
   ).not.toBeVisible();
@@ -368,7 +391,7 @@ test("analytics-only employee gets analytics without content APIs and sees unkno
   await expect(page.getByText("Неизвестна", { exact: true })).toBeVisible();
   await expect(page.getByText(/770 Stars/)).toBeVisible();
   await expect(page.getByText(/Расчётный эквивалент USD/)).toBeVisible();
-  expect(seen.some((p) => p === "/team/catalog" || p === "/bots")).toBe(false);
+  expect(seen.some((p) => p === "/catalog" || p === "/bots")).toBe(false);
 });
 
 test("live owner balances stay separate and minimum10 does not block an advance from Stars", async ({
@@ -433,7 +456,7 @@ test("live owner balances stay separate and minimum10 does not block an advance 
   expect(posted).toEqual({ query: "live", body: { amount_usd: "10.00" } });
 });
 
-test("revoked Team access clears protected content and SSO alone grants nothing", async ({
+test("revoked admin access clears protected content and SSO alone grants nothing", async ({
   page,
 }) => {
   let revoked = false;
@@ -455,7 +478,7 @@ test("revoked Team access clears protected content and SSO alone grants nothing"
     .click();
   await expect(
     page.getByText(
-      "Командный доступ не назначен или отозван. Обратитесь к администратору.",
+      "Доступ GramlyPartners не назначен. Вход через SSO сам по себе не даёт прав в Partners.",
       { exact: true },
     ),
   ).toBeVisible();
@@ -487,11 +510,11 @@ test("bots-only employee selects a program by name without unrelated APIs", asyn
     permissions: ["bots.manage"],
     handler: async (r, path) => {
       seen.push(path);
-      if (path === "/team/bots") {
+      if (path === "/bots") {
         await r.fulfill({ json: pageOf([bot]) });
         return true;
       }
-      if (path === "/team/programs") {
+      if (path === "/programs") {
         await r.fulfill({
           json: {
             items: [
@@ -509,7 +532,7 @@ test("bots-only employee selects a program by name without unrelated APIs", asyn
         });
         return true;
       }
-      if (path === "/team/bots/7/actions") {
+      if (path === "/bots/7/actions") {
         changed = r.request().postDataJSON();
         await r.fulfill({ json: { ...bot, program_id: 2, revision: 3 } });
         return true;
@@ -520,7 +543,7 @@ test("bots-only employee selects a program by name without unrelated APIs", asyn
   await expect(
     page.getByRole("heading", { name: bot.title, exact: true }),
   ).toBeVisible();
-  expect(seen).not.toContain("/team/programs");
+  expect(seen).not.toContain("/programs");
   await page
     .getByRole("button", { name: "Сменить программу", exact: true })
     .click();
@@ -530,7 +553,7 @@ test("bots-only employee selects a program by name without unrelated APIs", asyn
   await page.getByRole("button", { name: "Подтвердить", exact: true }).click();
   await expect(page.getByRole("dialog")).not.toBeVisible();
   expect(changed).toEqual({ action: "switch", revision: 2, program_id: 2 });
-  expect(seen.some((x) => x === "/team/catalog" || x === "/team/summary")).toBe(
+  expect(seen.some((x) => x === "/catalog" || x === "/summary")).toBe(
     false,
   );
 });
@@ -541,7 +564,7 @@ test("analytics can read payout reconciliation without payout mutation controls"
   await team(page, {
     permissions: ["analytics.view"],
     handler: async (r, path) => {
-      if (path === "/team/summary") {
+      if (path === "/summary") {
         await r.fulfill({
           json: {
             is_test: true,
@@ -558,7 +581,7 @@ test("analytics can read payout reconciliation without payout mutation controls"
         });
         return true;
       }
-      if (path === "/team/payouts") {
+      if (path === "/payouts") {
         await r.fulfill({
           json: pageOf([
             {
@@ -701,11 +724,11 @@ test("live approval requires the immutable server recipient and never sends a cl
     permissions: ["payouts.manage"],
     mode: "live",
     handler: async (r, path) => {
-      if (path === "/team/payouts") {
+      if (path === "/payouts") {
         await r.fulfill({ json: pageOf(items) });
         return true;
       }
-      if (path === "/team/payouts/2/actions") {
+      if (path === "/payouts/2/actions") {
         submitted = r.request().postDataJSON();
         items[1].status = "approved";
         await r.fulfill({ json: items[1] });

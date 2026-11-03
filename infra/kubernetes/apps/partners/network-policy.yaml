@@ -67,6 +67,9 @@ spec:
         - podSelector: {matchLabels: {cnpg.io/cluster: gramly-partners-postgres}}
       ports: [{protocol: TCP, port: 5432}]
     - to:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: gramly-partners-s3}}
+      ports: [{protocol: TCP, port: 8443}]
+    - to:
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: gramly-welcome}}
           podSelector: {matchLabels: {app.kubernetes.io/name: gramly-welcome-api}}
       ports: [{protocol: TCP, port: 8080}]
@@ -123,6 +126,9 @@ spec:
     - to:
         - podSelector: {matchLabels: {cnpg.io/cluster: gramly-partners-postgres}}
       ports: [{protocol: TCP, port: 5432}]
+    - to:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: gramly-partners-s3}}
+      ports: [{protocol: TCP, port: 8443}]
     - to:
         - ipBlock:
             cidr: 0.0.0.0/0

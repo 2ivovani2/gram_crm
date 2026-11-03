@@ -1,8 +1,9 @@
 """Bounded Telegram transport. Errors deliberately exclude response text and URLs."""
 from __future__ import annotations
 
+import json
 import re
-from typing import Any
+from typing import Any, BinaryIO
 
 import httpx
 
@@ -33,13 +34,22 @@ class Telegram:
         self.base_url = base_url.rstrip("/")
         self.test_environment = test_environment
 
-    async def call(self, token: str, method: str, payload: dict[str, Any] | None = None) -> Any:
+    async def call(self, token: str, method: str, payload: dict[str, Any] | None = None, *,
+                   video: BinaryIO | None = None) -> Any:
         if not token:
             raise TelegramError("token_missing")
+        request: dict[str, Any] = {"json": payload or {}}
+        if video is not None:
+            if method != "sendVideoNote":
+                raise TelegramError("unsupported_upload")
+            video.seek(0)
+            request = {"data": {key: value if isinstance(value, str) else json.dumps(value)
+                                for key, value in (payload or {}).items()},
+                       "files": {"video_note": ("circle.mp4", video, "video/mp4")}}
         try:
             response = await self.client.post(
                 f"{self.base_url}/bot{token}/{'test/' if self.test_environment else ''}{method}",
-                json=payload or {}, timeout=3 if method == "answerPreCheckoutQuery" else 8,
+                **request, timeout=3 if method == "answerPreCheckoutQuery" else 35 if video is not None else 8,
             )
         except httpx.ConnectError as exc:
             raise TelegramError("telegram_connect", retry_after=5) from exc
@@ -47,7 +57,7 @@ class Telegram:
             raise TelegramError("telegram_connect_timeout", retry_after=5) from exc
         except httpx.HTTPError as exc:
             raise TelegramError("telegram_transport", retry_after=5,
-                                ambiguous=method in {"sendMessage", "sendPhoto"}) from exc
+                                ambiguous=method in {"sendMessage", "sendPhoto", "sendVideoNote"}) from exc
         try:
             if len(response.content) > 262144:
                 raise ValueError("oversized response")
@@ -56,7 +66,7 @@ class Telegram:
                 raise ValueError("invalid response")
         except ValueError as exc:
             raise TelegramError("telegram_response", retry_after=5,
-                                ambiguous=method in {"sendMessage", "sendPhoto"}) from exc
+                                ambiguous=method in {"sendMessage", "sendPhoto", "sendVideoNote"}) from exc
         if body.get("ok") is True:
             return body.get("result")
         code = body.get("error_code", response.status_code)
@@ -75,7 +85,7 @@ class Telegram:
         if code == 400 and payload:
             plain = plain_payload(payload)
             if plain != payload and any(word in description for word in ("emoji", "parse entities", "button", "style")):
-                return await self.call(token, method, plain)
+                return await self.call(token, method, plain, video=video)
             if method == "sendPhoto" and any(word in description for word in ("photo", "file", "http url")):
                 return await self.call(token, "sendMessage", {
                     key: value for key, value in {**plain, "text": plain.get("caption", "")}.items()
@@ -83,5 +93,5 @@ class Telegram:
                 })
         if isinstance(code, int) and code >= 500:
             raise TelegramError("telegram_unavailable", retry_after=5,
-                                ambiguous=method in {"sendMessage", "sendPhoto"})
+                                ambiguous=method in {"sendMessage", "sendPhoto", "sendVideoNote"})
         raise TelegramError("telegram_rejected")

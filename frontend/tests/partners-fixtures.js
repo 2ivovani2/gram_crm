@@ -153,7 +153,7 @@ async function setup(page, { theme = "dark", routeOverride, session } = {}) {
   await page.goto(`${origin}/partners.html`);
   await expect(
     page.getByRole("heading", {
-      name: session?.owner_allowed === false ? "Команда" : "Привет, Александр!",
+      name: "Привет, Александр!",
       exact: true,
     }),
   ).toBeVisible();
@@ -167,7 +167,7 @@ function nav(page, name) {
         ? page
             .getByRole("navigation", { name: "Разделы кабинета" })
             .getByRole("button", { name, exact: true })
-        : ["Продажи", "Выплаты", "FAQ", "Команда"].includes(name)
+        : ["Продажи", "Выплаты", "FAQ"].includes(name)
           ? page
               .getByRole("navigation", { name: "Основная навигация" })
               .getByRole("button", { name: "Ещё", exact: true })
@@ -180,7 +180,7 @@ async function go(page, name) {
   const control = await nav(page, name);
   await control.click();
   if (
-    ["Продажи", "Выплаты", "FAQ", "Команда"].includes(name) &&
+    ["Продажи", "Выплаты", "FAQ"].includes(name) &&
     (await page.getByRole("heading", { name: "Ещё", exact: true }).isVisible())
   )
     await page.getByRole("button", { name: `${name} →`, exact: true }).click();

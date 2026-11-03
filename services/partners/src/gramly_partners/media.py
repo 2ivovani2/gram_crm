@@ -1,20 +1,62 @@
 import asyncio
 import hashlib
 import json
+import os
+import re
+import ssl
 import tempfile
 from collections.abc import AsyncIterator
+from urllib.parse import quote
 from uuid import uuid4
 
 import boto3
+import httpx
+from botocore.auth import S3SigV4Auth
+from botocore.awsrequest import AWSRequest
 from botocore.config import Config
+from botocore.credentials import Credentials
 from fastapi import APIRouter, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
 
 from .auth import AdminDep, MutationAdminDep, SessionDep, SettingsDep
 from .models import Media
 from .services import mutate
+from .telegram import TelegramError
 
 router = APIRouter(prefix="/api/admin/v1/partners/media", tags=["partners-media"])
+
+
+async def download_video(settings, media: Media, target) -> None:
+    if not 0 < media.size_bytes <= settings.media_max_bytes:
+        raise TelegramError("media_size_invalid")
+    if not settings.s3_access_key_id or not settings.s3_secret_access_key:
+        raise TelegramError("media_unconfigured", retry_after=30)
+    url = (settings.s3_endpoint_url.rstrip("/") + "/" + quote(settings.s3_bucket_name, safe="")
+           + "/" + quote(media.storage_key, safe="/"))
+    request = AWSRequest(method="GET", url=url)
+    S3SigV4Auth(Credentials(settings.s3_access_key_id, settings.s3_secret_access_key),
+               "s3", settings.s3_region_name).add_auth(request)
+    context = ssl.create_default_context(cafile=os.environ.get("AWS_CA_BUNDLE"))
+    size, digest = 0, hashlib.sha256()
+    try:
+        async with asyncio.timeout(15), httpx.AsyncClient(
+            verify=context, trust_env=False, follow_redirects=False, timeout=5,
+        ) as client:
+            async with client.stream("GET", url, headers=dict(request.headers)) as response:
+                if response.status_code != 200:
+                    raise TelegramError("media_unavailable", retry_after=10)
+                async for chunk in response.aiter_bytes(65536):
+                    size += len(chunk)
+                    if size > media.size_bytes:
+                        raise TelegramError("media_size_invalid")
+                    digest.update(chunk)
+                    target.write(chunk)
+    except (httpx.HTTPError, TimeoutError):
+        raise TelegramError("media_unavailable", retry_after=10) from None
+    expected = re.search(r"/([a-f0-9]{64})\.mp4$", media.storage_key)
+    if size != media.size_bytes or (expected and digest.hexdigest() != expected[1]):
+        raise TelegramError("media_integrity_invalid")
+    target.seek(0)
 
 
 def storage(settings):
@@ -23,7 +65,9 @@ def storage(settings):
     return boto3.client("s3", endpoint_url=settings.s3_endpoint_url, region_name=settings.s3_region_name,
                         aws_access_key_id=settings.s3_access_key_id,
                         aws_secret_access_key=settings.s3_secret_access_key,
+                        # The S3 gateway requires the portable multipart profile, without AWS-only CRC32 negotiation.
                         config=Config(connect_timeout=2, read_timeout=10, retries={"max_attempts": 2},
+                                      request_checksum_calculation="when_required",
                                       s3={"addressing_style": settings.s3_addressing_style}))
 
 
@@ -121,7 +165,7 @@ async def _upload(request, admin, session, settings) -> dict:
                     client.close()
                 session.add(Media(id=media_id, storage_key=key, size_bytes=size,
                                   content_type="video/mp4", uploaded_by=admin.username))
-                prefix = "/api/v1/team" if request.url.path.startswith("/api/v1/team/") else "/api/admin/v1/partners"
+                prefix = "/api/admin/v1/partners"
                 return {"id": media_id, "preview_url": f"{prefix}/media/{media_id}",
                         "size_bytes": size, "content_type": "video/mp4"}
             try:

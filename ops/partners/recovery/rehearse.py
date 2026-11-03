@@ -21,12 +21,12 @@ SERVER = "gramly-partners-postgres"
 def validated(env: dict) -> tuple[str, str, str, str, int]:
     source, endpoint = env.get("BACKUP_SOURCE_URL", ""), env.get("S3_ENDPOINT_URL", "")
     # Only Partners' archive is supported, never Hello or arbitrary shell content.
-    if source != "s3://gramly-backups/cnpg/gramly-partners":
+    if source != "s3://partners-backup-read/cnpg/gramly-partners":
         raise ValueError("Unexpected archive prefix")
     parsed = urlsplit(endpoint)
-    if (parsed.scheme != "https" or parsed.hostname != "ewr1.vultrobjects.com"
+    if (parsed.scheme != "https" or parsed.hostname != "gramly-partners-s3.gramly-partners.svc.cluster.local"
             or parsed.username or parsed.password or parsed.query or parsed.fragment
-            or parsed.port not in (None, 443) or parsed.path not in ("", "/")):
+            or parsed.port != 8443 or parsed.path not in ("", "/")):
         raise ValueError("Unexpected S3 endpoint")
     backup, lsn = env.get("BACKUP_ID", ""), env.get("TARGET_LSN", "")
     if not re.fullmatch(r"[0-9]{8}T[0-9]{6}", backup):
@@ -161,8 +161,9 @@ def rehearse() -> None:
 
 
 def self_check() -> None:
-    sample = {"BACKUP_SOURCE_URL": "s3://gramly-backups/cnpg/gramly-partners",
-              "S3_ENDPOINT_URL": "https://ewr1.vultrobjects.com", "BACKUP_ID": "20261102T120000",
+    sample = {"BACKUP_SOURCE_URL": "s3://partners-backup-read/cnpg/gramly-partners",
+              "S3_ENDPOINT_URL": "https://gramly-partners-s3.gramly-partners.svc.cluster.local:8443",
+              "BACKUP_ID": "20261102T120000",
               "TARGET_LSN": "0/7000000", "TARGET_TIMELINE": "1"}
     assert validated(sample)[2:] == ("20261102T120000", "0/7000000", 1)
     for key, bad in (("TARGET_LSN", "0/1'; SELECT 1;--"), ("TARGET_TIMELINE", "0"),

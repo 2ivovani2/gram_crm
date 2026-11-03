@@ -10,6 +10,12 @@ data:
   PARTNERS_PUBLIC_WEBHOOK_BASE_URL: https://partners.gramly.tech
   PARTNERS_ADMIN_ORIGIN: https://hello-admin.gramly.tech
   PARTNERS_REQUIRE_SYNCHRONOUS_COMMIT: 'true'
+  PARTNERS_PUBLIC_REGISTRATION_ENABLED: 'true'
+  PARTNERS_SUPER_ADMIN_SSO_GROUPS: '["gramly-owners", "authentik Admins"]'
+  PARTNERS_S3_ENDPOINT_URL: https://gramly-partners-s3.gramly-partners.svc.cluster.local:8443
+  PARTNERS_S3_BUCKET_NAME: gramly-partners
+  PARTNERS_S3_REGION_NAME: us-east-1
+  AWS_CA_BUNDLE: /etc/partners-s3/ca.crt
   PARTNERS_WORKER_CONCURRENCY: '2'
   PARTNERS_MEDIA_UPLOAD_CONCURRENCY: '1'
   PARTNERS_MEDIA_MAX_BYTES: '20971520'
@@ -38,6 +44,7 @@ spec:
         app.kubernetes.io/part-of: gramly-partners
     spec:
       automountServiceAccountToken: false
+      imagePullSecrets: [{name: gramly-partners-dockerhub}]
       priorityClassName: gramly-partners-background
       nodeSelector:
         gramly.tech/partners-capacity: approved
@@ -73,11 +80,16 @@ spec:
         volumeMounts:
         - name: tmp
           mountPath: /tmp
+        - name: s3-ca
+          mountPath: /etc/partners-s3
+          readOnly: true
         envFrom:
         - configMapRef:
             name: gramly-partners-config
         - secretRef:
             name: gramly-partners-runtime
+        - secretRef:
+            name: gramly-partners-media-s3
         ports:
         - name: http
           containerPort: 8080
@@ -109,6 +121,10 @@ spec:
       - name: tmp
         emptyDir:
           sizeLimit: 64Mi
+      - name: s3-ca
+        secret:
+          secretName: gramly-partners-s3-ca
+          items: [{key: ca.crt, path: ca.crt}]
 ---
 apiVersion: v1
 kind: Service
@@ -157,6 +173,7 @@ spec:
         app.kubernetes.io/part-of: gramly-partners
     spec:
       automountServiceAccountToken: false
+      imagePullSecrets: [{name: gramly-partners-dockerhub}]
       priorityClassName: gramly-partners-background
       nodeSelector:
         gramly.tech/partners-capacity: approved
@@ -192,11 +209,16 @@ spec:
         volumeMounts:
         - name: tmp
           mountPath: /tmp
+        - name: s3-ca
+          mountPath: /etc/partners-s3
+          readOnly: true
         envFrom:
         - configMapRef:
             name: gramly-partners-config
         - secretRef:
             name: gramly-partners-runtime
+        - secretRef:
+            name: gramly-partners-media-s3
         ports:
         - name: metrics
           containerPort: 9090
@@ -224,6 +246,10 @@ spec:
       - name: tmp
         emptyDir:
           sizeLimit: 64Mi
+      - name: s3-ca
+        secret:
+          secretName: gramly-partners-s3-ca
+          items: [{key: ca.crt, path: ca.crt}]
 ---
 apiVersion: v1
 kind: Service
@@ -272,6 +298,7 @@ spec:
         app.kubernetes.io/part-of: gramly-partners
     spec:
       automountServiceAccountToken: false
+      imagePullSecrets: [{name: gramly-partners-dockerhub}]
       priorityClassName: gramly-partners-background
       nodeSelector:
         gramly.tech/partners-capacity: approved

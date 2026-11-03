@@ -1,6 +1,26 @@
 import {test,expect} from "@playwright/test";
 import {origin,mediaId,bot,dashboard,pageOf,setup,go} from "./partners-fixtures.js";
 test.skip(!origin,"Local Welcome Vite server required");
+for (const width of [390, 1440])
+  test(`Mini App excludes administration despite stale staff claims ${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 932 });
+    const adminRequests = [];
+    page.on("request", request => {
+      const path = new URL(request.url()).pathname;
+      if (path.startsWith("/api/v1/team/") || path.startsWith("/api/admin/"))
+        adminRequests.push(path);
+    });
+    await setup(page, { session: {
+      owner_allowed: width === 390,
+      permissions: ["content.view", "access.manage", "payouts.manage"],
+      is_super_admin: true,
+    } });
+    await go(page, "FAQ");
+    await expect(page.getByRole("button", { name: /Команда|Комплекты|Сотрудники/ })).toHaveCount(0);
+    await expect(page.getByRole("navigation", { name: "Разделы GramlyPartners" })).toHaveCount(0);
+    expect(adminRequests).toEqual([]);
+  });
+
 for (const width of [390, 430, 1440])
   for (const theme of ["dark", "light"])
     test(`Partners responsive ${width} ${theme}`, async ({
@@ -11,6 +31,7 @@ for (const width of [390, 430, 1440])
       await expect(
         page.getByText("Тестовый баланс", { exact: true }),
       ).toBeVisible();
+      await expect(page.getByRole("status", { name: "Актуальность статистики" })).toHaveCount(0);
       await page.getByRole("button", { name: "Изменить период и бота", exact: true }).click();
       await expect(page.getByLabel("С даты", { exact: true })).toHaveValue(
         "2026-11-01",
@@ -92,6 +113,34 @@ for (const width of [390, 430, 1440])
       ).toBeTruthy();
     });
 
+for (const stale of [true, false])
+  test(`owner separates fresh balance from statistics freshness ${stale}`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 932 });
+    await setup(page, { theme: "light", session: { ledger_mode: "live" }, routeOverride: async (r, path) => {
+      if (path !== "/dashboard") return false;
+      await r.fulfill({ json: { ...dashboard, is_test: false, stale, collected_at: "2026-11-04T09:00:00Z",
+        balance: { available_usd: "17.25", reserved_usd: "0.00" } } });
+      return true;
+    } });
+    const notice = page.getByRole("status", { name: "Актуальность статистики" });
+    const balance = page.locator(".partners-balance");
+    await expect(balance.getByRole("heading", { name: "Доступный баланс", exact: true })).toBeVisible();
+    await expect(balance.locator("strong")).toContainText("17,25");
+    await expect(balance).not.toContainText("устарела");
+    await expect(notice).toHaveCount(stale ? 1 : 0);
+    if (stale) {
+      await expect(notice).toContainText("Статистика устарела");
+      await expect(notice.locator("time")).toHaveAttribute("datetime", "2026-11-04T09:00:00Z");
+      await expect(notice).toContainText("12:00");
+      await expect(notice).toContainText("Москва");
+      await expect(balance).toContainText("Баланс рассчитан при загрузке.");
+    }
+    await go(page, "Статистика");
+    await expect(notice).toHaveCount(stale ? 1 : 0);
+    await expect(page.locator(".partners-balance")).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  });
+
 test("compact filters preserve selection on cancel and apply the whole query explicitly", async ({ page }) => {
   const queries = [];
   await setup(page, { routeOverride: async (r, path) => {
@@ -154,6 +203,32 @@ test("conversion gaps split the line and preserve measured zero", async ({ page 
   expect(await page.locator(".partners-chart-values tbody tr td:last-child").allTextContents()).toEqual([
     "Нет данных", "0.00%", "Нет данных", "50.00%", "25.00%",
   ]);
+});
+
+test("owner can cancel a connecting bot without enabling pause or switch", async ({ page }) => {
+  let status = "connecting", submitted;
+  await setup(page, { routeOverride: async (r, path) => {
+    if (path === "/bots") {
+      await r.fulfill({ json: { items: [{ ...bot, status }] } });
+      return true;
+    }
+    if (path === `/bots/${bot.id}/actions`) {
+      submitted = r.request().postDataJSON();
+      status = "detaching";
+      await r.fulfill({ json: { ...bot, status, revision: 3 } });
+      return true;
+    }
+    return false;
+  } });
+  await go(page, "Мои боты");
+  await expect(page.getByText("Подключается", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Пауза", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Сменить ПП", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Отключить", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Подтвердить", exact: true }).click();
+  await expect(page.getByText("Отключается", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Отключить", exact: true })).toHaveCount(0);
+  expect(submitted).toEqual({ action: "detach", revision: bot.revision });
 });
 
 test("payout retry preserves idempotency key and own CSRF", async ({

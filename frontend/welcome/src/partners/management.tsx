@@ -25,6 +25,7 @@ import {
   ErrorNotice,
   Loading,
   Pagination,
+  StatisticsNotice,
   useMutation,
   useResource,
 } from "./shared";
@@ -62,6 +63,7 @@ function Overview({ scope, mode }: ManagementProps) {
     <ErrorNotice error={r.error} retry={r.reload} />
   ) : r.data ? (
     <>
+      <StatisticsNotice {...r.data} />
       <div className="partners-admin-metrics">
         {[
           [
@@ -370,7 +372,7 @@ function Programs({
           <p>{p.description}</p>
           <small>
             {p.category.name} ·{" "}
-            {p.is_available ? "Доступна в пилоте" : "Скрыта"} · Владельцу{" "}
+            {p.is_available ? "Доступна владельцам" : "Скрыта"} · Владельцу{" "}
             {(p.owner_share_bps ?? 7500) / 100}% после комиссии
           </small>
           <Button
@@ -470,7 +472,7 @@ function Programs({
                 setEditing({ ...editing, is_available: e.target.checked })
               }
             />
-            Доступна в закрытом пилоте
+            Доступна владельцам
           </label>
           <label>
             Причина изменения

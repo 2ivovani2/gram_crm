@@ -4,7 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 from fastapi import HTTPException
-from sqlalchemy import UniqueConstraint
+from sqlalchemy import Table, UniqueConstraint
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -56,5 +56,5 @@ async def test_registry_uses_bounded_indexed_read_only_existence_query(found: bo
     assert "EXISTS" in sql and "MANAGED_BOT.TELEGRAM_ID =" in sql
     assert set(compiled.params.values()) == {123456}
     assert any(isinstance(constraint, UniqueConstraint) and list(constraint.columns.keys()) == ["telegram_id"]
-               for constraint in ManagedBot.__table__.constraints)
+               for constraint in cast(Table, ManagedBot.__table__).constraints)
     assert not any(operation in sql for operation in ("INSERT ", "UPDATE ", "DELETE ", "FOR UPDATE"))

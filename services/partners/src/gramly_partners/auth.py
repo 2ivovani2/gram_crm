@@ -65,8 +65,7 @@ def verify_init_data(raw: str, token: str, max_age_seconds: int, now: datetime |
 async def create_session(session: AsyncSession, settings: Settings, init_data: str) -> tuple[dict, str, str]:
     user = verify_init_data(init_data, settings.interface_bot_token, settings.mini_app_auth_max_age_seconds)
     telegram_id = int(user["id"])
-    staff = await staff_identity(session, settings, telegram_id=telegram_id)
-    if telegram_id not in settings.pilot_owner_ids and not (staff and staff.permissions):
+    if not settings.owner_allowed(telegram_id):
         raise HTTPException(403, "GramlyPartners работает в закрытом тестовом режиме")
     values = {"telegram_id": telegram_id, "first_name": str(user.get("first_name") or "")[:256],
               "username": str(user.get("username") or "")[:64]}
@@ -92,8 +91,7 @@ async def current_principal(request: Request, session: SessionDep, settings: Set
     owner = await session.get(Owner, web.owner_id)
     if not owner:
         raise HTTPException(401, "Откройте кабинет заново")
-    staff = await staff_identity(session, settings, telegram_id=owner.telegram_id)
-    if owner.telegram_id not in settings.pilot_owner_ids and not (staff and staff.permissions):
+    if not settings.owner_allowed(owner.telegram_id):
         raise HTTPException(403, "Доступ отозван")
     if request.method not in {"GET", "HEAD", "OPTIONS"}:
         csrf = request.headers.get("X-CSRF-Token", "")
@@ -112,7 +110,7 @@ PrincipalDep = Annotated[Owner, Depends(current_principal)]
 
 
 async def current_owner(owner: PrincipalDep, settings: SettingsDep) -> Owner:
-    if owner.telegram_id not in settings.pilot_owner_ids:
+    if not settings.owner_allowed(owner.telegram_id):
         raise HTTPException(403, "Доступ владельца недоступен")
     return owner
 
@@ -128,21 +126,14 @@ class AdminIdentity:
     is_super_admin: bool = False
 
 
-async def staff_identity(session: AsyncSession, settings: Settings, *, telegram_id: int | None = None,
-                         sso_username: str | None = None) -> AdminIdentity | None:
-    root = settings.super_admin_telegram_id
-    if not root:
-        return None
-    if root and ((telegram_id is not None and telegram_id == root) or (
-        sso_username and settings.super_admin_sso_username and sso_username == settings.super_admin_sso_username
-    )):
-        return AdminIdentity(sso_username or f"telegram:{root}", root, PERMISSIONS, True)
-    predicate = (TeamMember.telegram_id == telegram_id if telegram_id is not None
-                 else TeamMember.sso_username == sso_username)
-    row = await session.scalar(select(TeamMember).where(predicate, TeamMember.active.is_(True)))
+async def staff_identity(session: AsyncSession, settings: Settings, *, sso_username: str) -> AdminIdentity | None:
+    if settings.super_admin_sso_username and sso_username == settings.super_admin_sso_username:
+        return AdminIdentity(sso_username, None, PERMISSIONS, True)
+    row = await session.scalar(select(TeamMember).where(
+        TeamMember.sso_username == sso_username, TeamMember.active.is_(True)))
     if not row:
         return None
-    return AdminIdentity(sso_username or f"telegram:{row.telegram_id}", row.telegram_id,
+    return AdminIdentity(sso_username, row.telegram_id,
                          frozenset(row.permissions).intersection(PERMISSIONS))
 
 
@@ -152,11 +143,9 @@ def require_permission(admin: AdminIdentity, permission: str) -> None:
 
 
 async def session_view(session: AsyncSession, settings: Settings, owner: Owner, csrf: str) -> dict:
-    staff = await staff_identity(session, settings, telegram_id=owner.telegram_id)
     return {**session_payload(owner, csrf), "is_test": settings.default_ledger_mode == "test",
-            "owner_allowed": owner.telegram_id in settings.pilot_owner_ids,
-            "permissions": sorted(staff.permissions) if staff else [],
-            "is_super_admin": bool(staff and staff.is_super_admin), "ledger_mode": settings.default_ledger_mode}
+            "owner_allowed": settings.owner_allowed(owner.telegram_id),
+            "permissions": [], "is_super_admin": False, "ledger_mode": settings.default_ledger_mode}
 
 
 def resource_permission(path: str, method: str) -> str | None:
@@ -187,13 +176,10 @@ def resource_permission(path: str, method: str) -> str | None:
 
 
 async def current_admin(request: Request, settings: SettingsDep, session: SessionDep) -> AdminIdentity:
-    if request.url.path.startswith("/api/v1/team/"):
-        owner = await current_principal(request, session, settings)
-        identity = await staff_identity(session, settings, telegram_id=owner.telegram_id)
-        suffix = request.url.path.removeprefix("/api/v1/team")
-    else:
-        identity = await sso_identity(request, settings, session)
-        suffix = request.url.path.removeprefix("/api/admin/v1/partners")
+    if not request.url.path.startswith("/api/admin/v1/partners/"):
+        raise HTTPException(403, "Администрирование доступно только через hello-admin")
+    identity = await sso_identity(request, settings, session)
+    suffix = request.url.path.removeprefix("/api/admin/v1/partners")
     if not identity or not identity.permissions:
         raise HTTPException(403, "Требуются индивидуальные права GramlyPartners")
     resource = suffix.strip("/").split("/", 1)[0]
@@ -226,6 +212,8 @@ async def sso_identity(request: Request, settings: Settings, session: AsyncSessi
         raise HTTPException(403, "Требуется доступ к GramlyPartners через hello-admin")
     if len(actor) > 200:
         raise HTTPException(403, "Недопустимая учётная запись")
+    if groups.intersection(settings.super_admin_sso_groups):
+        return AdminIdentity(actor, None, PERMISSIONS, True)
     return await staff_identity(session, settings, sso_username=actor)
 
 
@@ -233,8 +221,6 @@ AdminDep = Annotated[AdminIdentity, Depends(current_admin)]
 
 
 async def mutation_admin(request: Request, admin: AdminDep, settings: SettingsDep) -> AdminIdentity:
-    if request.url.path.startswith("/api/v1/team/"):
-        return admin  # current_principal has already checked cookie, CSRF and Mini App Origin.
     if (request.headers.get("X-Gramly-Admin-Request") != "1"
             or request.headers.get("origin") != settings.admin_origin.rstrip("/")):
         raise HTTPException(403, "Недопустимый источник административного действия")

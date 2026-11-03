@@ -44,6 +44,16 @@ spec:
           for: 2m
           labels: {severity: warning}
           annotations: {summary: "GramlyPartners queue diagnostics are over ten minutes old"}
+        - alert: GramlyPartnersHistoricalDiagnosticsStale
+          expr: time() - min(partners_terminal_metrics_updated_seconds{namespace="gramly-partners"}) > 900
+          for: 5m
+          labels: {severity: warning}
+          annotations: {summary: "GramlyPartners cached historical diagnostics need attention"}
+        - alert: GramlyPartnersRetentionStale
+          expr: (time() - min(partners_retention_updated_seconds{namespace="gramly-partners"}) > 900) and on() (max(partners_hello_paused{namespace="gramly-partners"}) == 0)
+          for: 5m
+          labels: {severity: warning}
+          annotations: {summary: "GramlyPartners technical retention has not completed recently"}
         - alert: GramlyPartnersQueueDelayed
           expr: max(partners_oldest_pending_age_seconds{namespace="gramly-partners"}) > 60
           for: 5m

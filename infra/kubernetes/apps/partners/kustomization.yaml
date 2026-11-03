@@ -8,7 +8,15 @@ resources:
   - network-policy.yaml
   - routes.yaml
   - monitoring.yaml
+  - s3-tls.yaml
+  - s3-workloads.yaml
+  - s3-network-policy.yaml
 configMapGenerator:
   - name: gramly-partners-web-config
     namespace: gramly-partners
     files: [default.conf=nginx.conf]
+  - name: gramly-partners-s3-gate
+    namespace: gramly-partners
+    options:
+      labels: {app.kubernetes.io/component: s3-broker}
+    files: [nginx.conf=s3-gate.conf]

@@ -13,16 +13,10 @@ import {
   Media,
   Page,
   TeamAccess,
-  TeamIdentity,
   TeamMember,
   TeamNotification,
   usd,
 } from "./api";
-import {
-  ManagementPanel,
-  ManagementPanelName,
-  managementPanels,
-} from "./management";
 import {
   Confirm,
   Empty,
@@ -1104,149 +1098,5 @@ export function TeamPanel({
     <Members {...props} />
   ) : (
     <Settings {...props} />
-  );
-}
-export function TeamWorkspace({
-  onLeaveGuard,
-}: {
-  onLeaveGuard?: (guard: ((go: () => void) => void) | null) => void;
-}) {
-  type WorkspacePanel = TeamPanelName | ManagementPanelName;
-  const identity = useResource<TeamIdentity>("/session"),
-    [panel, setPanel] = useState<WorkspacePanel>("Комплекты"),
-    [dirty, setDirty] = useState(false),
-    [next, setNext] = useState<(() => void) | null>(null),
-    [mode, setMode] = useState<"test" | "live" | null>(null);
-  const effectiveMode = mode ?? identity.data?.ledger_mode ?? "test";
-  const available = identity.data
-    ? [...teamPanels, ...managementPanels].filter(([, p]) =>
-        allowed(identity.data!, p),
-      )
-    : [];
-  const selected = available.some(([p]) => p === panel)
-    ? panel
-    : available[0]?.[0];
-  const guard = (go: () => void) => (dirty ? setNext(() => go) : go());
-  useEffect(() => {
-    onLeaveGuard?.(dirty ? guard : null);
-    return () => onLeaveGuard?.(null);
-  }, [dirty, onLeaveGuard]);
-  useEffect(() => {
-    if (!dirty) return;
-    const handler = (e: BeforeUnloadEvent) => {
-      e.preventDefault();
-      e.returnValue = "";
-    };
-    window.addEventListener("beforeunload", handler);
-    return () => window.removeEventListener("beforeunload", handler);
-  }, [dirty]);
-  if (identity.busy) return <Loading />;
-  if (identity.error)
-    return (
-      <ErrorNotice
-        error={
-          identity.status === 403
-            ? "Командный доступ не назначен или отозван. Обратитесь к администратору."
-            : identity.error
-        }
-        retry={identity.reload}
-      />
-    );
-  if (!identity.data || !selected)
-    return (
-      <Empty>
-        Доступных разделов нет. Попросите администратора назначить
-        индивидуальные права.
-      </Empty>
-    );
-  return (
-    <section className="partners-team">
-      <div className="partners-section-heading">
-        <div>
-          <h2>Рабочее пространство</h2>
-          <small>Доступ по вашим индивидуальным правам</small>
-        </div>
-        <div className="partners-actions">
-          {["Обзор", "Продажи", "Выплаты"].includes(selected) && (
-            <label>
-              Учёт
-              <select
-                value={effectiveMode}
-                onChange={(e) => {
-                  const value = e.target.value as "test" | "live";
-                  guard(() => setMode(value));
-                }}
-              >
-                <option value="test">Тестовый</option>
-                <option value="live">Реальный</option>
-              </select>
-            </label>
-          )}
-          <Button
-            variant="outline"
-            onClick={() =>
-              guard(() => {
-                setDirty(false);
-                identity.reload();
-              })
-            }
-          >
-            Проверить доступ
-          </Button>
-        </div>
-      </div>
-      <nav className="partners-team-nav" aria-label="Разделы команды">
-        {available.map(([name]) => (
-          <Button
-            variant="ghost"
-            key={name}
-            aria-current={name === selected ? "page" : undefined}
-            onClick={() =>
-              guard(() => {
-                setDirty(false);
-                setPanel(name);
-              })
-            }
-          >
-            {name}
-          </Button>
-        ))}
-      </nav>
-      <div key={selected}>
-        {teamPanels.some(([p]) => p === selected) ? (
-          <TeamPanel
-            panel={selected as TeamPanelName}
-            scope="team"
-            access={identity.data}
-            onDirty={setDirty}
-            onAccessRefresh={identity.reload}
-          />
-        ) : (
-          <ManagementPanel
-            panel={selected as ManagementPanelName}
-            scope="team"
-            mode={effectiveMode}
-            access={identity.data}
-            onDirty={setDirty}
-            guard={guard}
-          />
-        )}
-      </div>
-      {next && (
-        <Confirm
-          title="Выйти без сохранения?"
-          busy={false}
-          onCancel={() => setNext(null)}
-          onConfirm={() => {
-            const go = next;
-            setDirty(false);
-            setNext(null);
-            go();
-          }}
-        >
-          <p>Несохранённый ввод будет потерян.</p>
-        </Confirm>
-      )}
-    </section>
   );
 }

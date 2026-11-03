@@ -1,6 +1,15 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Alert, Button, Dialog, Spinner } from "@santi020k/lumen-react";
-import { ApiScope, mutationKey, partnersApi, PartnersError } from "./api";
+import { ApiScope, date, mutationKey, partnersApi, PartnersError } from "./api";
+
+export function StatisticsNotice({ stale, collected_at }: { stale?: boolean; collected_at?: string | null }) {
+  if (!stale) return null;
+  return (
+    <Alert variant="warning" role="status" aria-label="Актуальность статистики">
+      <p>Статистика устарела. {collected_at ? <>Последний замер: <time dateTime={collected_at}>{date(collected_at)}</time> (Москва).</> : "Время последнего замера не указано."}</p>
+    </Alert>
+  );
+}
 
 export function ErrorNotice({
   error,

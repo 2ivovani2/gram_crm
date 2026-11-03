@@ -8,7 +8,7 @@ from uuid import uuid4
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException, Request
-from sqlalchemy import func, select, text
+from sqlalchemy import Select, func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .models import (
@@ -226,7 +226,7 @@ def period_bounds(date_from: date | None, date_to: date | None) -> tuple[date, d
             datetime.combine(end + timedelta(days=1), time.min, MOSCOW).astimezone(UTC))
 
 
-async def totals(session: AsyncSession, bot_ids: list[int], start: datetime, end: datetime,
+async def totals(session: AsyncSession, bot_ids: list[int] | Select, start: datetime, end: datetime,
                  is_test: bool = True) -> dict:
     amounts = (await session.execute(select(func.count(Sale.id), func.coalesce(func.sum(Sale.gross_cents), 0),
                                            func.coalesce(func.sum(Sale.owner_cents), 0),
@@ -270,15 +270,11 @@ def next_bucket(value: date, group: str) -> date:
 
 async def dashboard(session: AsyncSession, owner_id: int, bot_id: int | None, date_from: date | None,
                     date_to: date | None, group: str, is_test: bool = True) -> dict:
-    if bot_id is not None:
-        await owner_bot(session, owner_id, bot_id)
-    bot_ids = list((await session.scalars(select(ManagedBot.id).where(
-        ManagedBot.owner_id == owner_id, *([ManagedBot.id == bot_id] if bot_id is not None else [])))).all())
+    from .maintenance import cached_report
+
+    if group not in {"day", "week", "month", "quarter"}:
+        raise HTTPException(422, "Выберите масштаб графика")
     first, last, start, end = period_bounds(date_from, date_to)
-    today = datetime.now(MOSCOW).date()
-    _, _, today_start, today_end = period_bounds(today, today)
-    summary = await totals(session, bot_ids, start, end, is_test)
-    daily = await totals(session, bot_ids, today_start, today_end, is_test)
     # Bound chart work to 120 buckets; long periods require coarser grouping, not unbounded SQL.
     buckets = []
     current = bucket_start(first, group)
@@ -288,31 +284,48 @@ async def dashboard(session: AsyncSession, owner_id: int, bot_id: int | None, da
         current = following
         if len(buckets) > 120:
             raise HTTPException(422, "Для длинного периода выберите более крупный масштаб графика")
-    sale_bucket = func.date_trunc(group, func.timezone("Europe/Moscow", Sale.created_at))
-    amounts = (await session.execute(select(sale_bucket, func.sum(Sale.gross_cents), func.sum(Sale.owner_cents))
-        .where(Sale.bot_id.in_(bot_ids), Sale.created_at >= start, Sale.created_at < end,
-               Sale.status == "confirmed", Sale.is_test.is_(is_test)).group_by(sale_bucket))).all()
-    amount_map = {row[0].date(): (row[1], row[2]) for row in amounts}
-    start_bucket = func.date_trunc(group, func.timezone("Europe/Moscow", StartEvent.occurred_at)).label("bucket")
-    cohort = select(start_bucket, StartEvent.bot_id, StartEvent.telegram_user_id, StartEvent.instance_id).where(
-        StartEvent.bot_id.in_(bot_ids), StartEvent.occurred_at >= start, StartEvent.occurred_at < end,
-        StartEvent.is_test.is_(is_test)).distinct().cte("cohort")
-    people = select(cohort.c.bucket, cohort.c.bot_id, cohort.c.telegram_user_id).distinct().subquery()
-    counts = (await session.execute(select(people.c.bucket, func.count()).group_by(people.c.bucket))).all()
-    count_map = {row[0].date(): row[1] for row in counts}
-    buyers = select(cohort.c.bucket, cohort.c.bot_id, cohort.c.telegram_user_id).join(
-        Sale, (Sale.bot_id == cohort.c.bot_id) & (Sale.buyer_telegram_id == cohort.c.telegram_user_id)
-        & (sale_bucket == cohort.c.bucket) & Sale.instance_id.is_not_distinct_from(cohort.c.instance_id)).where(Sale.created_at >= start, Sale.created_at < end,
-            Sale.status == "confirmed", Sale.is_test.is_(is_test)).distinct().cte("buyers")
-    counts = (await session.execute(select(buyers.c.bucket, func.count()).group_by(buyers.c.bucket))).all()
-    buyer_map = {row[0].date(): row[1] for row in counts}
-    series = []
-    for left, _ in buckets:
-        sales, income = amount_map.get(left, (0, 0))
-        started = count_map.get(left, 0)
-        conversion = f"{Decimal(buyer_map.get(left, 0)) * 100 / started:.2f}" if started else None
-        series.append({"date": left.isoformat(), "sales_usd": usd(sales),
-                       "owner_income_usd": usd(income), "conversion_percent": conversion})
-    return {"is_test": is_test, "currency": "USD", "period": {"date_from": first.isoformat(),
-            "date_to": last.isoformat(), "timezone": "Europe/Moscow"}, "today": daily, "totals": summary,
-            "balance": await balance(session, owner_id, is_test), "series": series, "bots_count": len(bot_ids)}
+    if bot_id is not None:
+        await owner_bot(session, owner_id, bot_id)
+
+    async def collect() -> dict:
+        bot_ids = select(ManagedBot.id).where(
+            ManagedBot.owner_id == owner_id, *([ManagedBot.id == bot_id] if bot_id is not None else []))
+        bots_count = await session.scalar(select(func.count()).select_from(bot_ids.subquery()))
+        today = datetime.now(MOSCOW).date()
+        _, _, today_start, today_end = period_bounds(today, today)
+        summary = await totals(session, bot_ids, start, end, is_test)
+        daily = await totals(session, bot_ids, today_start, today_end, is_test)
+        sale_bucket = func.date_trunc(group, func.timezone("Europe/Moscow", Sale.created_at))
+        amounts = (await session.execute(select(sale_bucket, func.sum(Sale.gross_cents), func.sum(Sale.owner_cents))
+            .where(Sale.bot_id.in_(bot_ids), Sale.created_at >= start, Sale.created_at < end,
+                   Sale.status == "confirmed", Sale.is_test.is_(is_test)).group_by(sale_bucket))).all()
+        amount_map = {row[0].date(): (row[1], row[2]) for row in amounts}
+        start_bucket = func.date_trunc(group, func.timezone("Europe/Moscow", StartEvent.occurred_at)).label("bucket")
+        cohort = select(start_bucket, StartEvent.bot_id, StartEvent.telegram_user_id, StartEvent.instance_id).where(
+            StartEvent.bot_id.in_(bot_ids), StartEvent.occurred_at >= start, StartEvent.occurred_at < end,
+            StartEvent.is_test.is_(is_test)).distinct().cte("cohort")
+        people = select(cohort.c.bucket, cohort.c.bot_id, cohort.c.telegram_user_id).distinct().subquery()
+        counts = (await session.execute(select(people.c.bucket, func.count()).group_by(people.c.bucket))).all()
+        count_map = {row[0].date(): row[1] for row in counts}
+        buyers = select(cohort.c.bucket, cohort.c.bot_id, cohort.c.telegram_user_id).join(
+            Sale, (Sale.bot_id == cohort.c.bot_id) & (Sale.buyer_telegram_id == cohort.c.telegram_user_id)
+            & (sale_bucket == cohort.c.bucket) & Sale.instance_id.is_not_distinct_from(cohort.c.instance_id)).where(Sale.created_at >= start, Sale.created_at < end,
+                Sale.status == "confirmed", Sale.is_test.is_(is_test)).distinct().cte("buyers")
+        counts = (await session.execute(select(buyers.c.bucket, func.count()).group_by(buyers.c.bucket))).all()
+        buyer_map = {row[0].date(): row[1] for row in counts}
+        series = []
+        for left, _ in buckets:
+            sales, income = amount_map.get(left, (0, 0))
+            started = count_map.get(left, 0)
+            conversion = f"{Decimal(buyer_map.get(left, 0)) * 100 / started:.2f}" if started else None
+            series.append({"date": left.isoformat(), "sales_usd": usd(sales),
+                           "owner_income_usd": usd(income), "conversion_percent": conversion})
+        return {"is_test": is_test, "currency": "USD", "period": {"date_from": first.isoformat(),
+                "date_to": last.isoformat(), "timezone": "Europe/Moscow"}, "today": daily, "totals": summary,
+                "series": series, "bots_count": bots_count}
+
+    parameters = {"bot_id": bot_id, "date_from": first.isoformat(), "date_to": last.isoformat(),
+                  "group": group, "today": datetime.now(MOSCOW).date().isoformat()}
+    result = await cached_report(session, f"dashboard:{owner_id}:{is_test}", parameters, collect)
+    await session.execute(text("SET LOCAL statement_timeout = '2s'"))
+    return {**result, "balance": await balance(session, owner_id, is_test)}

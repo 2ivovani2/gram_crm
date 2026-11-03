@@ -27,8 +27,10 @@ def recovery_documents(namespace: str, image: str, backup_id: str,
     env = [{"name": key, "value": value} for key, value in {
         "BACKUP_ID": backup_id, "TARGET_LSN": target_lsn,
         "TARGET_TIMELINE": str(target_timeline),
-        "BACKUP_SOURCE_URL": "s3://gramly-backups/cnpg/gramly-partners",
-        "S3_ENDPOINT_URL": "https://ewr1.vultrobjects.com",
+        "BACKUP_SOURCE_URL": "s3://partners-backup-read/cnpg/gramly-partners",
+        "S3_ENDPOINT_URL": "https://gramly-partners-s3.gramly-partners.svc.cluster.local:8443",
+        "AWS_CA_BUNDLE": "/etc/partners-s3/ca.crt",
+        "AWS_REQUEST_CHECKSUM_CALCULATION": "when_required",
         "AWS_EC2_METADATA_DISABLED": "true",
     }.items()]
     for key in ("AWS_ACCESS_KEY_ID", "AWS_SECRET_ACCESS_KEY", "AWS_DEFAULT_REGION"):
@@ -39,6 +41,7 @@ def recovery_documents(namespace: str, image: str, backup_id: str,
         {"apiVersion": "v1", "kind": "Namespace", "metadata": {"name": namespace, "labels": {
             "pod-security.kubernetes.io/enforce": "restricted",
             "pod-security.kubernetes.io/audit": "restricted",
+            "gramly.tech/partners-restore": "true",
         }}},
         {"apiVersion": "v1", "kind": "ResourceQuota", "metadata": {
             "name": "no-paid-storage", "namespace": namespace,
@@ -53,15 +56,18 @@ def recovery_documents(namespace: str, image: str, backup_id: str,
                             "kubernetes.io/metadata.name": "kube-system",
                         }}}], "ports": [{"protocol": "UDP", "port": 53},
                                         {"protocol": "TCP", "port": 53}]},
-                        {"to": [{"ipBlock": {"cidr": "0.0.0.0/0", "except": [
-                            "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16",
-                        ]}}], "ports": [{"protocol": "TCP", "port": 443}]},
+                        {"to": [{"namespaceSelector": {"matchLabels": {
+                            "kubernetes.io/metadata.name": "gramly-partners",
+                        }}, "podSelector": {"matchLabels": {
+                            "app.kubernetes.io/name": "gramly-partners-s3",
+                        }}}], "ports": [{"protocol": "TCP", "port": 8443}]},
                     ]}},
         {"apiVersion": "v1", "kind": "Pod", "metadata": {
             "name": "partners-restore", "namespace": namespace, "labels": labels,
         }, "spec": {
             "restartPolicy": "Never", "activeDeadlineSeconds": 3600,
             "terminationGracePeriodSeconds": 30, "automountServiceAccountToken": False,
+            "imagePullSecrets": [{"name": "gramly-partners-dockerhub"}],
             "priorityClassName": "gramly-partners-background",
             "nodeSelector": {"gramly.tech/partners-capacity": "approved"},
             "securityContext": {"runAsNonRoot": True, "runAsUser": 26, "runAsGroup": 26,
@@ -74,13 +80,16 @@ def recovery_documents(namespace: str, image: str, backup_id: str,
                 "securityContext": {"allowPrivilegeEscalation": False, "readOnlyRootFilesystem": True,
                                     "capabilities": {"drop": ["ALL"]}},
                 "volumeMounts": [{"name": "work", "mountPath": "/work"},
+                                 {"name": "s3-ca", "mountPath": "/etc/partners-s3", "readOnly": True},
                                  {"name": "tmp", "mountPath": "/tmp"}],
                 "readinessProbe": {"exec": {"command": ["python3", "/opt/recovery/rehearse.py",
                                                         "--check-ready"]},
                                    "periodSeconds": 5, "timeoutSeconds": 2},
             }],
             "volumes": [{"name": "work", "emptyDir": {"sizeLimit": "32Gi"}},
-                        {"name": "tmp", "emptyDir": {"sizeLimit": "64Mi"}}],
+                        {"name": "tmp", "emptyDir": {"sizeLimit": "64Mi"}},
+                        {"name": "s3-ca", "secret": {"secretName": "gramly-partners-restore-s3",
+                                                     "items": [{"key": "ca.crt", "path": "ca.crt"}]}}],
         }},
     ]
 

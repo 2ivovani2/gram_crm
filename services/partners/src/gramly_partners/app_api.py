@@ -165,8 +165,14 @@ async def get_dashboard(owner: OwnerDep, session: SessionDep, bot_id: int | None
                         date_from: date | None = None, date_to: date | None = None,
                         group: Literal["day", "week", "month", "quarter"] = "day",
                         mode: Literal["test", "live"] | None = None, settings: SettingsDep = None) -> dict:
-    return await dashboard(session, owner.id, bot_id, date_from, date_to, group,
-                           is_test=(mode or settings.default_ledger_mode) == "test")
+    try:
+        result = await dashboard(session, owner.id, bot_id, date_from, date_to, group,
+                                 is_test=(mode or settings.default_ledger_mode) == "test")
+    except HTTPException:
+        await session.commit()
+        raise
+    await session.commit()
+    return result
 
 
 @router.get("/sales")

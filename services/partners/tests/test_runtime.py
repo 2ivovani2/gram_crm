@@ -107,6 +107,69 @@ async def test_background_pause_keeps_owner_work(runtime):
     assert await claim(sessions, InboxEvent, 60, background_paused=True)
 
 
+@pytest.mark.parametrize("public", [False, True])
+async def test_outside_owner_start_and_failure_notice_require_public_registration(runtime, public):
+    from gramly_partners.worker import retry
+
+    settings, sessions = runtime.state.settings, runtime.state.sessions
+    settings.public_registration_enabled = public
+    keys = TokenKeyring.parse(settings.token_encryption_keys)
+    await post_update(runtime, message(actor=303))
+    item = await claim(sessions, InboxEvent, 60, lane="owner")
+    await process_inbox(sessions, settings, None, keys, *item)
+    async with sessions() as session, session.begin():
+        owner = await session.scalar(select(Owner).where(Owner.telegram_id == 303))
+        assert (owner is not None) is public
+        if owner:
+            assert await session.get(OwnerState, owner.id)
+        event = InboxEvent(source_key="operation:onboard:303", update_id=2, actor_telegram_id=303,
+                           status="processing", lease_token="failed", payload_ciphertext=keys.encrypt("{}"))
+        session.add(event)
+        await session.flush()
+        identifier = event.id
+    await retry(sessions, InboxEvent, identifier, "failed", TelegramError("invalid_token"), settings, keys)
+    async with sessions() as session:
+        rows = list(await session.scalars(select(Outbox).order_by(Outbox.id)))
+        assert len(rows) == (2 if public else 1)
+        if public:
+            assert "Не удалось завершить действие" in json.loads(keys.decrypt(rows[-1].payload_ciphertext))["text"]
+
+
+async def test_worker_startup_accepts_public_registration_with_empty_allowlist(monkeypatch):
+    from cryptography.fernet import Fernet
+
+    from gramly_partners import worker
+    from gramly_partners.config import Settings
+
+    settings = Settings(interface_bot_token="fake-owner-token",
+                        token_encryption_keys=json.dumps({"1": Fernet.generate_key().decode()}))
+    def admission_passed(_settings):
+        raise RuntimeError("owner admission passed")
+    monkeypatch.setattr(worker, "build_session_factory", admission_passed)
+    with pytest.raises(RuntimeError, match="public registration or pilot allowlist"):
+        await worker.work(settings)
+    settings.public_registration_enabled = True
+    with pytest.raises(RuntimeError, match="owner admission passed"):
+        await worker.work(settings)
+
+
+async def test_readiness_accepts_public_registration_with_empty_allowlist(runtime):
+    from gramly_partners.main import create_app
+
+    settings = runtime.state.settings.model_copy(update={"pilot_owner_ids": []})
+    app = create_app(settings)
+    assert not any(getattr(route, "path", "").startswith("/api/v1/team") for route in app.routes)
+    try:
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="https://partners.test") as c:
+            assert (await c.get("/health/ready")).status_code == 503
+            settings.public_registration_enabled = True
+            assert (await c.get("/health/ready")).status_code == 200
+            settings.interface_webhook_secret = ""
+            assert (await c.get("/health/ready")).status_code == 503
+    finally:
+        await app.state.sessions.kw["bind"].dispose()
+
+
 async def test_ambiguous_send_lease_is_not_replayed(runtime):
     sessions, settings = runtime.state.sessions, runtime.state.settings
     keys = TokenKeyring.parse(settings.token_encryption_keys)
@@ -242,6 +305,56 @@ async def test_outbox_send_commits_receipt(runtime):
         assert row.status == "sent" and row.sent_at and keys.decrypt(row.payload_ciphertext) == "{}"
 
 
+@pytest.mark.parametrize("method", ["sendMessage", "sendPhoto"])
+async def test_paused_client_outbox_is_cancelled_without_resume_replay(runtime, method):
+    sessions, settings = runtime.state.sessions, runtime.state.settings
+    keys = TokenKeyring.parse(settings.token_encryption_keys)
+    payload = {"chat_id": 303, **({"text": "test"} if method == "sendMessage" else {"photo": "fixture"})}
+    async with sessions() as session, session.begin():
+        bot = ManagedBot(owner_id=1, telegram_id=777777, program_id=1, status="active",
+                         token_ciphertext=keys.encrypt(TOKEN))
+        session.add(bot)
+        await session.flush()
+        bot_id = bot.id
+        session.add(Outbox(bot_id=bot_id, chat_id=303, method=method,
+                           payload_ciphertext=keys.encrypt(json.dumps(payload))))
+    item = await claim(sessions, Outbox, 60)
+    assert item
+    async with sessions() as session, session.begin():
+        (await session.get(ManagedBot, bot_id)).status = "paused"
+    calls = []
+    class Recorder:
+        async def call(self, token, method, payload):
+            calls.append((token, method, payload))
+            return {"message_id": 1}
+    telegram = Recorder()
+    await process_outbox(sessions, settings, telegram, keys, *item)
+    assert calls == []
+    async with sessions() as session, session.begin():
+        row = await session.get(Outbox, item[0])
+        assert (row.status, row.lease_token, row.lease_until, row.sent_at, row.last_error_code) == (
+            "cancelled", None, None, None, None)
+        assert keys.decrypt(row.payload_ciphertext) == "{}"
+        bot = await session.get(ManagedBot, bot_id)
+        assert bot.status == "paused" and bot.last_error_code is None
+        assert await session.scalar(select(func.count()).select_from(Outbox)) == 1
+        bot.status = "active"
+    for _ in range(2):
+        await process_outbox(sessions, settings, telegram, keys, *item)
+    assert calls == []
+    assert await claim(sessions, Outbox, 60) is None
+    async with sessions() as session, session.begin():
+        session.add(Outbox(bot_id=bot_id, chat_id=303, method=method,
+                           payload_ciphertext=keys.encrypt(json.dumps(payload))))
+    fresh = await claim(sessions, Outbox, 60)
+    assert fresh and fresh[0] != item[0]
+    await process_outbox(sessions, settings, telegram, keys, *fresh)
+    assert calls == [(TOKEN, method, payload)]
+    async with sessions() as session:
+        assert (await session.get(Outbox, item[0])).status == "cancelled"
+        assert (await session.get(Outbox, fresh[0])).status == "sent"
+
+
 async def test_lane_and_source_fairness(runtime):
     sessions = runtime.state.sessions
     keys = TokenKeyring.parse(runtime.state.settings.token_encryption_keys)
@@ -349,14 +462,13 @@ async def test_owner_token_receipt_does_not_wait_for_telegram(runtime):
     assert await claim(sessions, InboxEvent, 60, lane="owner")
 
 
-async def test_complete_onboarding_mock_sale_payout_and_disconnect(runtime, client):
+@pytest.mark.parametrize("actor", [101, 303])
+async def test_complete_onboarding_mock_sale_payout_and_disconnect(runtime, client, actor):
     from test_finance_and_api import admin, login, sale
 
     sessions, settings = runtime.state.sessions, runtime.state.settings
+    settings.public_registration_enabled = actor == 303
     keys = TokenKeyring.parse(settings.token_encryption_keys)
-    async with sessions() as session, session.begin():
-        session.add(OwnerState(owner_id=1, program_id=1, step="token"))
-    await post_update(runtime, message(value=TOKEN))
     remote = {"url": ""}
     calls = []
     def transport(request):
@@ -378,6 +490,14 @@ async def test_complete_onboarding_mock_sale_payout_and_disconnect(runtime, clie
         return httpx.Response(200, json={"ok": True, "result": result})
     async with httpx.AsyncClient(transport=httpx.MockTransport(transport)) as c:
         telegram = Telegram(c)
+        await post_update(runtime, message(actor=actor))
+        item = await claim(sessions, InboxEvent, 60, lane="owner")
+        await process_inbox(sessions, settings, telegram, keys, *item)
+        async with sessions() as session, session.begin():
+            owner = await session.scalar(select(Owner).where(Owner.telegram_id == actor))
+            state = await session.get(OwnerState, owner.id)
+            state.program_id, state.step = 1, "token"
+        await post_update(runtime, message(2, value=TOKEN, actor=actor))
         for lane in ("owner", "operation", "operation"):
             item = await claim(sessions, InboxEvent, 60, lane=lane)
             assert item
@@ -389,7 +509,7 @@ async def test_complete_onboarding_mock_sale_payout_and_disconnect(runtime, clie
         assert remote["url"].endswith(f"/webhooks/clients/{bot_id}")
         created = await sale(client, bot_id)
         assert created.status_code == 200 and created.json()["owner_income_usd"] == "72.00"
-        owner_headers = await login(client)
+        owner_headers = await login(client, actor)
         dashboard = (await client.get("/api/v1/dashboard")).json()
         assert dashboard["balance"]["available_usd"] == "72.00" and dashboard["is_test"]
         payout = await client.post("/api/v1/payouts", json={"amount_usd": "10.00"},

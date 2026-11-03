@@ -28,7 +28,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from .media import router as media_router
     from .payments import router as payments_router
     from .team import router as staff_admin_router
-    from .team_api import router as team_router
     from .webhooks import router as webhook_router
 
     current = settings or get_settings()
@@ -46,7 +45,6 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(admin_router)
     app.include_router(media_router)
     app.include_router(staff_admin_router)
-    app.include_router(team_router)
     app.include_router(payments_router)
     app.include_router(webhook_router)
     app.mount("/metrics", make_asgi_app())
@@ -78,7 +76,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def ready() -> dict[str, str]:
         try:
             TokenKeyring.parse(current.token_encryption_keys)
-            if not (current.interface_bot_token and current.interface_webhook_secret and current.pilot_owner_ids
+            if not (current.interface_bot_token and current.interface_webhook_secret
+                    and (current.public_registration_enabled or current.pilot_owner_ids)
                     and current.hello_registry_url and current.hello_registry_secret):
                 raise ValueError
             async with asyncio.timeout(2.5):

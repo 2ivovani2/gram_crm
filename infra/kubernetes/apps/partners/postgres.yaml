@@ -3,16 +3,19 @@ kind: ObjectStore
 metadata: {name: gramly-partners-backups, namespace: gramly-partners}
 spec:
   configuration:
-    destinationPath: s3://gramly-backups/cnpg/gramly-partners
-    endpointURL: https://ewr1.vultrobjects.com
+    destinationPath: s3://partners-backup-write/cnpg/gramly-partners
+    endpointURL: https://gramly-partners-s3.gramly-partners.svc.cluster.local:8443
+    endpointCA: {name: gramly-partners-s3-ca, key: ca.crt}
     s3Credentials:
       accessKeyId: {name: gramly-partners-backup-s3, key: AWS_ACCESS_KEY_ID}
       secretAccessKey: {name: gramly-partners-backup-s3, key: AWS_SECRET_ACCESS_KEY}
       region: {name: gramly-partners-backup-s3, key: AWS_REGION}
     wal: {compression: gzip, maxParallel: 2}
-    data: {compression: gzip, jobs: 1}
+    data: {compression: gzip, jobs: 1, additionalCommandArgs: [--max-archive-size=10GB]}
   retentionPolicy: 30d
   instanceSidecarConfiguration:
+    env:
+      - {name: AWS_REQUEST_CHECKSUM_CALCULATION, value: when_required}
     resources:
       requests: {cpu: 50m, memory: 64Mi}
       limits: {cpu: 250m, memory: 256Mi}

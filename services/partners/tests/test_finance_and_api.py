@@ -97,6 +97,14 @@ def test_secrets_never_appear_in_settings_repr():
         "private-token", "secret-key", "private-s3", "private-admin-proxy"))
 
 
+@pytest.mark.parametrize("public", [False, True])
+def test_owner_admission_requires_positive_id_and_public_flag_or_allowlist(public):
+    settings = Settings(pilot_owner_ids=[101], public_registration_enabled=public)
+    assert all(not settings.owner_allowed(value) for value in (None, 0, -1))
+    assert settings.owner_allowed(101)
+    assert settings.owner_allowed(303) is public
+
+
 async def test_owner_sessions_csrf_allowlist_and_cross_tenant_access(client, app):
     mine, foreign = await bot(app), await bot(app, owner_id=2, telegram_id=1002)
     assert (await client.get("/api/v1/bots")).status_code == 401
@@ -116,6 +124,41 @@ async def test_owner_sessions_csrf_allowlist_and_cross_tenant_access(client, app
     blocked = await client.post("/api/v1/session/telegram", json={"init_data": signed_data(telegram_id=303)},
                                  headers={"Origin": "https://partners.gramly.tech"})
     assert blocked.status_code == 403
+
+
+async def test_public_registration_admits_new_owner_without_staff_or_foreign_bot_access(client, app):
+    foreign = await bot(app)
+    headers = {"Origin": "https://partners.gramly.tech"}
+    body = {"init_data": signed_data(telegram_id=303)}
+    assert app.state.settings.public_registration_enabled is False
+    assert (await client.post("/api/v1/session/telegram", json=body, headers=headers)).status_code == 403
+    app.state.settings.public_registration_enabled = True
+    invalid = {"init_data": signed_data("another-bot-token", telegram_id=303)}
+    assert (await client.post("/api/v1/session/telegram", json=invalid, headers=headers)).status_code == 401
+    response = await client.post("/api/v1/session/telegram", json=body, headers=headers)
+    assert response.status_code == 200, response.text
+    assert response.json()["owner"]["telegram_id"] == 303
+    assert response.json()["owner_allowed"] is True
+    assert response.json()["permissions"] == [] and response.json()["is_super_admin"] is False
+    assert (await client.get("/api/v1/session")).json()["owner_allowed"] is True
+    assert (await client.get("/api/v1/programs")).status_code == 200
+    assert (await client.get("/api/v1/bots")).json()["items"] == []
+    assert (await client.get(f"/api/v1/dashboard?bot_id={foreign}")).status_code == 404
+    action = {"action": "pause", "revision": 1}
+    mutation = {**headers, "Idempotency-Key": "public-owner-foreign-bot"}
+    assert (await client.post(f"/api/v1/bots/{foreign}/actions", json=action, headers=mutation)).status_code == 403
+    mutation["X-CSRF-Token"] = response.json()["csrf_token"]
+    assert (await client.post(f"/api/v1/bots/{foreign}/actions", json=action, headers=mutation)).status_code == 404
+    for path in ("catalog", "members", "payouts"):
+        assert (await client.get(f"/api/v1/team/{path}")).status_code == 404
+    assert (await client.post(f"/api/v1/team/bots/{foreign}/actions", json=action, headers=mutation)).status_code == 404
+    assert (await client.get("/api/admin/v1/partners/summary")).status_code == 403
+    assert app.state.settings.stars_enabled is False and app.state.settings.crypto_pay_enabled is False
+    app.state.settings.public_registration_enabled = False
+    assert (await client.get("/api/v1/session")).status_code == 403
+    assert (await client.get("/api/v1/bots")).status_code == 403
+    await login(client, 101)
+    assert (await client.get("/api/v1/bots")).status_code == 200
 
 
 async def test_admin_identity_requires_trusted_peer_group_and_origin(client, app):

@@ -26,8 +26,9 @@ rehearsal = load("recovery/rehearse")
 API = "docker.io/gramly/partners@sha256:" + "a" * 64
 WEB = "docker.io/gramly/welcome-web@sha256:" + "b" * 64
 RECOVERY = "docker.io/gramly/partners-recovery@sha256:" + "c" * 64
-RECOVERY_ENV = {"BACKUP_SOURCE_URL": "s3://gramly-backups/cnpg/gramly-partners",
-                "S3_ENDPOINT_URL": "https://ewr1.vultrobjects.com", "BACKUP_ID": "20261102T120000",
+RECOVERY_ENV = {"BACKUP_SOURCE_URL": "s3://partners-backup-read/cnpg/gramly-partners",
+                "S3_ENDPOINT_URL": "https://gramly-partners-s3.gramly-partners.svc.cluster.local:8443",
+                "BACKUP_ID": "20261102T120000",
                 "TARGET_LSN": "0/7000000", "TARGET_TIMELINE": "1"}
 
 
@@ -56,6 +57,11 @@ class ReleaseTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             release.render("staging", API, WEB)
         docs = release.render("staging", API, WEB, shared_pilot_cluster=True)
+        gateway = next(d for d in docs if d["kind"] == "Gateway")
+        self.assertEqual(gateway["spec"]["listeners"][0]["tls"]["certificateRefs"][0]["name"],
+                         "partners-staging-gramly-tech-tls")
+        self.assertFalse(any(d["metadata"].get("labels", {}).get("app.kubernetes.io/component") == "s3-broker"
+                             for d in docs))
         self.assertFalse(any(d["kind"] in {"Cluster", "ObjectStore", "ScheduledBackup", "PersistentVolumeClaim"}
                              for d in docs))
         quota = next(d for d in docs if d["kind"] == "ResourceQuota")
@@ -72,6 +78,11 @@ class ReleaseTests(unittest.TestCase):
                       and "PARTNERS_DATABASE_POOL_SIZE" in d.get("data", {}))
         self.assertIn("partners-dependency-stub", config["data"]["PARTNERS_HELLO_REGISTRY_URL"])
         self.assertIn("partners-dependency-stub", config["data"]["PARTNERS_TELEGRAM_API_BASE_URL"])
+        self.assertEqual(config["data"]["PARTNERS_PUBLIC_REGISTRATION_ENABLED"], "false")
+        self.assertEqual(config["data"]["PARTNERS_SUPER_ADMIN_SSO_GROUPS"], "[]")
+        self.assertEqual(config["data"]["PARTNERS_S3_BUCKET_NAME"], "gramly-partners-staging")
+        self.assertEqual(config["data"]["PARTNERS_S3_ENDPOINT_URL"],
+                         "https://gramly-partners-s3.gramly-partners.svc.cluster.local:8443")
         fixtures = [d for d in docs if d["metadata"]["name"] == "partners-dependency-stub"]
         self.assertTrue(fixtures)
         self.assertFalse(any(d["metadata"]["name"] == "partners-dependency-stub"
@@ -97,18 +108,39 @@ class ReleaseTests(unittest.TestCase):
 
     def test_runtime_is_bounded_and_requires_approved_capacity(self):
         docs = release.render("production", API, WEB)
+        config = next(d for d in docs if d["kind"] == "ConfigMap"
+                      and "PARTNERS_DATABASE_POOL_SIZE" in d.get("data", {}))
+        self.assertEqual(config["data"]["PARTNERS_PUBLIC_REGISTRATION_ENABLED"], "true")
         for d in docs:
             if d["kind"] != "Deployment":
                 continue
             self.assertEqual(d["spec"]["replicas"], 2)
             pod = d["spec"]["template"]["spec"]
             self.assertFalse(pod["automountServiceAccountToken"])
-            self.assertEqual(pod["nodeSelector"], {"gramly.tech/partners-capacity": "approved"})
-            self.assertEqual(pod["containers"][0]["image"], WEB if d["metadata"]["name"].endswith("web") else API)
+            self.assertEqual(pod["nodeSelector"].get("gramly.tech/partners-capacity"), "approved")
+            if pod["containers"][0]["name"] in {"api", "worker", "web"}:
+                self.assertEqual(pod["containers"][0]["image"], WEB if d["metadata"]["name"].endswith("web") else API)
         priority = next(d for d in docs if d["kind"] == "PriorityClass")
         self.assertEqual(priority["preemptionPolicy"], "Never")
         cluster = next(d for d in docs if d["kind"] == "Cluster")
         self.assertEqual(cluster["spec"]["postgresql"]["synchronous"]["dataDurability"], "required")
+
+    def test_s3_uses_separate_identities_and_does_not_replace_pinned_broker_images(self):
+        docs = release.render("production", API, WEB)
+        broker = next(d for d in docs if d["kind"] == "Deployment"
+                      and d["metadata"]["name"] == "gramly-partners-s3")
+        for container in broker["spec"]["template"]["spec"]["containers"]:
+            self.assertRegex(container["image"], r"^docker\.io/.+@sha256:[a-f0-9]{64}$")
+            self.assertNotIn(container["image"], (API, WEB))
+        store = next(d["spec"]["configuration"] for d in docs if d["kind"] == "ObjectStore")
+        self.assertEqual(store["destinationPath"], "s3://partners-backup-write/cnpg/gramly-partners")
+        self.assertEqual(store["endpointCA"], {"name": "gramly-partners-s3-ca", "key": "ca.crt"})
+        for d in docs:
+            if d["kind"] != "Deployment" or d["metadata"]["name"] == "gramly-partners-s3":
+                continue
+            spec = d["spec"]["template"]["spec"]
+            self.assertFalse(any(v.get("secret", {}).get("secretName") == "gramly-partners-s3-broker"
+                                 for v in spec.get("volumes", [])))
 
     def test_migration_pod_has_database_egress_without_runtime_https_access(self):
         for environment in ("production", "staging"):
@@ -187,7 +219,9 @@ class ReleaseTests(unittest.TestCase):
         self.assertEqual(pod["nodeSelector"], {"gramly.tech/partners-capacity": "approved"})
         self.assertFalse(pod["automountServiceAccountToken"])
         self.assertEqual(pod["activeDeadlineSeconds"], 3600)
-        self.assertTrue(all(set(v) == {"name", "emptyDir"} for v in pod["volumes"]))
+        self.assertTrue(all(set(v) == {"name", "emptyDir"} for v in pod["volumes"] if v["name"] != "s3-ca"))
+        ca = next(v for v in pod["volumes"] if v["name"] == "s3-ca")
+        self.assertEqual(ca["secret"]["items"], [{"key": "ca.crt", "path": "ca.crt"}])
         self.assertEqual(pod["volumes"][0]["emptyDir"]["sizeLimit"], "32Gi")
         container = pod["containers"][0]
         self.assertEqual(container["image"], RECOVERY)

@@ -16,8 +16,11 @@ class Settings(BaseSettings):
     interface_webhook_secret: str = Field(default="", repr=False)
     token_encryption_keys: str = Field(default="", repr=False)
     pilot_owner_ids: list[int] = Field(default_factory=list)
+    public_registration_enabled: bool = False
+    # Legacy configuration compatibility; Telegram identities never grant staff access.
     super_admin_telegram_id: int | None = Field(default=None, gt=0)
     super_admin_sso_username: str = ""
+    super_admin_sso_groups: list[str] = Field(default_factory=list)
     default_ledger_mode: Literal["test", "live"] = "test"
     payment_environment: Literal["test", "live"] = "test"
     stars_enabled: bool = False
@@ -61,6 +64,10 @@ class Settings(BaseSettings):
     hello_pressure_url: str = ""
     hello_registry_url: str = ""
     hello_registry_secret: str = Field(default="", repr=False)
+
+    def owner_allowed(self, telegram_id: int | None) -> bool:
+        return telegram_id is not None and telegram_id > 0 and (
+            self.public_registration_enabled or telegram_id in self.pilot_owner_ids)
 
     @field_validator("pilot_owner_ids")
     @classmethod

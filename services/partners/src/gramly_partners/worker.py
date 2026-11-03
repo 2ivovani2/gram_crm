@@ -6,12 +6,14 @@ import json
 import logging
 import random
 import secrets
-from datetime import timedelta
+import tempfile
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
 
 import httpx
-from prometheus_client import Gauge, start_http_server
+from fastapi import HTTPException
+from prometheus_client import Counter, Gauge, start_http_server
 from sqlalchemy import and_, case, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
@@ -30,8 +32,12 @@ AGE = Gauge("partners_oldest_pending_age_seconds", "Age of ready durable work", 
 HEARTBEAT = Gauge("partners_worker_heartbeat_timestamp_seconds", "Worker loop heartbeat")
 PAUSED = Gauge("partners_hello_paused", "Background work paused to protect Hello")
 METRICS_UPDATED = Gauge("partners_queue_metrics_updated_seconds", "Last successful bounded queue sample")
+TERMINAL_UPDATED = Gauge("partners_terminal_metrics_updated_seconds", "Time of cached historical diagnostics")
+RETENTION_UPDATED = Gauge("partners_retention_updated_seconds", "Last completed technical retention batch", ["queue"])
+RETENTION_REMOVED = Counter("partners_retention_removed_total", "Expired technical records removed", ["queue"])
 CONTENT_DEFICIT = Gauge("partners_content_deficit", "Outstanding bundle slots in pending cycles")
 logger = logging.getLogger(__name__)
+SEND_METHODS = ("sendMessage", "sendPhoto", "sendVideoNote")
 
 
 def lock_key(value: str) -> int:
@@ -45,16 +51,26 @@ async def claim(sessions: async_sessionmaker[AsyncSession], model: Any, lease_se
     async with sessions() as session, session.begin():
         if model is Outbox:
             # A crash after Telegram accepted a send must never replay the business response blindly.
-            await session.execute(update(Outbox).where(
+            expired = select(Outbox.id).where(
                 Outbox.status == "processing", Outbox.lease_until < now,
-                Outbox.method.in_(["sendMessage", "sendPhoto"]),
-            ).values(status="unknown", last_error_code="send_outcome_unknown", lease_token=None, lease_until=None))
-        available = or_(and_(model.status == "pending", model.due_at <= now),
-                        and_(model.status == "processing", model.lease_until < now))
+                Outbox.method.in_(SEND_METHODS),
+            ).order_by(Outbox.lease_until, Outbox.id).limit(100).with_for_update(skip_locked=True).cte("expired_sends")
+            await session.execute(update(Outbox).where(Outbox.id.in_(select(expired.c.id))).values(
+                status="unknown", last_error_code="send_outcome_unknown", lease_token=None, lease_until=None))
+        expired_processing = and_(model.status == "processing", model.lease_until < now)
+        if model is Outbox:
+            expired_processing = and_(expired_processing, Outbox.method.not_in(SEND_METHODS))
+        available = or_(and_(model.status == "pending", model.due_at <= now), expired_processing)
         query = select(model).where(available)
         if model is Outbox and lane in {"payment", "normal"}:
             query = query.where(Outbox.method == "answerPreCheckoutQuery" if lane == "payment"
                                 else Outbox.method != "answerPreCheckoutQuery")
+        if model is Outbox and lane == "normal":
+            query = query.where(Outbox.method != "sendVideoNote")
+        if model is Outbox and lane == "media":
+            query = query.where(Outbox.method == "sendVideoNote")
+        if model is Outbox and background_paused:
+            query = query.where(Outbox.notification_state_id.is_(None), Outbox.method != "sendVideoNote")
         if model is InboxEvent and background_paused:
             query = query.where(~InboxEvent.source_key.like("client:%"))
         if model is Outbox:
@@ -62,12 +78,13 @@ async def claim(sessions: async_sessionmaker[AsyncSession], model: Any, lease_se
             blocked = select(prior.id).where(
                 prior.id < Outbox.id, prior.chat_id == Outbox.chat_id,
                 prior.bot_id.is_not_distinct_from(Outbox.bot_id),
-                prior.method.in_(["sendMessage", "sendPhoto"]), prior.status.in_(["pending", "processing"]),
+                prior.method.in_(SEND_METHODS), prior.status.in_(["pending", "processing"]),
             ).exists()
             source = func.concat(func.coalesce(Outbox.bot_id, 0), ":", Outbox.chat_id)
             after = (cursors or {}).get("outbox", "")
-            query = query.where(or_(Outbox.method.not_in(["sendMessage", "sendPhoto"]), ~blocked))
+            query = query.where(or_(Outbox.method.not_in(SEND_METHODS), ~blocked))
             query = query.order_by((Outbox.method != "answerPreCheckoutQuery"),
+                                   Outbox.notification_state_id.is_not(None),
                                    case((source > after, 0), else_=1), source,
                                    (Outbox.method != "deleteMessage"), model.due_at, model.id)
         else:
@@ -114,7 +131,7 @@ async def retry(sessions: async_sessionmaker[AsyncSession], model: Any, identifi
         if model is InboxEvent and row.status == "dead":
             row.payload_ciphertext = keyring.encrypt("{}")
             row.finished_at = utcnow()
-            if (row.source_key == "owner" or row.source_key.startswith("operation:onboard:")) and row.actor_telegram_id in settings.pilot_owner_ids:
+            if (row.source_key == "owner" or row.source_key.startswith("operation:onboard:")) and settings.owner_allowed(row.actor_telegram_id):
                 enqueue(session, keyring, row.actor_telegram_id,
                         "⚠️ Не удалось завершить действие. Откройте /start и повторите попытку. Токен потребуется отправить заново.")
         if row.bot_id and (exc.code == "token_revoked" or (model is InboxEvent and row.status == "dead")):
@@ -169,7 +186,7 @@ async def process_inbox(sessions: async_sessionmaker[AsyncSession], settings: Se
             await owner_event(session, settings, keyring, telegram, payload)
         elif payload.get("kind") == "connect_token" and row.source_key.startswith("operation:onboard:"):
             owner = await session.get(Owner, payload.get("owner_id"))
-            if owner and owner.telegram_id in settings.pilot_owner_ids:
+            if owner and settings.owner_allowed(owner.telegram_id):
                 state = OwnerState(owner_id=owner.id, program_id=payload.get("program_id"), step="token", revision=1)
                 await connect(session, settings, keyring, telegram, owner, state, payload.get("token", ""))
         elif row.source_key.startswith("operation:"):
@@ -189,6 +206,12 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                                    .with_for_update())
         if row is None:
             return
+        bot = await session.get(ManagedBot, row.bot_id) if row.bot_id else None
+        if bot and bot.status == "paused":
+            row.status = "cancelled"
+            row.lease_token, row.lease_until = None, None
+            row.payload_ciphertext = keyring.encrypt("{}")
+            return
         locked = row.method == "answerPreCheckoutQuery" or await session.scalar(
             text("SELECT pg_try_advisory_xact_lock(:key)"),
             {"key": lock_key(f"partners:send:{row.bot_id}:{row.chat_id}")})
@@ -197,10 +220,10 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
             row.due_at = utcnow() + timedelta(seconds=0.5)
             row.attempts -= 1
             return
-        if row.method in {"sendMessage", "sendPhoto"}:
+        if row.method in SEND_METHODS:
             earlier = await session.scalar(select(Outbox).where(
                 Outbox.id < row.id, Outbox.chat_id == row.chat_id, Outbox.bot_id == row.bot_id,
-                Outbox.method.in_(["sendMessage", "sendPhoto"]), Outbox.status.in_(["pending", "processing"]),
+                Outbox.method.in_(SEND_METHODS), Outbox.status.in_(["pending", "processing"]),
             ).order_by(Outbox.id).limit(1))
             if earlier:
                 row.status, row.lease_token, row.lease_until = "pending", None, None
@@ -216,12 +239,42 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                 return
         token = settings.interface_bot_token
         if row.bot_id:
-            bot = await session.get(ManagedBot, row.bot_id)
             if bot is None or not bot.token_ciphertext or bot.status in {"detached", "detaching", "error"}:
                 row.status, row.last_error_code = "dead", "bot_unavailable"
                 return
             token = keyring.decrypt(bot.token_ciphertext)
-        await telegram.call(token, row.method, json.loads(keyring.decrypt(row.payload_ciphertext)))
+        payload = json.loads(keyring.decrypt(row.payload_ciphertext))
+        if row.notification_state_id is not None:
+            from .buyer_notifications import eligible
+            if not await eligible(session, settings, row, payload):
+                row.status, row.lease_token, row.lease_until = "cancelled", None, None
+                row.payload_ciphertext = keyring.encrypt("{}")
+                return
+        if row.method == "sendVideoNote":
+            from .buyer import media_for_delivery
+            from .media import download_video
+            media = await media_for_delivery(session, settings, bot, row.chat_id, payload)
+            if media is None:
+                row.status, row.lease_token, row.lease_until = "cancelled", None, None
+                row.payload_ciphertext = keyring.encrypt("{}")
+                return
+            with tempfile.TemporaryFile() as video:
+                await download_video(settings, media, video)
+                # Downloads yield to other tasks; verify access again at the actual send boundary.
+                bot_identifier, chat_identifier = row.bot_id, row.chat_id
+                session.expire_all()
+                bot = await session.get(ManagedBot, bot_identifier)
+                if await media_for_delivery(session, settings, bot, chat_identifier, payload) is None:
+                    row = await session.get(Outbox, identifier)
+                    row.status, row.lease_token, row.lease_until = "cancelled", None, None
+                    row.payload_ciphertext = keyring.encrypt("{}")
+                    return
+                token = keyring.decrypt(bot.token_ciphertext)
+                await telegram.call(token, "sendVideoNote", {"chat_id": payload["chat_id"], "protect_content": True},
+                                    video=video)
+                row = await session.get(Outbox, identifier)
+        else:
+            await telegram.call(token, row.method, payload)
         row.status, row.sent_at = "sent", utcnow()
         row.lease_token, row.lease_until = None, None
         row.payload_ciphertext = keyring.encrypt("{}")
@@ -246,8 +299,8 @@ async def hello_busy(client: httpx.AsyncClient, endpoint: str) -> bool:
 async def update_metrics(sessions: async_sessionmaker[AsyncSession]) -> None:
     async with sessions() as session:
         await session.execute(text("SET LOCAL statement_timeout='2s'"))
-        models = (("inbox", InboxEvent, ("pending", "processing", "dead", "unknown")),
-                  ("outbox", Outbox, ("pending", "processing", "dead", "unknown")),
+        models = (("inbox", InboxEvent, ("pending", "processing")),
+                  ("outbox", Outbox, ("pending", "processing")),
                   ("payment_orders", PaymentOrder, ("queued", "creating", "invoice_unknown", "pending")),
                   ("payment_events", PaymentEvent, ("pending",)),
                   ("payment_receipts", PaymentReceipt, ("overpayment", "refund_requested", "refund_unknown", "unmatched")),
@@ -273,8 +326,8 @@ async def update_metrics(sessions: async_sessionmaker[AsyncSession]) -> None:
 
 async def work(settings: Settings) -> None:
     keyring = TokenKeyring.parse(settings.token_encryption_keys)
-    if not settings.interface_bot_token or not settings.pilot_owner_ids:
-        raise RuntimeError("Configure Partners owner bot and pilot allowlist before starting worker")
+    if not settings.interface_bot_token or not (settings.public_registration_enabled or settings.pilot_owner_ids):
+        raise RuntimeError("Configure Partners owner bot and public registration or pilot allowlist before starting worker")
     sessions = build_session_factory(settings)
     engine = sessions.kw["bind"]
     pressure_since: float | None = None
@@ -327,41 +380,84 @@ async def work(settings: Settings) -> None:
                         logger.warning("partners_worker_dependency_unavailable")
                         await asyncio.sleep(1)
                 try:
-                    from . import content, payments
+                    from . import buyer, buyer_notifications, content, payments
                     worked = await payments.tick(sessions, settings, telegram, keyring) or worked
+                    worked = await buyer.tick(sessions, settings, keyring) or worked
                     if not paused:
                         worked = await content.tick(sessions) or worked
+                        worked = await buyer_notifications.tick(sessions, settings, keyring) or worked
                 except Exception:
                     logger.warning("partners_domain_work_unavailable")
                 if not worked:
                     await asyncio.sleep(settings.worker_poll_seconds)
 
-        async def urgent() -> None:
-            # Reserved capacity: slow provider/configuration work cannot hold a pre-checkout answer.
+        async def housekeeping() -> None:
+            from .maintenance import cleanup_tick, terminal_metrics
             while True:
-                worked = False
-                for model, handler in ((InboxEvent, process_inbox), (Outbox, process_outbox)):
+                removed = 0
+                if not paused:
+                    for queue in ("inbox", "outbox", "sessions"):
+                        if paused:
+                            break
+                        try:
+                            async with asyncio.timeout(2.5):
+                                count = await cleanup_tick(sessions, queue)
+                            RETENTION_UPDATED.labels(queue).set_to_current_time()
+                            RETENTION_REMOVED.labels(queue).inc(count)
+                            removed += count
+                        except Exception:
+                            logger.warning("partners_retention_unavailable")
                     try:
-                        item = await claim(sessions, model, settings.lease_seconds, lane="payment")
+                        async with sessions() as session:
+                            try:
+                                snapshot = await terminal_metrics(session)
+                            except HTTPException:
+                                await session.commit()
+                                raise
+                            await session.commit()
+                        for queue in ("inbox", "outbox"):
+                            for status, count in snapshot[queue].items():
+                                DEPTH.labels(queue, status).set(count)
+                        TERMINAL_UPDATED.set(datetime.fromisoformat(snapshot["collected_at"]).timestamp())
+                    except Exception:
+                        logger.warning("partners_terminal_diagnostics_unavailable")
+                await asyncio.sleep(1 if removed else 60)
+
+        async def dedicated(lane: str) -> None:
+            # Separate media I/O and pre-checkout capacity from interactive owner work.
+            while True:
+                if lane == "media" and paused:
+                    await asyncio.sleep(settings.worker_poll_seconds)
+                    continue
+                worked = False
+                handlers = ((InboxEvent, process_inbox), (Outbox, process_outbox)) if lane == "payment" else (
+                    (Outbox, process_outbox),)
+                for model, handler in handlers:
+                    try:
+                        item = await claim(sessions, model, settings.lease_seconds, lane=lane,
+                                           background_paused=paused)
                         if item:
                             worked = True
                             try:
-                                async with asyncio.timeout(4):
+                                async with asyncio.timeout(4 if lane == "payment" else settings.lease_seconds - 5):
                                     await handler(sessions, settings, telegram, keyring, *item)
                             except TelegramError as exc:
                                 await retry(sessions, model, *item, exc, settings, keyring)
                             except Exception:
-                                await retry(sessions, model, *item, TelegramError("payment_worker_failure", retry_after=1),
+                                await retry(sessions, model, *item, TelegramError("dedicated_worker_failure", retry_after=1,
+                                            ambiguous=lane == "media"),
                                             settings, keyring)
                     except Exception:
-                        logger.warning("partners_urgent_work_unavailable")
+                        logger.warning("partners_dedicated_work_unavailable")
                 if not worked:
                     await asyncio.sleep(0.1)
 
         try:
             async with asyncio.TaskGroup() as tasks:
                 tasks.create_task(diagnostics())
-                tasks.create_task(urgent())
+                tasks.create_task(housekeeping())
+                tasks.create_task(dedicated("payment"))
+                tasks.create_task(dedicated("media"))
                 for _ in range(max(1, settings.worker_concurrency - 1)):
                     tasks.create_task(runner())
         finally:

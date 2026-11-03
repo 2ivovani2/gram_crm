@@ -26,12 +26,12 @@ import {
   ErrorNotice,
   Loading,
   Pagination,
+  StatisticsNotice,
   useMutation,
   useResource,
 } from "./shared";
 import {MoneySource} from "./money";
 import "./partners.css";
-const TeamWorkspace=React.lazy(()=>import("./team").then(module=>({default:module.TeamWorkspace})));
 
 
 type Screen =
@@ -41,8 +41,7 @@ type Screen =
   | "Продажи"
   | "Выплаты"
   | "FAQ"
-  | "Ещё"
-  | "Команда";
+  | "Ещё";
 const screens: Screen[] = [
   "Главная",
   "Статистика",
@@ -54,7 +53,6 @@ const screens: Screen[] = [
 const params = (values: Record<string, string>) =>
   new URLSearchParams(Object.entries(values).filter(([, v]) => v)).toString();
 const iconPaths: Record<string, string> = {
-  Команда: "M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2M5 7a4 4 0 1 0 8 0 4 4 0 1 0-8 0M17 3a4 4 0 0 1 0 8M22 21v-2a4 4 0 0 0-3-3.87",
   Фильтр: "M4 7h16M7 12h10M10 17h4",
   Главная: "M3 11 12 3l9 8M5 10v11h14V10M9 21v-7h6v7",
   Статистика: "M4 21V12M11 21V4M18 21V8",
@@ -213,6 +211,7 @@ function Stats({
           <div className="partners-balance-heading"><h2>{data.is_test?"Тестовый баланс":"Доступный баланс"}</h2><span>USD</span></div>
           <strong>{usd(data.balance.available_usd)}</strong>
           <p>В резерве <b>{usd(data.balance.reserved_usd)}</b></p>
+          {data.stale && <small>Баланс рассчитан при загрузке.</small>}
           {data.balance.stars_equivalent_usd!==undefined&&<small>Учётный доход Stars: {usd(data.balance.stars_equivalent_usd)}. Это учётная оценка, не подтверждённые доллары.</small>}
           <Button onClick={onPayout}>{data.is_test?"Тестовый вывод":"Запросить вывод"} <Icon name="Выплаты" /></Button>
           <small>{data.is_test?"Реальных переводов нет":"Минимальная заявка — 10 USD. Выплата в USDT."}</small>
@@ -226,6 +225,7 @@ function Stats({
       <section className="partners-performance" aria-label="Результаты за период">
         {filters}
         {busy ? <Loading /> : error ? <ErrorNotice error={error} retry={reload} /> : data ? <>
+        <StatisticsNotice {...data} />
         <Chart data={data} />
         <dl className="partners-kpis period">
           <div><dt>Продажи</dt><dd><strong>{data.totals.sales_count}</strong></dd></div>
@@ -351,17 +351,19 @@ function Bots({
                     >
                       Сменить ПП
                     </Button>
-                    <Button
-                      variant="ghost"
-                      onClick={() => {
-                        mutation.clear();
-                        setSelected(bot);
-                        setAction("detach");
-                      }}
-                    >
-                      Отключить
-                    </Button>
                   </>
+                )}
+                {!["detached", "detaching"].includes(bot.status) && (
+                  <Button
+                    variant="ghost"
+                    onClick={() => {
+                      mutation.clear();
+                      setSelected(bot);
+                      setAction("detach");
+                    }}
+                  >
+                    Отключить
+                  </Button>
                 )}
               </div>
             </Card>
@@ -639,10 +641,6 @@ function OwnerCabinet({ session }: { session: Session }) {
     [mode,setMode]=useState<LedgerMode>(session.ledger_mode),
     [modeDraft,setModeDraft]=useState<LedgerMode>(session.ledger_mode),
     [modeOpen,setModeOpen]=useState(false);
-  const teamGuard=useRef<((go:()=>void)=>void)|null>(null);
-  const navigate=(next:Screen)=>{const go=()=>setScreen(next);screen==="Команда"&&teamGuard.current?teamGuard.current(go):go();};
-  const hasTeam=session.is_super_admin||session.permissions.length>0;
-  const ownerScreens:Screen[]=hasTeam?[...screens,"Команда"]:screens;
   const periodInitialized = useRef(false),
     periodTouched = useRef(false);
   const initializePeriod = useCallback((period: Dashboard["period"]) => {
@@ -671,28 +669,28 @@ function OwnerCabinet({ session }: { session: Session }) {
           <br />в вашем Telegram-боте
         </p>
         <nav aria-label="Разделы кабинета">
-          {ownerScreens.map((s) => (
+          {screens.map((s) => (
             <Button
               key={s}
               variant="ghost"
               aria-current={screen === s ? "page" : undefined}
-              onClick={() => navigate(s)}
+              onClick={() => setScreen(s)}
             >
               <Icon name={s} />
               {s}
             </Button>
           ))}
         </nav>
-        <small>Закрытый тестовый контур</small>
+        <small>Кабинет владельца</small>
       </aside>
       <main>
         <header className="partners-topbar">
           <Logo />
-          {screen==="Команда"?<span>Командный доступ</span>:<Button variant="ghost" aria-haspopup="dialog" aria-expanded={modeOpen} onClick={()=>{setModeDraft(mode);setModeOpen(true);}} aria-label="Сменить учёт">{mode==="test"?"Тестовый учёт":"Реальный учёт"}</Button>}
+          <Button variant="ghost" aria-haspopup="dialog" aria-expanded={modeOpen} onClick={()=>{setModeDraft(mode);setModeOpen(true);}} aria-label="Сменить учёт">{mode==="test"?"Тестовый учёт":"Реальный учёт"}</Button>
         </header>
         <div className="partners-page-title">
           <div><h1>{screen === "Главная" ? `Привет, ${session.owner.first_name}!` : screen}</h1>
-            {screen!=="Команда"&&<details className="partners-pilot"><summary>{mode==="test"?"Тестовые расчёты · USD":"Реальные расчёты · USD"}</summary><p>{mode==="test"?"Продажи, начисления и выводы этого контура тестовые, реальных переводов нет.":"Здесь учитываются подтверждённые платежи и учётный эквивалент Stars. Тестовые суммы в этот баланс не входят."}</p></details>}
+            <details className="partners-pilot"><summary>{mode==="test"?"Тестовые расчёты · USD":"Реальные расчёты · USD"}</summary><p>{mode==="test"?"Продажи, начисления и выводы этого контура тестовые, реальных переводов нет.":"Здесь учитываются подтверждённые платежи и учётный эквивалент Stars. Тестовые суммы в этот баланс не входят."}</p></details>
           </div>
           <img className="partners-brand-motif" src="/partners/cubigator-wave.png" width="72" height="72" alt="Cubigator — маскот Gramly" />
         </div>
@@ -723,11 +721,10 @@ function OwnerCabinet({ session }: { session: Session }) {
         {screen === "Продажи" && <>{filters}<Sales query={params({ bot_id: botId, date_from: from, date_to: to, mode })}/></>}
         {screen === "Выплаты" && <Payouts key={mode} mode={mode} />}
         {screen === "FAQ" && <FAQPage />}
-        {screen === "Команда" && hasTeam && <React.Suspense fallback={<Loading/>}><TeamWorkspace onLeaveGuard={guard=>{teamGuard.current=guard}}/></React.Suspense>}
         {screen === "Ещё" && (
           <div className="partners-more">
-            {(["Продажи", "Выплаты", "FAQ",...(hasTeam?["Команда"]:[])] as Screen[]).map((s) => (
-              <Button key={s} variant="outline" onClick={() => navigate(s)}>
+            {(["Продажи", "Выплаты", "FAQ"] as Screen[]).map((s) => (
+              <Button key={s} variant="outline" onClick={() => setScreen(s)}>
                 <Icon name={s} />
                 {s} →
               </Button>
@@ -735,7 +732,7 @@ function OwnerCabinet({ session }: { session: Session }) {
           </div>
         )}
         <footer className="partners-footer">
-          GramlyPartners · {screen==="Команда"?"Команда":mode==="test"?"Тестовый контур":"Реальный учёт"}
+          GramlyPartners · {mode==="test"?"Тестовый контур":"Реальный учёт"}
         </footer>
         {modeOpen&&<Confirm title="Контур расчётов" busy={false} confirmLabel="Показать" onCancel={()=>setModeOpen(false)} onConfirm={()=>{setMode(modeDraft);setModeOpen(false);}}><label>Учёт<select value={modeDraft} onChange={e=>setModeDraft(e.target.value as LedgerMode)}><option value="test">Тестовый</option><option value="live">Реальный</option></select></label><p>Тестовые и реальные суммы, продажи и выплаты хранятся раздельно. Переключение не переводит деньги.</p></Confirm>}
       </main>
@@ -746,11 +743,11 @@ function OwnerCabinet({ session }: { session: Session }) {
             variant="ghost"
             aria-current={
               screen === s ||
-              (s === "Ещё" && ["Продажи", "Выплаты", "FAQ","Команда"].includes(screen))
+              (s === "Ещё" && ["Продажи", "Выплаты", "FAQ"].includes(screen))
                 ? "page"
                 : undefined
             }
-            onClick={() => navigate(s)}
+            onClick={() => setScreen(s)}
           >
             <Icon name={s} />
             <span>{s}</span>
@@ -759,11 +756,6 @@ function OwnerCabinet({ session }: { session: Session }) {
       </nav>
     </div>
   );
-}
-
-function Cabinet({session}:{session:Session}) {
- if(session.owner_allowed)return <OwnerCabinet session={session}/>;
- return <div className="partners-app" data-product="partners"><aside className="partners-sidebar"><Logo/><p>Командный доступ</p></aside><main><header className="partners-topbar"><Logo/><span>Доступ сотрудника</span></header><div className="partners-page-title"><h1>Команда</h1></div><React.Suspense fallback={<Loading/>}><TeamWorkspace/></React.Suspense></main></div>;
 }
 
 function App() {
@@ -785,7 +777,7 @@ function App() {
           tg?.colorScheme || "dark";
         if (!tg?.initData)
           throw new Error(
-            "Откройте «Личный кабинет» в Telegram-боте GramlyPartners. Вход доступен участникам закрытого пилота.",
+            "Откройте «Личный кабинет» в Telegram-боте GramlyPartners.",
           );
         const result = await partnersApi<Session>("/session/telegram", {
           method: "POST",
@@ -819,7 +811,7 @@ function App() {
         <ErrorNotice error={error} retry={() => setRetry((v) => v + 1)} />
       </main>
     );
-  return session ? <Cabinet session={session} /> : null;
+  return session ? <OwnerCabinet session={session} /> : null;
 }
 class Boundary extends React.Component<
   { children: React.ReactNode },

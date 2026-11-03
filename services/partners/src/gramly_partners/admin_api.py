@@ -101,7 +101,7 @@ class MockSaleInput(BaseModel):
 async def catalog_json(session, request, row: CatalogItem) -> dict:
     ids = list(await session.scalars(select(BundleMedia.media_id).where(BundleMedia.catalog_item_id == row.id)
                                      .order_by(BundleMedia.position))) or [row.media_id]
-    prefix = "/api/v1/team" if request.url.path.startswith("/api/v1/team/") else "/api/admin/v1/partners"
+    prefix = "/api/admin/v1/partners"
     urls = [f"{prefix}/media/{value}" for value in ids]
     return {"id": row.id, "title": row.title, "description": row.description, "media_id": ids[0],
             "media_ids": ids, "preview_url": urls[0], "preview_urls": urls, "state": row.state,
@@ -118,21 +118,32 @@ def faq_json(row: Faq) -> dict:
 async def summary(admin: AdminDep, session: SessionDep, settings: SettingsDep,
                    mode: Literal["test", "live"] | None = None) -> dict:
     is_test = (mode or settings.default_ledger_mode) == "test"
-    sale = (await session.execute(select(func.count(Sale.id), func.coalesce(func.sum(Sale.gross_cents), 0),
-                                        func.coalesce(func.sum(Sale.owner_cents), 0),
-                                        func.coalesce(func.sum(Sale.platform_cents), 0))
-                                 .where(Sale.is_test.is_(is_test), Sale.status == "confirmed"))).one()
-    return {"is_test": is_test, "owners_count": await session.scalar(select(func.count(Owner.id))),
-            "bots_count": await session.scalar(select(func.count(ManagedBot.id))),
-            "active_bots_count": await session.scalar(select(func.count(ManagedBot.id))
-                                                       .where(ManagedBot.status == "active")),
-            "sales_count": sale[0], "sales_usd": usd(sale[1]), "owner_income_usd": usd(sale[2]),
-            "platform_income_usd": usd(sale[3]),
-            "pending_payouts": await session.scalar(select(func.count(PayoutRequest.id))
-                                                     .where(PayoutRequest.status.in_(["requested", "approved", "processing", "unknown"]),
-                                                            PayoutRequest.is_test.is_(is_test))),
-            "queue_depth": await session.scalar(select(func.count(InboxEvent.id))
-                                                  .where(InboxEvent.status.in_(["pending", "processing"])))}
+    from .maintenance import cached_report
+
+    async def collect() -> dict:
+        sale = (await session.execute(select(func.count(Sale.id), func.coalesce(func.sum(Sale.gross_cents), 0),
+                                            func.coalesce(func.sum(Sale.owner_cents), 0),
+                                            func.coalesce(func.sum(Sale.platform_cents), 0))
+                                     .where(Sale.is_test.is_(is_test), Sale.status == "confirmed"))).one()
+        return {"is_test": is_test, "owners_count": await session.scalar(select(func.count(Owner.id))),
+                "bots_count": await session.scalar(select(func.count(ManagedBot.id))),
+                "active_bots_count": await session.scalar(select(func.count(ManagedBot.id))
+                                                           .where(ManagedBot.status == "active")),
+                "sales_count": sale[0], "sales_usd": usd(sale[1]), "owner_income_usd": usd(sale[2]),
+                "platform_income_usd": usd(sale[3]),
+                "pending_payouts": await session.scalar(select(func.count(PayoutRequest.id))
+                                                         .where(PayoutRequest.status.in_(["requested", "approved", "processing", "unknown"]),
+                                                                PayoutRequest.is_test.is_(is_test))),
+                "queue_depth": await session.scalar(select(func.count(InboxEvent.id))
+                                                      .where(InboxEvent.status.in_(["pending", "processing"])))}
+
+    try:
+        result = await cached_report(session, f"summary:{is_test}", {}, collect)
+    except HTTPException:
+        await session.commit()
+        raise
+    await session.commit()
+    return result
 
 
 @router.get("/owners")

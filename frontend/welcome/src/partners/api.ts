@@ -40,7 +40,7 @@ export type Session = {
   ledger_mode: LedgerMode;
 };
 export type LedgerMode = "test" | "live";
-export type ApiScope = boolean | "team";
+export type ApiScope = boolean;
 export type TeamAccess = { permissions: string[]; is_super_admin: boolean };
 export type TeamIdentity = TeamAccess & {
   username?: string;
@@ -63,6 +63,8 @@ export type Totals = {
   stars_equivalent_usd?: string;
 };
 export type Dashboard = {
+  collected_at?: string | null;
+  stale?: boolean;
   is_test: boolean;
   currency: string;
   period: { date_from: string; date_to: string; timezone: string };
@@ -146,6 +148,8 @@ export type Page<T> = {
   page_size: number;
 };
 export type Summary = {
+  collected_at?: string | null;
+  stale?: boolean;
   is_test: boolean;
   owners_count: number;
   bots_count: number;
@@ -209,7 +213,7 @@ export async function partnersApi<T>(
   options.signal?.addEventListener("abort", abort, { once: true });
   try {
     const response = await fetch(
-      `${admin === true ? "/api/admin/v1/partners" : admin === "team" ? "/api/v1/team" : "/api/v1"}${path}`,
+      `${admin === true ? "/api/admin/v1/partners" : "/api/v1"}${path}`,
       {
         ...options,
         headers,

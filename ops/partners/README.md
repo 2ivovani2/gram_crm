@@ -1,30 +1,30 @@
 # GramlyPartners: изолированный выпуск
 
-Статус: подготовлены исходники инфраструктуры и offline-проверки. Пользователь согласовал 3 новых узла и всего40GiB новых блочных дисков до$150/месяц до налогов; новые S3-подписки, дополнительные staging/recovery-диски не согласованы. Два API запроса создания одного пула вернули HTTP500; после одного подтверждения в авторизованной консоли показано: **«You have reached the maximum monthly fee limit for this account»**. Последующий GET не показал нового пула, Kubernetes содержит только4 исходных узла. Дальнейшие создания остановлены. Файлы Partners намеренно не включены в существующий production overlay Hello.
+Фактическая подготовка 04.11.2026: три новых approved/Ready узла созданы. Приватный S3 gateway 2/2 и внутренние TLS-сертификаты Ready; три отдельных bucket находятся в существующей Vultr S3-подписке. Новая CNPG-пара 2/2 использует ровно два 20Gi retained PVC. Required synchronous replication, отдельные production/staging роли и логические БД, первый physical base backup и WAL archive проверены. Публичное приложение, physical restore/WAL replay, failure/load gates и image promotion требуют отдельных проверок; готовность инфраструктуры не заменяет эти gates. Partners не включён в общий production overlay Hello.
 
 ## Согласованная ёмкость и стоимость
 
 Первичный аудит 01–02.11.2026 обнаружил 81–89% занятой allocatable RAM на четырёх узлах и PostgreSQL Hello около лимита 1GiB. На этот запас нельзя рассчитывать для нового сервиса.
 
-Начальные Partners workloads: API2 + worker2 + web2 + CNPG2. Суммарно около 1.55 CPU / 2.69GiB requests и 7 CPU / 6.25GiB limits с двумя backup-sidecar, без миграционного Job и системных DaemonSet. Namespace quota ограничивает потолок 9 CPU / 8GiB limits, 3 CPU / 5GiB requests, 40GiB PVC. Максимумы не являются подтверждённым потреблением или гарантированной пропускной способностью.
+План полного Partners: API2 + worker2 + web2 + CNPG2 + S3 gateway2. Суммарно около 1.80 CPU / 3.25GiB requests и 8.2 CPU / 7.375GiB limits с backup-sidecar и S3 gate, без миграционного Job и системных DaemonSet. Namespace quota ограничивает потолок 9 CPU / 8GiB limits, 3 CPU / 5GiB requests, 40GiB PVC. Это бюджет манифестов, а не подтверждённая пропускная способность. После finite real-S3 probe наблюдалось 168–179MiB RAM на Java broker и 2MiB на nginx; полное совместное потребление ещё измеряется.
 
-Кандидат для расчёта N+1 — **три дополнительных узла по 4 vCPU / 8GB**, чтобы после потери одного оставались два узла для обязательного CNPG anti-affinity. Размещать Partners только на проверенных узлах с `gramly.tech/partners-capacity=approved`. Сам label не резервирует CPU/RAM от других workload: при capacity review обязательно учитывать остальные pod и системный резерв.
+Согласованный новый пул — три узла по 4 vCPU / 8GB, чтобы после потери одного оставались два узла для обязательного CNPG anti-affinity. Узлы gramly-partners-914508c8e54d, gramly-partners-c4b8879d611d и gramly-partners-d43d11a9d35e проверены Ready и помечены gramly.tech/partners-capacity=approved. Label не резервирует CPU/RAM от других workload: учитывать CI pod и системный резерв. Исходные четыре узла не изменяются.
 
 Публичный первичный источник тарифов: [Vultr plans API](https://api.vultr.com/v2/plans), проверен02.11.2026. Согласованы три `vhp-4c-8gb-amd` по$48/месяц: **$144 compute**. Этот SKU уже используется исходным пулом VKE. Ставка [Vultr Block Storage](https://blogs.vultr.com/block-storage-upgraded) — $0.10/GB/month; read-only сверка существующих PVC/CSI ID с blocks API подтвердила20Gi→`size_gb=20`. Два20Gi диска — **$4/месяц**, всего **$148 до налогов**, в пределах согласованных$150. Финальную цену подтвердить в аккаунте; исключены налоги и переменные услуги. Новая S3-подписка и дополнительные staging/recovery-диски не разрешены. Staging использует отдельную логическую БД/роль на новой Partners CNPG-паре, дополнительных40Gi ему не требуется.
 
-Текущий блокер покупки — account maximum monthly fee limit. Запросить его повышение через показанную Vultr ссылку **Request a limit increase**. Требуемый запас сверх текущих ежемесячных ресурсов — минимум **$148/месяц** ($144 compute+$4 DB storage); в авторизованной консоли подтверждён текущий account limit $300; повышение до $450 запрошено тикетом **NAL-36BUA**, результат ещё не подтверждён. Это не подтверждение нехватки баланса; пополнение само по себе может не снять лимит. До подтверждённого повышения и свежей GET reconciliation не повторять создание. После снятия блокера сохраняется прежний scope: ровно один новый пул3×`vhp-4c-8gb-amd`, autoscalerfalse, и всего40Gi новых платных дисков; исходный пул не менять.
+Предыдущий account monthly fee limit блокировал создание пула; описание отсутствующего пула устарело: новые три узла фактически созданы. Повторное создание пула не требуется. Согласованная граница сохраняется: один новый пул 3×vhp-4c-8gb-amd без autoscaler и ровно 40Gi новых платных дисков. Новые S3-подписки и дополнительные staging/recovery PVC не согласованы.
 
 Два синхронных экземпляра дают fail-closed запись при потере подтверждающей реплики: webhook не должен отвечать успехом до восстановления надёжного commit. Это сохраняет подтверждённые события, но не обещает непрерывную доступность записи. Измерить время переназначения PVC и восстановления реплики на трёх узлах.
 
 ## Подготовка секретов и сети
 
-Read-only проверка02.11.2026: ObjectStore CRD установлен, Barman plugin v0.14.0 готов1/1, CNPG1.30.0 готов2/2. Отдельная установка оператора не требуется. StorageClass `vultr-block-storage-retain` — high_perf, Immediate, Retain: применение CNPG может сразу выделить оплачиваемые диски. До подтверждения новых узлов/PVC этап не запускать; после — только два20Gi, без отдельного staging/recovery PVC.
+Проверка 04.11.2026: ObjectStore CRD установлен, Barman plugin v0.14.0 Ready 1/1, CNPG 1.30.0 Ready 2/2. StorageClass vultr-block-storage-retain — high_perf, Immediate, Retain; у Partners уже Bound два 20Gi PVC, дополнительных volumes не создавать. Installed CRD принял postgresql.synchronous={method:any,number:1,dataDurability:required}; actual SQL подтвердил streaming/quorum standby и synchronous_commit=on. Инфраструктурный helper ops/partners/provision_database.py --apply сохраняет существующие credentials и не создаёт другие диски. Aggregate proof: /private/tmp/partners-database-proof-20261104.json.
 
 Секреты создаются отдельной авторизованной операцией, не через git или аргументы shell:
 
 - `gramly-partners-postgres-app`: Kubernetes basic-auth (`username=gramly_partners`, отдельный пароль).
 - `gramly-partners-runtime`: `PARTNERS_DATABASE_URL` на свой CNPG rw, interface token/username/webhook secret, versioned `PARTNERS_TOKEN_ENCRYPTION_KEYS`, JSON `PARTNERS_PILOT_OWNER_IDS`, S3 endpoint/region/bucket/credentials, `PARTNERS_TRUSTED_PROXY_CIDRS`, `PARTNERS_HELLO_REGISTRY_SECRET`.
-- `gramly-partners-backup-s3`: credentials с доступом только к Partners backup prefix. API/worker не получают эти credentials.
+- `gramly-partners-backup-s3`: отдельная writer identity виртуального bucket partners-backup-write, alias на выделенный gramly-partners-backups. Prefix cnpg/gramly-partners задаёт Barman; gateway ограничивает bucket, а не произвольные key prefix. Restore использует отдельную read-only identity partners-backup-read. API/worker не получают эти credentials; общий Vultr subscription key есть только в S3 broker properties.
 - `gramly-partners-admin-auth`: отдельный случайный proxy proof ≥32 символов в ключе `secret`, передаётся только API как `PARTNERS_ADMIN_PROXY_SECRET`, не общему runtime/worker.
 - `gramly-partners-admin-proxy` в namespace Hello: ключ `proxy-header.conf` с единственной nginx-директивой `proxy_set_header X-Gramly-Partners-Admin-Secret "<тот же proof>";`. Генерировать оператором из URL-safe случайного значения, не из пользовательского ввода; значение не печатать. Optional mount `/etc/nginx/partners-admin` и wildcard include не ломают Hello до создания Secret.
 - Hello получает тот же registry credential как `WELCOME_PARTNERS_REGISTRY_SECRET` отдельным совместимым релизом. Registry используется только при подключении, не в горячем пути доставки Hello.
@@ -89,7 +89,7 @@ Production render требует `--gates <reviewed.json>`. Минимальны
 
 ## Восстановление и испытания отказов
 
-`render_recovery.py` теперь создаёт только isolated Pod с 32Gi `emptyDir` на boot-диске нового approved узла: **никакого CNPG Cluster, PVC, ObjectStore или Service**. Namespace quota запрещает PVC. Используется отдельный pinned PG17+Barman image из Docker Hub; Barman восстанавливает physical base +WAL до явного LSN/timeline. PostgreSQL остаётся paused/read-only на Unix socket, без archiver/primary connection. Deadline 1 час, noSA, default-deny ingress, priority−100 и 34Gi ephemeral request. Согласованный scope 3 узла +40Gi не расширяется.
+`render_recovery.py` теперь создаёт только isolated Pod с 32Gi `emptyDir` на boot-диске нового approved узла: **никакого CNPG Cluster, PVC, ObjectStore или Service**. Namespace quota запрещает PVC. Используется отдельный pinned PG17+Barman image из Docker Hub; Barman восстанавливает physical base +WAL до явного LSN/timeline. PostgreSQL остаётся paused/read-only на Unix socket, без archiver/primary connection. Deadline 1 час, noSA, default-deny ingress, priority−100 и 34Gi ephemeral request. Согласованный scope 3 узла  + 40Gi не расширяется.
 
 Пошаговая подготовка, отдельный build context, read-only S3 credentials и проверка synthetic marker/агрегатов: [recovery/README.md](recovery/README.md). Self-check/unit tests не являются фактическим восстановлением из S3; `backup_restore_passed` остаётся false до полноценного rehearsal. Дополнительные recovery volumes и новая S3-подписка запрещены текущими границами.
 
@@ -99,7 +99,7 @@ Production render требует `--gates <reviewed.json>`. Минимальны
 
 Rollback — предыдущие совместимые immutable images, без downgrade миграций и удаления ledger. Выключить admission пилота, сохранить durable очередь; не переигрывать уже подтверждённые операции. StorageClass Retain не освобождает облачный volume после удаления PVC: завершение стенда и удаление его volumes — отдельная проверяемая, согласованная операция.
 
-Фактические backup restore, failover, staging/load/SLO наблюдение и image promotion в этой реализации ещё не выполнены. Offline unit tests не являются доказательством пропускной способности или HA.
+Фактически подтверждены private S3/TLS roundtrip и 52 отрицательных проверки доступа, CNPG 2/2, required synchronous replication, логическая изоляция staging и первый base backup 20261103T222336. Physical restore с replay последующего WAL, failover, совместные staging/load/SLO наблюдения и application image promotion пока не подтверждены этой фазой. Offline unit tests и backup completion не доказывают восстановление, пропускную способность или HA.
 
 ## №88: включение реальных платежей
 

@@ -50,22 +50,28 @@ def render(environment: str, api_image: str, web_image: str, *, shared_pilot_clu
     if environment == "staging":
         raw = raw.replace("gramly-partners", "gramly-partners-staging")
         raw = raw.replace("partners.gramly.tech", "partners-staging.gramly.tech")
+        raw = raw.replace("partners-gramly-tech-tls", "partners-staging-gramly-tech-tls")
         # Names in shared namespaces must not replace production policy/rule objects.
         raw = raw.replace("name: welcome-web-to-partners\n", "name: welcome-web-to-partners-staging\n")
         raw = raw.replace("name: welcome-registry-from-partners\n", "name: welcome-registry-from-partners-staging\n")
     docs = [d for d in yaml.safe_load_all(raw) if d]
     if environment == "staging":
-        docs = [d for d in docs if d["kind"] not in {"Cluster", "ObjectStore", "ScheduledBackup"}]
+        docs = [d for d in docs if d["kind"] not in {"Cluster", "ObjectStore", "ScheduledBackup"}
+                and d["metadata"].get("labels", {}).get("app.kubernetes.io/component") != "s3-broker"]
     for doc in docs:
         if doc["kind"] == "Deployment":
-            container = doc["spec"]["template"]["spec"]["containers"][0]
-            container["image"] = web_image if container["name"] == "web" else api_image
+            for container in doc["spec"]["template"]["spec"]["containers"]:
+                if container["name"] in {"api", "worker", "web"}:
+                    container["image"] = web_image if container["name"] == "web" else api_image
         if (doc["kind"] == "ConfigMap" and "PARTNERS_DATABASE_POOL_SIZE" in doc.get("data", {})
                 and environment == "staging"):
             base = "http://partners-dependency-stub.gramly-partners-staging.svc.cluster.local:8080"
             doc["data"]["PARTNERS_HELLO_REGISTRY_URL"] = base + "/registry"
             doc["data"]["PARTNERS_HELLO_PRESSURE_URL"] = base + "/pressure"
             doc["data"]["PARTNERS_TELEGRAM_API_BASE_URL"] = base + "/telegram"
+            doc["data"]["PARTNERS_PUBLIC_REGISTRATION_ENABLED"] = "false"
+            doc["data"]["PARTNERS_SUPER_ADMIN_SSO_GROUPS"] = "[]"
+            doc["data"]["PARTNERS_S3_ENDPOINT_URL"] = "https://gramly-partners-s3.gramly-partners.svc.cluster.local:8443"
         if environment == "staging" and doc["kind"] == "ResourceQuota":
             doc["spec"]["hard"]["requests.storage"] = "0"
             doc["spec"]["hard"]["persistentvolumeclaims"] = "0"
@@ -77,6 +83,7 @@ def render(environment: str, api_image: str, web_image: str, *, shared_pilot_clu
                  "template": {"metadata": {"labels": {"app.kubernetes.io/part-of": namespace,
                                                        "app.kubernetes.io/name": namespace + "-migrate"}},
                               "spec": {"restartPolicy": "Never", "automountServiceAccountToken": False,
+                                       "imagePullSecrets": [{"name": namespace + "-dockerhub"}],
                                        "priorityClassName": namespace + "-background",
                                        "nodeSelector": {"gramly.tech/partners-capacity": "approved"},
                                        "securityContext": {"runAsNonRoot": True, "runAsUser": 10001,
@@ -93,11 +100,11 @@ def render(environment: str, api_image: str, web_image: str, *, shared_pilot_clu
     docs.append(migration)
     if environment == "staging":
         docs.extend(staging_fixtures(api_image))
-        docs.extend(shared_database_network_policy())
+        docs.extend(shared_dependency_network_policy())
     return docs
 
 
-def shared_database_network_policy() -> list[dict]:
+def shared_dependency_network_policy() -> list[dict]:
     return [{"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
             "metadata": {"name": "partners-staging-to-pilot-db", "namespace": "gramly-partners"},
             "spec": {"podSelector": {"matchLabels": {"cnpg.io/cluster": "gramly-partners-postgres"}},
@@ -115,7 +122,15 @@ def shared_database_network_policy() -> list[dict]:
              }}, "policyTypes": ["Egress"], "egress": [{"to": [{
                  "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "gramly-partners"}},
                  "podSelector": {"matchLabels": {"cnpg.io/cluster": "gramly-partners-postgres"}},
-             }], "ports": [{"protocol": "TCP", "port": 5432}]}]}}]
+             }], "ports": [{"protocol": "TCP", "port": 5432}]}]}},
+            {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
+             "metadata": {"name": "partners-staging-to-s3", "namespace": "gramly-partners-staging"},
+             "spec": {"podSelector": {"matchLabels": {
+                 "app.kubernetes.io/name": "gramly-partners-staging-api",
+             }}, "policyTypes": ["Egress"], "egress": [{"to": [{
+                 "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "gramly-partners"}},
+                 "podSelector": {"matchLabels": {"app.kubernetes.io/name": "gramly-partners-s3"}},
+             }], "ports": [{"protocol": "TCP", "port": 8443}]}]}}]
 
 
 def staging_fixtures(api_image: str) -> list[dict]:
@@ -129,6 +144,7 @@ def staging_fixtures(api_image: str) -> list[dict]:
          "spec": {"replicas": 1, "selector": {"matchLabels": selector}, "template": {
              "metadata": {"labels": selector}, "spec": {
                  "automountServiceAccountToken": False, "priorityClassName": namespace + "-background",
+                 "imagePullSecrets": [{"name": namespace + "-dockerhub"}],
                  "nodeSelector": {"gramly.tech/partners-capacity": "approved"},
                  "securityContext": {"runAsNonRoot": True, "runAsUser": 10001,
                                      "seccompProfile": {"type": "RuntimeDefault"}},
