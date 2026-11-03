@@ -26,7 +26,7 @@ from ..metrics import (
     QUEUE_DEPTH,
     RESPONSE_STAGE_DURATION,
 )
-from ..models import ChannelApprovalBatch, InboxEvent, InboxSource, OwnerReply
+from ..models import Channel, ChannelApprovalBatch, InboxEvent, InboxSource, ManagedBot, OwnerReply
 from ..owner_actions import run_owner_action
 from ..owner_bot import interface_bot
 from ..owner_reply import deliver_next_reply
@@ -70,11 +70,15 @@ async def refresh_metrics() -> None:
                     QUEUE_DEPTH.labels(name, status).set(0)
             QUEUE_DEPTH.labels(name, "actionable").set(count)
             OLDEST_PENDING_AGE.labels(name).set(age)
-        size, oldest = (await session.execute(select(
-            func.count(), func.min(ChannelApprovalBatch.requested_at),
-        ).select_from(ChannelApprovalBatch))).one()
+        active = and_(ManagedBot.is_active.is_(True), Channel.is_active.is_(True))
+        size, actionable, oldest = (await session.execute(select(
+            func.count(), func.count().filter(active),
+            func.min(ChannelApprovalBatch.requested_at).filter(active),
+        ).select_from(ChannelApprovalBatch)
+            .join(Channel, Channel.id == ChannelApprovalBatch.channel_id)
+            .join(ManagedBot, ManagedBot.id == Channel.bot_id))).one()
         QUEUE_DEPTH.labels("approval_updates", "pending").set(size)
-        QUEUE_DEPTH.labels("approval_updates", "actionable").set(size)
+        QUEUE_DEPTH.labels("approval_updates", "actionable").set(actionable)
         OLDEST_PENDING_AGE.labels("approval_updates").set(
             max(0, (now - oldest).total_seconds()) if oldest else 0,
         )

@@ -480,3 +480,52 @@ async def test_old_paused_tasks_cannot_hide_an_active_channel_after_candidate_li
         request = await session.scalar(select(JoinRequest))
         assert request and request.status == "scheduled"
         assert await session.scalar(select(func.count()).select_from(DeliveryJob)) == 1
+
+
+@pytest.mark.asyncio
+async def test_paused_batch_metrics_count_intent_without_false_actionable_age(
+    store: async_sessionmaker[AsyncSession], monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from unittest.mock import AsyncMock, MagicMock
+
+    from gramly_welcome.metrics import OLDEST_PENDING_AGE, QUEUE_DEPTH
+    from gramly_welcome.workers import owner as worker
+
+    _, bot_id, channel_id = await seed(store, 1)
+    async with store() as session, session.begin():
+        bot = await session.get(ManagedBot, bot_id)
+        assert bot
+        bot.is_active = False
+        channel = await session.get(Channel, channel_id)
+        assert channel
+        channel.auto_approve = True
+        cutoff = int(await session.scalar(select(func.max(JoinRequest.id))) or 0)
+        session.add(ChannelApprovalBatch(
+            channel_id=channel_id, revision=1, auto_approve=True, delay_seconds=0,
+            cutoff_id=cutoff, requested_at=datetime.now(UTC) - timedelta(hours=1),
+        ))
+    monkeypatch.setattr(worker, "independent_session", store)
+    await worker.refresh_metrics()
+    assert QUEUE_DEPTH.labels("approval_updates", "pending")._value.get() == 1
+    assert QUEUE_DEPTH.labels("approval_updates", "actionable")._value.get() == 0
+    assert OLDEST_PENDING_AGE.labels("approval_updates")._value.get() == 0
+    async with store() as session, session.begin():
+        bot = await session.get(ManagedBot, bot_id)
+        assert bot
+        bot.is_active = True
+    await worker.refresh_metrics()
+    assert QUEUE_DEPTH.labels("approval_updates", "pending")._value.get() == 1
+    assert QUEUE_DEPTH.labels("approval_updates", "actionable")._value.get() == 1
+    age = OLDEST_PENDING_AGE.labels("approval_updates")._value.get()
+    assert age > 600
+    # Dependency failure must preserve the last measurement instead of inventing zero.
+    failed = AsyncMock()
+    failed.__aenter__.return_value = failed
+    failed.begin = MagicMock(return_value=failed)
+    failed.execute.side_effect = TimeoutError()
+    monkeypatch.setattr(worker, "independent_session", lambda: failed)
+    with pytest.raises(TimeoutError):
+        await worker.refresh_metrics()
+    assert QUEUE_DEPTH.labels("approval_updates", "pending")._value.get() == 1
+    assert QUEUE_DEPTH.labels("approval_updates", "actionable")._value.get() == 1
+    assert OLDEST_PENDING_AGE.labels("approval_updates")._value.get() == age
