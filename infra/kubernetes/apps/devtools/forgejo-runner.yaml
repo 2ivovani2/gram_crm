@@ -29,6 +29,8 @@ spec:
         app.kubernetes.io/component: ci
     spec:
       serviceAccountName: forgejo-runner
+      nodeSelector:
+        vke.vultr.com/node-pool: gramly-partners
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 10830
       securityContext:

@@ -1,12 +1,12 @@
 # GramlyPartners — прогресс реализации
 
-Обновлено: 03.11.2026 23:40, Минск. Этап: повторное ревью релиза перед добавлением согласованной ёмкости и staging.
+Обновлено: 03.11.2026 23:48, Минск. Этап: повторное ревью релиза перед добавлением согласованной ёмкости и staging.
 
 ## Сейчас
 
-- Лимит Vultr подтверждён в аккаунте: $450/месяц. 03.11 создан ровно один новый пул `gramly-partners`, 3×`vhp-4c-8gb-amd`, fixed size 3, $144/месяц; консоль показала «New Node Pool created!». Старый пул не менялся. Kubernetes Ready новых узлов ещё проверяется; DB/PVC и rollout пока не выполнялись. Подтверждение: `/private/tmp/gramlypartners-nodepool-created-20261103.jpg`.
+- Лимит Vultr подтверждён в аккаунте: $450/месяц. 03.11 создан ровно один новый пул `gramly-partners`, 3×`vhp-4c-8gb-amd`, fixed size 3, $144/месяц; консоль показала «New Node Pool created!». Старый пул не менялся. Все три новых узла Ready без MemoryPressure/DiskPressure; `gramly.tech/partners-capacity=approved` установлена только им. CI runner перенесён на `gramly-partners-c4b8879d611d` и готов3/3; DB/PVC и Partners rollout пока не выполнялись. Подтверждение: `/private/tmp/gramlypartners-nodepool-created-20261103.jpg`.
 - Повторное ревью `3235d2b0..c091ab88` завершено: 106 изменённых файлов, все 71 source-файл security inventory просмотрены. Codex Security scan `2761054b-6604-4ac2-8468-7c44a4a36a58` sealed: одна Medium/P2 находка справедливости очереди. Воспроизведение нагрузки не выполнялось; статическая проверка и конечный regression для исправления. Отчёт: `/Users/zhopniy_vlom/.codex/state/plugins/codex-security/scans/gramlypartners-release-20261102/c091ab886f66f0edc93ff49451b7133fa6ef0c2e_20261103T200139Z_ovsrxk3t/report.md`.
-- Исправлены в release checkout, проверка в работе: приоритет удаления внутри справедливого обхода источников; owner webhook принимает `pre_checkout_query`; migration Job имеет отдельный DB-only egress; migration0002 допускает повтор после частично созданных/invalid concurrent indexes; неподтверждённый Stars refund создаёт одно уведомление команды и безопасно сверяется; страницы админки сбрасываются при смене live/test. 15 offline ops-тестов уже прошли. Основной агент интегрирует, runtime/финансы завершили правки; два агента выполняют PostgreSQL и browser-регрессии.
+- Исправлены в release checkout, проверка в работе: приоритет удаления внутри справедливого обхода источников; owner webhook принимает `pre_checkout_query`; migration Job имеет отдельный DB-only egress; migration0002 допускает повтор после частично созданных/invalid concurrent indexes; неподтверждённый Stars refund создаёт одно уведомление команды и безопасно сверяется; страницы админки сбрасываются при смене live/test. Проверено: 117 PostgreSQL-тестов (56core/18content/43payments), 15 offline ops, 47browser. После merge main `d4c9a349` повторно прошли tsc/build и42browser, включая подключения Hello. Логи `/private/tmp/gramlypartners-regression-20261103.log`, `/private/tmp/gramlypartners-browser-20261103.log`, `/private/tmp/gramlypartners-merged-frontend-20261103.log`.
 - Перед promotion включаются свежие изменения main: Hello #232/#233/#234, включая исправление подключения бота. Нельзя выпускать shared frontend из старого base поверх действующего Hello.
 
 - Owner-аватар установлен в @GramlyPartnersBot 03.11 через Telegram Bot API; getUserProfilePhotos подтвердил новое фото. Оригинал пользователя сохранён в `frontend/welcome/public/partners/owner-avatar.jpg` (JPEG 1254×1254). Webhook не менялся.
@@ -38,7 +38,7 @@
 | ID | Задача | Статус | Ответственный | Зависимость | Результат / доказательство |
 |---|---|---|---|---|---|
 | A89 | Повторное ревью всех изменений релиза | готово | основной агент + независимые ревьюеры | `c091ab88` | 71/71 source inventory; sealed scan, одна Medium/P2; функциональные блокеры исправлены и проверяются |
-| I89 | Проверка лимита/цены, создание 3 новых нод и 40Gi DB | на проверке | основной агент | A89 + фактический лимит Vultr | пул3×4CPU/8GB создан ($144); Ready и 40Gi DB ещё не подтверждены |
+| I89 | Проверка лимита/цены, создание 3 новых нод и 40Gi DB | на проверке | основной агент | A89 + фактический лимит Vultr | пул3×4CPU/8GB Ready ($144); CI перенесён, 40Gi DB ещё не выделены |
 | C1 | API, авторизация, денежные типы и состояния | готово | основной агент | аудит | docs/gramlypartners-contract.md; контракт передан агентам |
 | B1 | Сервис, модели и миграция | готово | partners_backend_build | C1 | 42 tests; Alembic upgrade/check в изолированной PostgreSQL16 |
 | B2 | Encrypted inbox, lease, worker и owner-бот | готово | основной агент | B1 | lease/replay/fairness/order/unknown-send regression; encrypted receipts |
@@ -51,7 +51,7 @@
 | I1 | Workloads, CNPG, секреты и маршруты | на проверке | partners_infra_build | C1 | код готов; проверяется чистая release-ветка / реальный rollout не выполнялся |
 | I2 | CI, Docker Hub, метрики и recovery | на проверке | partners_infra_build | I1 | код готов; проверяется чистая release-ветка / реальный rollout не выполнялся |
 | V1 | Интеграция, регрессия Hello, security checks | на проверке | основной агент | B*/U*/I* | локальные suites/build/audit зелёные; удалённый CI ещё не запущен |
-| V2 | Staging, нагрузка и backup restore | заблокировано | основной агент | V1 + ёмкость | лимит450 подтверждён; пул создан, ожидание Ready; provider/restore/load gates впереди |
+| V2 | Staging, нагрузка и backup restore | заблокировано | основной агент | V1 + ёмкость | лимит450 подтверждён; пул3/3Ready; provider/restore/load gates впереди |
 | R1 | Закрытый production-пилот и сутки наблюдения | не начато | основной агент | V2 | — |
 | C88 | Контракты и совместимые миграции №88 | готово | основной агент | C1 | контракт №88; legacy upgrade и Alembic check прошли |
 | B88 | Комплекты, циклы, распределение и события | готово | partners_infra_build + основной агент | C88 | 18/18 PostgreSQL tests; частичные пакеты, pause/history, competition |
