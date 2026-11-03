@@ -15,6 +15,7 @@ from aiogram.methods import GetMe
 from sqlalchemy.exc import IntegrityError
 
 from gramly_welcome import owner_bot, setup_bot
+from gramly_welcome.channel_approval import ApprovalConflict
 from gramly_welcome.commercial import BotLimitError
 
 
@@ -175,3 +176,23 @@ async def test_valid_token_reaches_channel_step_and_can_retry_after_failure(toke
     assert "шаг 2 из 3" in flow.owner_answer.await_args.args[1]
     keyboard = flow.owner_answer.await_args.kwargs["reply_markup"]
     assert keyboard.inline_keyboard[0][0].url == "https://t.me/synthetic_bot?startchannel&admin=invite_users+manage_chat"
+
+
+async def test_pending_approval_conflict_refreshes_actionable_controls(monkeypatch: pytest.MonkeyPatch) -> None:
+    @asynccontextmanager
+    async def session() -> AsyncIterator[SimpleNamespace]:
+        yield SimpleNamespace()
+    channel = SimpleNamespace(id=7, bot_id=3, approval_delay_seconds=0, auto_approve=False)
+    redraw = AsyncMock()
+    monkeypatch.setattr(owner_bot, "session_factory", session)
+    monkeypatch.setattr(owner_bot, "owned_channel", AsyncMock(return_value=channel))
+    monkeypatch.setattr(owner_bot, "channel_request_counts", AsyncMock(return_value={7: (1, 0)}))
+    monkeypatch.setattr(owner_bot, "set_channel_approval", AsyncMock(
+        side_effect=ApprovalConflict("Previous changes are still applying"),
+    ))
+    monkeypatch.setattr(owner_bot, "send_channel_approval_screen", redraw)
+    callback = SimpleNamespace(data="channel-approval-set:7:1:1:new", message=object(), answer=AsyncMock())
+    owner = SimpleNamespace(id=1)
+    await owner_bot.channel_approval_set(callback, owner)
+    callback.answer.assert_awaited_once_with("Previous changes are still applying", show_alert=True)
+    redraw.assert_awaited_once_with(callback.message, owner, 7)
