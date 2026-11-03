@@ -1349,6 +1349,23 @@ class Channel(Base):
     disconnected_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class ChannelApprovalBatch(Base):
+    """A channel-local, immutable snapshot of deferred approval changes."""
+
+    __tablename__ = "channel_approval_batch"
+    __table_args__ = (
+        Index("ix_channel_approval_batch_requested", "requested_at", "channel_id"),
+        CheckConstraint("delay_seconds BETWEEN 0 AND 15552000", name="ck_channel_approval_batch_delay"),
+        CheckConstraint("cutoff_id >= 0", name="ck_channel_approval_batch_cutoff"),
+    )
+    channel_id: Mapped[int] = mapped_column(ForeignKey("channel.id", ondelete="CASCADE"), primary_key=True)
+    revision: Mapped[int] = mapped_column(Integer)
+    auto_approve: Mapped[bool] = mapped_column(Boolean)
+    delay_seconds: Mapped[int] = mapped_column(Integer)
+    cutoff_id: Mapped[int] = mapped_column(BigInteger)
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+
+
 class WelcomeMessageVersion(Base):
     __tablename__ = "welcome_message_version"
     __table_args__ = (UniqueConstraint("bot_id", "version", name="uq_welcome_version"),)
