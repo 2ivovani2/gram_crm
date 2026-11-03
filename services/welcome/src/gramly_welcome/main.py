@@ -20,7 +20,6 @@ from .editor_api import router as editor_router
 from .editor_assets import admin_router as emoji_admin_router
 from .editor_assets import router as editor_assets_router
 from .editor_conflicts import router as editor_conflicts_router
-from .loop_probe import LoopProbe
 from .metrics import API_GC_FROZEN_OBJECTS
 from .scenario_api import router as scenario_router
 from .setup_api import router as setup_router
@@ -33,8 +32,7 @@ async def api_lifespan(_: FastAPI) -> AsyncIterator[None]:
     gc.freeze()
     try:
         API_GC_FROZEN_OBJECTS.set(gc.get_freeze_count())
-        with LoopProbe():
-            yield
+        yield
     finally:
         gc.unfreeze()
         API_GC_FROZEN_OBJECTS.set(0)

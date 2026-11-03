@@ -41,7 +41,14 @@ def build_engine(settings: Settings) -> AsyncEngine:
         max_overflow=settings.database_max_overflow,
         pool_recycle=1800,
         pool_timeout=5,
-        connect_args={"timeout": 5, "command_timeout": 30, "prepared_statement_cache_size": 0},
+        connect_args={
+            "timeout": 5,
+            "command_timeout": 30,
+            "prepared_statement_cache_size": settings.database_prepared_statement_cache_size,
+            # Keep parameter-specific plans for partial queue indexes.
+            "server_settings": {"plan_cache_mode": "force_custom_plan"}
+            if settings.database_prepared_statement_cache_size else {},
+        },
     )
 
 
