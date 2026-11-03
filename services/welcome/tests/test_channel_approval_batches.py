@@ -445,3 +445,38 @@ async def test_owner_action_commits_backlog_settings_task_and_reply_as_one_recei
             JoinRequest.status == "scheduled",
         )) == 100
         assert await session.scalar(select(func.count()).select_from(DeliveryJob)) == 100
+
+
+@pytest.mark.asyncio
+async def test_old_paused_tasks_cannot_hide_an_active_channel_after_candidate_limit(
+    store: async_sessionmaker[AsyncSession],
+) -> None:
+    _, bot_id, active_id = await seed(store, 1)
+    now = datetime.now(UTC)
+    async with store() as session, session.begin():
+        active = await session.get(Channel, active_id)
+        assert active
+        active.auto_approve = True
+        cutoff = int(await session.scalar(select(func.max(JoinRequest.id))) or 0)
+        paused = [Channel(
+            bot_id=bot_id, telegram_id=-4000 - n, title="Paused synthetic",
+            connection_enabled=True, is_active=False, auto_approve=True,
+        ) for n in range(16)]
+        session.add_all(paused)
+        await session.flush()
+        paused_ids = {channel.id for channel in paused}
+        session.add_all([ChannelApprovalBatch(
+            channel_id=channel.id, revision=1, auto_approve=True, delay_seconds=0,
+            cutoff_id=cutoff, requested_at=now - timedelta(minutes=30),
+        ) for channel in paused])
+        session.add(ChannelApprovalBatch(
+            channel_id=active_id, revision=1, auto_approve=True, delay_seconds=0,
+            cutoff_id=cutoff, requested_at=now,
+        ))
+    assert await consume(store)
+    async with store() as session:
+        assert await session.get(ChannelApprovalBatch, active_id) is None
+        assert set(await session.scalars(select(ChannelApprovalBatch.channel_id))) == paused_ids
+        request = await session.scalar(select(JoinRequest))
+        assert request and request.status == "scheduled"
+        assert await session.scalar(select(func.count()).select_from(DeliveryJob)) == 1

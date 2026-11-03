@@ -207,6 +207,9 @@ async def apply_next_channel_approval_batch(session: AsyncSession) -> bool:
     """Caller owns one independent transaction/commit; no Telegram or Redis I/O."""
     candidates = list(await session.scalars(
         select(ChannelApprovalBatch.channel_id)
+        .join(Channel, Channel.id == ChannelApprovalBatch.channel_id)
+        .join(ManagedBot, ManagedBot.id == Channel.bot_id)
+        .where(Channel.is_active.is_(True), ManagedBot.is_active.is_(True))
         .order_by(ChannelApprovalBatch.requested_at, ChannelApprovalBatch.channel_id).limit(16)
     ))
     for channel_id in candidates:
