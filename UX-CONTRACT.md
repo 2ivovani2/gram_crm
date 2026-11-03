@@ -190,3 +190,10 @@ Staging is not an active product contour. Its workloads default to zero, schedul
 | Date | Native HTML date input | Partners period contract, Europe/Moscow reports | inclusive from/to dates; OS-owned popup | partners.spec.js |
 | Form | Lumen Button and labelled native fields | GramlyPartners contract | owner payout / admin settings / upload | partners.spec.js |
 | CRUD | Partners API client, useMutation and Confirm | Revision and idempotency contract | create / edit / conflict / leave | partners.spec.js and Partners API tests |
+
+## Bot connection handoff and setup selection
+
+- Home, greeting and bot-list connection actions use the owner bot's explicit `add_bot` start payload. The same token-entry state serves this payload and the existing `bot:add` callback; stale input states are cleared first.
+- Owner-chat handoffs open the exact Telegram deep link and close the Mini App. Reopening reads the current bot list from the server. Existing unsaved captcha changes keep the shared exit guard.
+- Catalog, channel and setup handoffs preserve their `catalog_<id>`, `connect_<bot_id>` and `setup_create` continuation payloads. Tokens stay in the existing owner-bot connection flow.
+- Setup bot selection uses a persistent text label, an explicit selected count and a separate Continue action; its meaning never depends on a decorative emoji surviving formatting. A stale or unavailable bot cannot silently enter a new selection.

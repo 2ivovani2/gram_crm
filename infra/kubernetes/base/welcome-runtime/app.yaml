@@ -28,6 +28,7 @@ spec:
             # the worker pools remain independently bounded.
             - {name: WELCOME_DATABASE_POOL_SIZE, value: "4"}
             - {name: WELCOME_DATABASE_MAX_OVERFLOW, value: "0"}
+            - {name: WELCOME_DATABASE_PREPARED_STATEMENT_CACHE_SIZE, value: "100"}
           ports: [{name: http, containerPort: 8080}]
           securityContext: {allowPrivilegeEscalation: false, capabilities: {drop: [ALL]}, readOnlyRootFilesystem: true}
           volumeMounts: [{name: view-session-scratch, mountPath: /tmp}]

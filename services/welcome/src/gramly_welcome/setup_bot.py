@@ -18,6 +18,7 @@ from .config import get_settings
 from .db import session_factory
 from .models import ContentSetupRequest, ManagedBot, Owner
 from .owner_bot import _callback_message, owner_answer, owner_button
+from .owner_repository import owned_bot
 from .setup_access import OPEN_SETUP_STATUSES
 from .setup_api import enabled, unit
 
@@ -125,20 +126,22 @@ async def show_bot_picker(message: Message, owner: Owner, selected: list[int]) -
         )
     await owner_answer(
         message,
-        "<b>Выберите боты для одной заявки</b>\nСодержимое выбранных ботов будет заморожено до закрытия заявки.",
+        "<b>Выберите боты для одной заявки</b>\n"
+        f"Выбрано: {len(selected)}. Отметьте ботов и нажмите «Продолжить».\n"
+        "Содержимое выбранных ботов будет заморожено до закрытия заявки.",
         reply_markup=keyboard(
             [
                 [
                     (
-                        ("✓ " if bot.id in selected else "")
-                        + (bot.display_name or bot.username or str(bot.id)),
+                        (("Выбран · " if bot.id in selected else "")
+                         + (bot.display_name or bot.username or str(bot.id)))[:64],
                         f"setup:pick:{bot.id}",
                     )
                 ]
                 for bot in bots
             ]
             + (
-                [[("Продолжить", "setup:username:0")]]
+                [[(f"Продолжить · {len(selected)}", "setup:username:0")]]
                 if bots
                 else [[("Подключить бота и продолжить", "setup:addbot:0")]]
             )
@@ -226,6 +229,9 @@ async def setup_action(callback: CallbackQuery, owner: Owner, state: FSMContext)
             if request_id in selected:
                 selected.remove(request_id)
             else:
+                async with session_factory() as session:
+                    if await owned_bot(session, owner.id, request_id) is None:
+                        raise LookupError("Бот недоступен. Обновите список и выберите своего подключённого бота")
                 selected.append(request_id)
             await state.update_data(setup_bots=selected)
             await show_bot_picker(message, owner, selected)

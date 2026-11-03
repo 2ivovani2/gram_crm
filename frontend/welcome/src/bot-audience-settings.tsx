@@ -93,7 +93,7 @@ export function BotAudienceSettings({ bot, onSaved, onGuardChange }: {
         : "Заявители добавляются в базу без капчи. Уже собранная база сохраняется."}</p>
       <form noValidate className="bot-captcha-form" onSubmit={e => { e.preventDefault(); void save(); }}>
         <label htmlFor={messageId}>Текст капчи</label>
-        <Textarea id={messageId} ref={input} rows={4} maxLength={1000} value={text} disabled={busy || !server}
+        <Textarea className="resize-none" id={messageId} ref={input} rows={4} maxLength={1000} value={text} disabled={busy || !server}
           aria-invalid={Boolean(error) && !text.trim()} aria-describedby={`${messageId}-help${error ? ` ${errorId}` : ""}`}
           onChange={e => { setText(e.target.value); setNotice(""); e.target.style.height="auto"; e.target.style.height=`${Math.max(120,Math.min(360,e.target.scrollHeight))}px`; }}/>
         <small id={`${messageId}-help`}>Ваш текст для подписчика. Например: «Подтвердите, что вам есть 18 лет».</small>

@@ -8,8 +8,9 @@ for (const width of [390, 1440]) {
     await page.route("https://telegram.org/**", route => route.fulfill({ body: "", contentType: "application/javascript" }));
     await page.addInitScript(() => {
       window.connectionLinks = [];
+      window.connectionCloses = 0;
       window.Telegram = { WebApp: { initData: "synthetic", ready() {}, expand() {},
-        openTelegramLink(url) { window.connectionLinks.push(url); } } };
+        openTelegramLink(url) { window.connectionLinks.push(url); }, close() { window.connectionCloses += 1; } } };
     });
     const writes = [];
     await page.route("**/api/v1/**", async route => {
@@ -31,6 +32,12 @@ for (const width of [390, 1440]) {
     await button.focus();
     await page.keyboard.press("Enter");
     await expect.poll(() => page.evaluate(() => window.connectionLinks)).toEqual(["https://t.me/gramly_test?start=connect_8"]);
+    expect(await page.evaluate(() => window.connectionCloses)).toBe(1);
+    await page.getByRole("button", { name: "Добавить бота", exact: true }).click();
+    expect(await page.evaluate(() => window.connectionLinks)).toEqual([
+      "https://t.me/gramly_test?start=connect_8", "https://t.me/gramly_test?start=add_bot",
+    ]);
+    expect(await page.evaluate(() => window.connectionCloses)).toBe(2);
     expect(writes.filter(path => path !== "/session/telegram")).toEqual([]);
     expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   });
