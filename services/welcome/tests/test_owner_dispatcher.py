@@ -402,6 +402,23 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
     assert anchor not in telegram.messages
     assert "добро пожаловать" in (telegram.messages[new_anchor].text or "")
     assert await fsm.get_state() is None
+    await fsm.set_state(owner_bot.ReconnectBotState.waiting_for_token)
+    await fsm.update_data(destination_bot_id=77, catalog_template_id=3)
+    await send_text("/start add_bot")
+    connection_anchor = state()["message_id"]
+    assert connection_anchor != new_anchor and new_anchor not in telegram.messages
+    assert "Подключение бота · шаг 1 из 3" in (telegram.messages[connection_anchor].text or "")
+    assert await fsm.get_state() == owner_bot.AddBotState.waiting_for_token.state
+    assert await fsm.get_data() == {}
+    assert managed.audience_captcha_enabled is False and captcha_mutation.await_count == 2
+    await click("cancel")
+    assert await fsm.get_state() is None and await fsm.get_data() == {}
+    assert "Действие отменено" in (telegram.messages[connection_anchor].text or "")
+    await send_text("/start add_bot")
+    assert await fsm.get_state() == owner_bot.AddBotState.waiting_for_token.state
+    await send_text("/start")
+    assert await fsm.get_state() is None and await fsm.get_data() == {}
+    assert "добро пожаловать" in (telegram.messages[state()["message_id"]].text or "")
     await client.session.close()
 
 

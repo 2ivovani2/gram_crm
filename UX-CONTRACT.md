@@ -173,3 +173,11 @@ Staging is not an active product contour. Its workloads default to zero, schedul
 - A valid owner-configured welcome subscribe button confirms registration without adding a second captcha. Confirmation tokens remain bound to bot and contact, expire, and are idempotent.
 - The built-in /stop and /subscribe command/callback flow and its automatic messages are removed. Existing blocked/dead and historical opt-out records are preserved.
 - Captcha editing reuses Lumen inputs, the existing API client/live status, theme tokens and ExitDialog. Failed/stale saves preserve input, leaving dirty settings is guarded, and preview renders user text without HTML interpretation.
+
+
+## Bot connection handoff and setup selection
+
+- Home, greeting and bot-list connection actions use the owner bot's explicit `add_bot` start payload. The same token-entry state serves this payload and the existing `bot:add` callback; stale input states are cleared first.
+- Owner-chat handoffs open the exact Telegram deep link and close the Mini App. Reopening reads the current bot list from the server. Existing unsaved captcha changes keep the shared exit guard.
+- Catalog, channel and setup handoffs preserve their `catalog_<id>`, `connect_<bot_id>` and `setup_create` continuation payloads. Tokens stay in the existing owner-bot connection flow.
+- Setup bot selection uses a persistent text label, an explicit selected count and a separate Continue action; its meaning never depends on a decorative emoji surviving formatting. A stale or unavailable bot cannot silently enter a new selection.

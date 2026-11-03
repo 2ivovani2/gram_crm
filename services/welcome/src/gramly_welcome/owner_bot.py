@@ -648,8 +648,11 @@ async def remove_customer_webhook(managed: ManagedBot, settings: Settings) -> No
 
 @router.message(CommandStart())
 async def start(message: Message, owner: Owner, state: FSMContext) -> None:
-    await state.clear()
     command = (message.text or "").split(maxsplit=1)
+    if len(command) == 2 and command[1] == "add_bot":
+        await start_bot_connection(message, state)
+        return
+    await state.clear()
     if len(command) == 2 and command[1] == "setup_create":
         from .setup_bot import show_bot_picker
         await show_bot_picker(message, owner, [])
@@ -865,9 +868,7 @@ async def paginate_bots(callback: CallbackQuery, owner: Owner) -> None:
     await callback.answer()
 
 
-@router.callback_query(F.data == "bot:add")
-async def add_bot(callback: CallbackQuery, state: FSMContext) -> None:
-    message = _callback_message(callback)
+async def start_bot_connection(message: Message, state: FSMContext) -> None:
     await state.clear()
     await state.set_state(AddBotState.waiting_for_token)
     await owner_answer(
@@ -883,6 +884,11 @@ async def add_bot(callback: CallbackQuery, state: FSMContext) -> None:
             ]
         ),
     )
+
+
+@router.callback_query(F.data == "bot:add")
+async def add_bot(callback: CallbackQuery, state: FSMContext) -> None:
+    await start_bot_connection(_callback_message(callback), state)
     await callback.answer()
 
 
