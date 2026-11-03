@@ -6,10 +6,18 @@ spec:
   policyTypes: [Ingress, Egress]
   ingress:
     - from:
-        - podSelector: {matchLabels: {app.kubernetes.io/name: gramly-partners-api}}
+        - podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: [gramly-partners-api, gramly-partners-worker]
         - podSelector: {matchLabels: {cnpg.io/cluster: gramly-partners-postgres}}
         - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: gramly-partners-staging}}
-          podSelector: {matchLabels: {app.kubernetes.io/name: gramly-partners-staging-api}}
+          podSelector:
+            matchExpressions:
+              - key: app.kubernetes.io/name
+                operator: In
+                values: [gramly-partners-staging-api, gramly-partners-staging-worker]
         - namespaceSelector: {matchLabels: {gramly.tech/partners-restore: 'true'}}
           podSelector: {matchLabels: {app.kubernetes.io/name: partners-restore}}
       ports: [{protocol: TCP, port: 8443}]

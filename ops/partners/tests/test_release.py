@@ -90,6 +90,16 @@ class ReleaseTests(unittest.TestCase):
         database_policy = [d for d in docs if d["metadata"]["name"] == "partners-staging-to-pilot-db"]
         self.assertEqual({d["metadata"]["namespace"] for d in database_policy},
                          {"gramly-partners", "gramly-partners-staging"})
+        media_policy = next(d for d in docs if d["metadata"]["name"] == "partners-staging-to-s3")
+        self.assertEqual(media_policy["spec"]["podSelector"]["matchExpressions"][0]["values"],
+                         ["gramly-partners-staging-api", "gramly-partners-staging-worker"])
+        broker_policy = next(d for d in release.render("production", API, WEB)
+                             if d["kind"] == "NetworkPolicy" and d["metadata"]["name"] == "partners-s3")
+        sources = broker_policy["spec"]["ingress"][0]["from"]
+        self.assertEqual(sources[0]["podSelector"]["matchExpressions"][0]["values"],
+                         ["gramly-partners-api", "gramly-partners-worker"])
+        self.assertEqual(sources[2]["podSelector"]["matchExpressions"][0]["values"],
+                         ["gramly-partners-staging-api", "gramly-partners-staging-worker"])
 
     def test_staging_fixture_tracks_webhook_and_injects_telegram_cooldown(self):
         with stub.LOCK:

@@ -125,9 +125,10 @@ def shared_dependency_network_policy() -> list[dict]:
              }], "ports": [{"protocol": "TCP", "port": 5432}]}]}},
             {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
              "metadata": {"name": "partners-staging-to-s3", "namespace": "gramly-partners-staging"},
-             "spec": {"podSelector": {"matchLabels": {
-                 "app.kubernetes.io/name": "gramly-partners-staging-api",
-             }}, "policyTypes": ["Egress"], "egress": [{"to": [{
+             "spec": {"podSelector": {"matchExpressions": [{
+                 "key": "app.kubernetes.io/name", "operator": "In",
+                 "values": ["gramly-partners-staging-api", "gramly-partners-staging-worker"],
+             }]}, "policyTypes": ["Egress"], "egress": [{"to": [{
                  "namespaceSelector": {"matchLabels": {"kubernetes.io/metadata.name": "gramly-partners"}},
                  "podSelector": {"matchLabels": {"app.kubernetes.io/name": "gramly-partners-s3"}},
              }], "ports": [{"protocol": "TCP", "port": 8443}]}]}}]
