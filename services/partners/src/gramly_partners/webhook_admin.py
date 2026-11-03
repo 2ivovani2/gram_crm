@@ -31,7 +31,7 @@ async def reconcile(settings: Settings, telegram: Telegram, *, apply: bool) -> d
     if apply:
         await telegram.call(settings.interface_bot_token, "setWebhook", {
             "url": expected, "secret_token": settings.interface_webhook_secret,
-            "allowed_updates": ["message", "callback_query"], "max_connections": 10,
+            "allowed_updates": ["message", "callback_query", "pre_checkout_query"], "max_connections": 10,
         })
         await telegram.call(settings.interface_bot_token, "setMyCommands", {"commands": [
             {"command": "start", "description": "GramlyPartners — главное меню"},

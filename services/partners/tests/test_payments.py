@@ -18,7 +18,7 @@ from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from gramly_partners import payments
 from gramly_partners.config import Settings
-from gramly_partners.content_models import BundleAssignment, ContentCycle
+from gramly_partners.content_models import BundleAssignment, ContentCycle, ContentNotification
 from gramly_partners.crypto import TokenKeyring
 from gramly_partners.crypto_pay import CryptoPay, CryptoPayError, webhook_signature_valid
 from gramly_partners.db import build_engine
@@ -313,6 +313,100 @@ async def test_invoice_and_excess_refund_use_central_merchant_only(finance):
         assert await session.scalar(select(func.count(Sale.id))) == 1
 
 
+@pytest.mark.parametrize("excess", [False, True])
+async def test_unknown_stars_refund_alerts_once_after_full_scan_and_reconciles_later(finance, excess):
+    settings, keyring, sessions = finance
+    order = await order_for(finance)
+    await receive(finance, stars_update(order))
+    charge = "charge2" if excess else "charge1"
+    if excess:
+        await receive(finance, stars_update(order, charge))
+    async with sessions() as session:
+        receipt = await session.scalar(select(PaymentReceipt).order_by(PaymentReceipt.id.desc()).limit(1))
+        # The durable unknown state also covers a crash before the refund request was sent.
+        receipt.status, receipt.lease_token = "refund_unknown", "crashed-worker"
+        receipt.lease_until = datetime.now(UTC) - timedelta(seconds=1)
+        await session.commit()
+        receipt_id = receipt.id
+    matched = {"id": charge, "amount": -770, "receiver": {"user": {"id": 303}}}
+    transactions = [{"id": f"other-{index}"} for index in range(100)] + [
+        {**matched, "id": "wrong-charge"}, {**matched, "receiver": {"user": {"id": 404}}},
+        {**matched, "amount": -769}]
+    offsets = []
+    class CentralTelegram:
+        async def call(self, token, method, payload):
+            assert token == settings.interface_bot_token and method == "getStarTransactions"
+            offsets.append(payload["offset"])
+            return {"transactions": transactions[payload["offset"]:payload["offset"] + payload["limit"]]}
+    for page in range(4):
+        before = datetime.now(UTC)
+        assert await payments._stars_receipt_step(sessions, settings, CentralTelegram(), keyring)
+        async with sessions() as session:
+            current = await session.get(PaymentReceipt, receipt_id)
+            assert current.status == "refund_unknown" and current.lease_token is None and current.lease_until is None
+            assert current.reconcile_offset == (100 if page % 2 == 0 else 0)
+            assert await session.scalar(select(func.count(ContentNotification.id))) == (0 if page == 0 else 1)
+            if page % 2:
+                assert current.last_error_code == "refund_unconfirmed"
+                assert before + timedelta(seconds=1800) <= current.due_at <= datetime.now(UTC) + timedelta(seconds=1800)
+                notice = await session.scalar(select(ContentNotification))
+                assert notice.kind == "financial_payment_attention"
+                assert notice.details["resource_id"] == str(receipt_id) and notice.details["is_test"] is False
+            assert (await balance(session, 1, False))["available_usd"] == "7.51"
+            current.due_at = datetime.now(UTC) - timedelta(seconds=1)
+            await session.commit()
+    assert offsets == [0, 100, 0, 100]
+    transactions[:] = [matched]
+    assert await payments._stars_receipt_step(sessions, settings, CentralTelegram(), keyring)
+    async with sessions() as session:
+        current = await session.get(PaymentReceipt, receipt_id)
+        assert current.status == ("excess_refunded" if excess else "refunded")
+        assert current.last_error_code is None
+        assert (await balance(session, 1, False))["available_usd"] == ("7.51" if excess else "0.00")
+        assert await session.scalar(select(func.count(Sale.id))) == 1
+        assert await session.scalar(select(func.count(LedgerEntry.id))) == (1 if excess else 2)
+    assert not await payments._stars_receipt_step(sessions, settings, CentralTelegram(), keyring)
+
+
+@pytest.mark.parametrize("history", [None, {}, {"transactions": None}, {"transactions": "invalid"}, {"transactions": [None]}])
+async def test_unknown_stars_refund_malformed_history_defers_without_complete_scan_notice(finance, history):
+    settings, keyring, sessions = finance
+    order = await order_for(finance)
+    await receive(finance, stars_update(order))
+    async with sessions() as session:
+        receipt = await session.scalar(select(PaymentReceipt))
+        receipt.status = "refund_unknown"
+        await session.commit()
+    class CentralTelegram:
+        async def call(self, token, method, payload):
+            assert method == "getStarTransactions"
+            return history
+    assert await payments._stars_receipt_step(sessions, settings, CentralTelegram(), keyring)
+    async with sessions() as session:
+        current = await session.get(PaymentReceipt, receipt.id)
+        assert current.status == "refund_unknown" and current.last_error_code == "telegram_transactions_invalid"
+        assert current.lease_token is None and current.lease_until is None
+        assert await session.scalar(select(func.count(ContentNotification.id))) == 0
+        assert (await balance(session, 1, False))["available_usd"] == "7.51"
+
+
+async def test_false_stars_refund_result_is_deferred_as_unknown(finance):
+    settings, keyring, sessions = finance
+    order = await order_for(finance)
+    await receive(finance, stars_update(order))
+    await receive(finance, stars_update(order, "extra"))
+    class CentralTelegram:
+        async def call(self, token, method, payload):
+            assert token == settings.interface_bot_token and method == "refundStarPayment"
+            return False
+    assert await payments._stars_receipt_step(sessions, settings, CentralTelegram(), keyring)
+    async with sessions() as session:
+        receipt = await session.scalar(select(PaymentReceipt).order_by(PaymentReceipt.id.desc()).limit(1))
+        assert receipt.status == "refund_unknown" and receipt.last_error_code == "refund_unconfirmed"
+        assert receipt.lease_token is None and receipt.lease_until is None
+        assert (await balance(session, 1, False))["available_usd"] == "7.51"
+
+
 async def test_client_merchant_receipt_cannot_credit_central_order(finance):
     _, _, sessions = finance
     order = await order_for(finance)
@@ -591,7 +685,6 @@ async def test_disabled_new_checkout_still_settles_existing_paid_invoice(finance
 
 
 async def test_capped_retry_and_one_attention_notification_after_eight_failures(finance):
-    from gramly_partners.content_models import ContentNotification
     _, _, sessions = finance
     order = await order_for(finance, "crypto_pay")
     async with sessions() as session:

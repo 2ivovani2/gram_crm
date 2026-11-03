@@ -110,6 +110,22 @@ class ReleaseTests(unittest.TestCase):
         cluster = next(d for d in docs if d["kind"] == "Cluster")
         self.assertEqual(cluster["spec"]["postgresql"]["synchronous"]["dataDurability"], "required")
 
+    def test_migration_pod_has_database_egress_without_runtime_https_access(self):
+        for environment in ("production", "staging"):
+            with self.subTest(environment=environment):
+                docs = release.render(environment, API, WEB, shared_pilot_cluster=True)
+                job = next(d for d in docs if d["kind"] == "Job")
+                labels = job["spec"]["template"]["metadata"]["labels"]
+                policy = next(d["spec"] for d in docs if d["kind"] == "NetworkPolicy"
+                              and d["metadata"]["name"] == "partners-migration-egress")
+                self.assertTrue(all(labels.get(k) == v
+                                    for k, v in policy["podSelector"]["matchLabels"].items()))
+                self.assertEqual(policy["egress"], [{
+                    "to": [{"podSelector": {"matchLabels": {
+                        "cnpg.io/cluster": job["metadata"]["namespace"] + "-postgres"}}}],
+                    "ports": [{"protocol": "TCP", "port": 5432}],
+                }])
+
     def test_replication_readiness_exposes_only_boolean_to_app(self):
         docs = release.render("production", API, WEB)
         cluster = next(d for d in docs if d["kind"] == "Cluster")

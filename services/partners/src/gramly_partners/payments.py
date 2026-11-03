@@ -648,17 +648,23 @@ async def _stars_receipt_step(sessions, settings, telegram, keyring) -> bool:
                 await session.commit()
             confirmed = await telegram.call(token, "refundStarPayment", {
                 "user_id": receipt.buyer_telegram_id, "telegram_payment_charge_id": charge}) is True
+            if not confirmed:
+                raise TelegramError("refund_unconfirmed", retry_after=300)
         else:
             result = await telegram.call(token, "getStarTransactions", {"offset": receipt.reconcile_offset, "limit": 100})
-            transactions = result.get("transactions", []) if isinstance(result, dict) else []
+            transactions = result.get("transactions") if isinstance(result, dict) else None
+            if not isinstance(transactions, list) or any(not isinstance(tx, dict) for tx in transactions):
+                raise TelegramError("telegram_transactions_invalid")
             confirmed = any(isinstance(tx, dict) and tx.get("id") == charge and
                 (tx.get("receiver") or {}).get("user", {}).get("id") == receipt.buyer_telegram_id and
                 abs(tx.get("amount", 0)) == Decimal(receipt.original_amount) for tx in transactions)
+        delay = 300
         async with sessions() as session:
             current = await session.scalar(select(PaymentReceipt).where(PaymentReceipt.id == receipt.id,
                 PaymentReceipt.lease_token == receipt.lease_token).with_for_update())
             if current:
                 if confirmed:
+                    current.last_error_code = None
                     order = await session.scalar(select(PaymentOrder).where(PaymentOrder.id == receipt.order_id).with_for_update())
                     # Only the originally credited charge can reverse the sale. An excess charge has no ledger credit.
                     sale = await session.scalar(select(Sale).where(Sale.order_id == receipt.order_id))
@@ -668,8 +674,18 @@ async def _stars_receipt_step(sessions, settings, telegram, keyring) -> bool:
                         current.status = "excess_refunded"
                 else:
                     current.reconcile_offset = receipt.reconcile_offset + 100 if len(transactions) == 100 else 0
+                    if len(transactions) < 100:
+                        from .content import notify
+                        delay = 1800
+                        current.last_error_code = "refund_unconfirmed"
+                        await notify(session, f"payment:{PaymentReceipt.__tablename__}:{receipt.id}:needs_attention",
+                            "financial_payment_attention",
+                            "Возврат Stars не подтверждён после полной сверки. Проверьте возврат у провайдера; безопасная сверка продолжается.",
+                            {"resource": PaymentReceipt.__tablename__, "resource_id": str(receipt.id),
+                             "error_code": current.last_error_code, "attempts": receipt.attempts,
+                             "is_test": receipt.is_test})
                 current.lease_token = current.lease_until = None
-                current.due_at = now() + timedelta(seconds=300)
+                current.due_at = now() + timedelta(seconds=delay)
                 await session.commit()
     except (TelegramError, CryptoPayError, ValueError) as exc:
         await _defer(sessions, PaymentReceipt, receipt, getattr(exc, "code", "refund_unconfirmed"), 300)

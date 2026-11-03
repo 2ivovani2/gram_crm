@@ -67,8 +67,9 @@ async def claim(sessions: async_sessionmaker[AsyncSession], model: Any, lease_se
             source = func.concat(func.coalesce(Outbox.bot_id, 0), ":", Outbox.chat_id)
             after = (cursors or {}).get("outbox", "")
             query = query.where(or_(Outbox.method.not_in(["sendMessage", "sendPhoto"]), ~blocked))
-            query = query.order_by((Outbox.method != "answerPreCheckoutQuery"), (Outbox.method != "deleteMessage"),
-                                   case((source > after, 0), else_=1), source, model.due_at, model.id)
+            query = query.order_by((Outbox.method != "answerPreCheckoutQuery"),
+                                   case((source > after, 0), else_=1), source,
+                                   (Outbox.method != "deleteMessage"), model.due_at, model.id)
         else:
             if lane:
                 query = query.where(InboxEvent.source_key == "owner" if lane == "owner"

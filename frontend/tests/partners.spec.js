@@ -316,6 +316,39 @@ test("Partners admin lazy-loads separately and catalog preserves title on upload
   );
 });
 
+test("Partners admin resets pagination when switching to a shorter ledger", async ({ page }) => {
+  const livePages = [];
+  await page.route("**/api/admin/v1/**", async (r) => {
+    const url = new URL(r.request().url());
+    if (url.pathname.endsWith("/partners/session"))
+      return r.fulfill({ json: { permissions: ["analytics.view"], is_super_admin: false, ledger_mode: "test" } });
+    if (!url.pathname.endsWith("/partners/payouts")) return r.fulfill({ json: null });
+    const isTest = url.searchParams.get("mode") === "test";
+    const page = Number(url.searchParams.get("page"));
+    if (!isTest) livePages.push(page);
+    const total = isTest ? 26 : 1;
+    const items = Array.from({ length: Math.max(0, Math.min(25, total - (page - 1) * 25)) }, (_, index) => ({
+      id: (page - 1) * 25 + index + 1,
+      amount_usd: "10.00", created_at: "2026-11-03T10:00:00Z", status: "requested", is_test: isTest,
+      recipient_telegram_id: 303, provider: "crypto_pay", original_currency: "USDT",
+      original_amount: null, valuation_kind: isTest ? "test" : "actual_usd", rate_snapshot: {},
+    }));
+    return r.fulfill({ json: { items, total, page, page_size: 25 } });
+  });
+  await page.goto(`${origin}/admin.html`);
+  await page.getByRole("button", { name: /^GramlyPartners/ }).click();
+  await page.getByRole("navigation", { name: "Разделы GramlyPartners" })
+    .getByRole("button", { name: "Выплаты", exact: true }).click();
+  const pagination = page.getByRole("navigation", { name: "Страницы списка" });
+  await pagination.getByRole("button", { name: "Далее", exact: true }).click();
+  await expect(pagination).toContainText("2 / 2");
+  await page.getByRole("combobox", { name: "Учёт", exact: true }).selectOption("live");
+  await expect(pagination).toContainText("1 / 1");
+  await expect(page.locator(".partners-admin-record--payouts")).toHaveCount(1);
+  expect(livePages).toContain(1);
+  expect(livePages.every(page => page === 1)).toBe(true);
+});
+
 test("admin creates a draft with opaque media ID and publishes with revision", async ({
   page,
 }) => {

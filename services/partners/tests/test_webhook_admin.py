@@ -27,6 +27,7 @@ async def test_owner_webhook_requires_explicit_apply_and_never_puts_secret_in_ur
             payload = json.loads(request.content)
             assert settings.interface_webhook_secret not in payload["url"]
             assert payload["secret_token"] == settings.interface_webhook_secret
+            assert payload["allowed_updates"] == ["message", "callback_query", "pre_checkout_query"]
             remote["url"] = payload["url"]
         return httpx.Response(200, json={"ok": True, "result": result})
     async with httpx.AsyncClient(transport=httpx.MockTransport(handler)) as client:

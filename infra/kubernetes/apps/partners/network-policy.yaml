@@ -93,6 +93,17 @@ spec:
 ---
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy
+metadata: {name: partners-migration-egress, namespace: gramly-partners}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: gramly-partners-migrate}}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector: {matchLabels: {cnpg.io/cluster: gramly-partners-postgres}}
+      ports: [{protocol: TCP, port: 5432}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
 metadata: {name: partners-db-ingress, namespace: gramly-partners}
 spec:
   podSelector: {matchLabels: {cnpg.io/cluster: gramly-partners-postgres}}

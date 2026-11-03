@@ -1,4 +1,4 @@
-"""Exercise v1 -> v2 data preservation using a newly created local/CI database only."""
+"""Exercise migration retries and legacy data preservation in a new local/CI database only."""
 import asyncio
 import os
 import subprocess
@@ -31,8 +31,42 @@ async def main():
 
     connection = None
     try:
+        await asyncio.to_thread(migrate, "0001")
+        connection = await asyncpg.connect(urlunsplit(parts))
+        await connection.execute("""INSERT INTO partners_inbox_event
+            (source_key,update_id,actor_telegram_id,payload_ciphertext,status,attempts,due_at,created_at)
+            VALUES ('owner',1,101,'fixture','pending',0,now(),now()),
+                   ('owner',2,101,'fixture','pending',0,now(),now())""")
+        await connection.execute("""INSERT INTO partners_outbox
+            (chat_id,method,payload_ciphertext,status,attempts,due_at,created_at)
+            VALUES (101,'sendMessage','fixture','pending',0,now(),now()),
+                   (101,'sendMessage','fixture','pending',0,now(),now())""")
+        # Simulate interruption after a valid first index and a failed second concurrent build.
+        await connection.execute("""CREATE INDEX CONCURRENTLY partners_owner_pending_order
+            ON partners_inbox_event(actor_telegram_id,id)
+            WHERE source_key='owner' AND status IN ('pending','processing')""")
+        try:
+            await connection.execute("""CREATE UNIQUE INDEX CONCURRENTLY partners_outbox_chat_pending
+                ON partners_outbox(chat_id)""")
+        except asyncpg.UniqueViolationError:
+            pass
+        else:
+            raise AssertionError("Interrupted-index fixture must leave an invalid index")
+        assert await connection.fetchval("""SELECT NOT indisvalid FROM pg_index
+            WHERE indexrelid='partners_outbox_chat_pending'::regclass""")
+        assert await connection.fetchval("SELECT version_num FROM partners_alembic_version") == "0001"
+        await connection.close()
         await asyncio.to_thread(migrate, "0002")
         connection = await asyncpg.connect(urlunsplit(parts))
+        indexes = await connection.fetch("""SELECT c.relname,i.indisvalid,pg_get_indexdef(i.indexrelid) AS definition
+            FROM pg_index i JOIN pg_class c ON c.oid=i.indexrelid
+            WHERE c.relname IN ('partners_owner_pending_order','partners_outbox_chat_pending')""")
+        assert len(indexes) == 2 and all(row["indisvalid"] for row in indexes)
+        definitions = {row["relname"]: row["definition"] for row in indexes}
+        assert "(actor_telegram_id, id)" in definitions["partners_owner_pending_order"]
+        assert "(bot_id, chat_id, id)" in definitions["partners_outbox_chat_pending"]
+        assert await connection.fetchval("SELECT count(*) FROM partners_inbox_event") == 2
+        assert await connection.fetchval("SELECT count(*) FROM partners_outbox") == 2
         now = datetime.now(UTC)
         rows = {
             "partners_owner": {"id": 1, "telegram_id": 101, "username": "legacy", "first_name": "Legacy", "created_at": now},
@@ -80,7 +114,7 @@ async def main():
                 raise AssertionError("Immutable ledger trigger lost during upgrade")
         finally:
             await connection.close()
-        print("Legacy upgrade preserved media, test finances and immutable ledger; live states accepted")
+        print("Interrupted index migration retried; legacy media, test finances and immutable ledger preserved; live states accepted")
     finally:
         if connection is not None and not connection.is_closed():
             await connection.close()

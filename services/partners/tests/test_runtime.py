@@ -266,6 +266,27 @@ async def test_lane_and_source_fairness(runtime):
         assert (await session.get(InboxEvent, second[0])).source_key == "client:2"
 
 
+async def test_outbox_deletion_priority_stays_within_fair_source_turn(runtime):
+    sessions = runtime.state.sessions
+    keys = TokenKeyring.parse(runtime.state.settings.token_encryption_keys)
+    payload = keys.encrypt("{}")
+    own_reply = Outbox(chat_id=101, payload_ciphertext=payload)
+    first_delete = Outbox(chat_id=101, method="deleteMessage", payload_ciphertext=payload)
+    second_delete = Outbox(chat_id=101, method="deleteMessage", payload_ciphertext=payload)
+    other_reply = Outbox(chat_id=202, payload_ciphertext=payload)
+    payment = Outbox(chat_id=999, method="answerPreCheckoutQuery", payload_ciphertext=payload)
+    async with sessions() as session, session.begin():
+        session.add_all([own_reply, first_delete, second_delete, other_reply, payment])
+    cursors = {"outbox": "0:999"}
+    item = await claim(sessions, Outbox, 60, cursors=cursors)
+    assert item[0] == payment.id
+    claimed = []
+    for _ in range(4):
+        item = await claim(sessions, Outbox, 60, lane="normal", cursors=cursors)
+        claimed.append(item[0])
+    assert claimed == [first_delete.id, other_reply.id, second_delete.id, own_reply.id]
+
+
 async def test_cooldown_blocks_later_chat_reply_but_not_other_chats(runtime):
     sessions = runtime.state.sessions
     keys = TokenKeyring.parse(runtime.state.settings.token_encryption_keys)

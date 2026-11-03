@@ -830,7 +830,7 @@ export function ManagementPanel({
     <FAQEditor scope={props.scope} onDirty={onDirty} guard={guard} />
   ) : (
     <>
-      <Records {...props} panel={panel} />
+      <Records key={`${props.scope}:${panel}:${props.mode}`} {...props} panel={panel} />
       {panel === "Продажи" &&
         props.mode === "test" &&
         props.access.is_super_admin && <MockSale {...props} />}
