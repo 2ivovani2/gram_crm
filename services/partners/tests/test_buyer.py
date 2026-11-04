@@ -2,6 +2,7 @@
 import asyncio
 import json
 import os
+from datetime import timedelta
 from urllib.parse import urlsplit
 
 import pytest
@@ -252,9 +253,169 @@ async def test_buyer_checkout_reuses_inbound_order_and_waits_for_verified_paymen
         assert row.status == "pending"
         row.due_at = utcnow()
     assert await payments._invoice_step(sessions, settings, None, gateway, keys)
+    await interact(store, "buyer:buy:crypto_pay:1", number=92)
+    async with sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(PaymentOrder)) == 1
+        assert await session.scalar(select(func.count()).select_from(BuyerGrant)) == 0
+    assert "Оплата подтверждена" in (await messages(store))[-1][1]["text"]
     assert await buyer.tick(sessions, settings, keys)
     async with sessions() as session:
         assert (await session.scalar(select(BuyerGrant))).order_id == orders[0].id
+    async with sessions() as session, session.begin():
+        (await session.scalar(select(BuyerGrant))).revoked_at = utcnow()
+    await interact(store, "buyer:buy:crypto_pay:1", number=93)
+    async with sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(PaymentOrder)) == 2
+
+
+@pytest.mark.parametrize("entry", ["buyer:bundle:1", "buyer:buy:crypto_pay:1"])
+async def test_owned_current_bundle_never_offers_or_creates_another_charge(store, entry):
+    settings, keys, sessions = store
+    await paid_order(store)
+    assert await buyer.tick(sessions, settings, keys)
+    await interact(store, entry, number=91)
+    async with sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(PaymentOrder)) == 1
+    payload = (await messages(store))[-1][1]
+    assert all(not button.get("callback_data", "").startswith("buyer:buy:")
+               for row in payload.get("reply_markup", {}).get("inline_keyboard", []) for button in row)
+    assert (any(button.get("callback_data", "").startswith("buyer:deliver:")
+                for row in payload.get("reply_markup", {}).get("inline_keyboard", []) for button in row)
+            or sum(row.method == "sendVideoNote" for row, _ in await messages(store)) == 2)
+
+
+async def test_distinct_buy_callbacks_reuse_one_active_invoice(store):
+    _, _, sessions = store
+    await interact(store, "buyer:buy:crypto_pay:1", number=101)
+    await interact(store, "buyer:buy:crypto_pay:1", number=102)
+    async with sessions() as session:
+        orders = list(await session.scalars(select(PaymentOrder)))
+        assert len(orders) == 1
+    links = [payload["reply_markup"]["inline_keyboard"][0][0]["callback_data"]
+             for row, payload in await messages(store) if row.method == "sendMessage"]
+    assert links == [f"pay:{orders[0].id}"] * 2
+
+
+@pytest.mark.parametrize("state", ["queued", "pending", "creating", "invoice_unknown"])
+async def test_unresolved_invoice_is_reused_even_after_local_expiry(store, state):
+    _, _, sessions = store
+    await interact(store, "buyer:buy:crypto_pay:1", number=101)
+    async with sessions() as session, session.begin():
+        order = await session.scalar(select(PaymentOrder))
+        order.status, order.expires_at = state, utcnow() - timedelta(hours=1)
+    await interact(store, "buyer:buy:crypto_pay:1", number=102)
+    async with sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(PaymentOrder)) == 1
+    assert (await messages(store))[-1][1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == f"pay:{order.id}"
+
+
+@pytest.mark.parametrize("state", ["expired", "cancelled", "refunded"])
+async def test_known_terminal_order_does_not_permanently_block_new_purchase(store, state):
+    _, _, sessions = store
+    await interact(store, "buyer:buy:crypto_pay:1", number=101)
+    async with sessions() as session, session.begin():
+        (await session.scalar(select(PaymentOrder))).status = state
+    await interact(store, "buyer:buy:crypto_pay:1", number=102)
+    async with sessions() as session:
+        orders = list(await session.scalars(select(PaymentOrder)))
+        assert len(orders) == 2 and sum(order.status == "queued" for order in orders) == 1
+
+
+async def test_concurrent_distinct_buy_callbacks_serialize_before_checking_existing_orders(store, monkeypatch):
+    _, _, sessions = store
+    first_at_create, second_at_instance, release = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    original_create, original_instance = payments.create_order, buyer._instance
+    creates = []
+
+    async def gated_create(*args, **kwargs):
+        creates.append(kwargs["idempotency_key"])
+        if len(creates) == 1:
+            first_at_create.set()
+            await release.wait()
+        return await original_create(*args, **kwargs)
+
+    async def observed_instance(*args, **kwargs):
+        instance = await original_instance(*args, **kwargs)
+        if asyncio.current_task().get_name() == "buyer-second":
+            second_at_instance.set()
+        return instance
+
+    monkeypatch.setattr(payments, "create_order", gated_create)
+    monkeypatch.setattr(buyer, "_instance", observed_instance)
+    first = asyncio.create_task(interact(store, "buyer:buy:crypto_pay:1", number=101), name="buyer-first")
+    second = None
+    try:
+        await asyncio.wait_for(first_at_create.wait(), 2)
+        second = asyncio.create_task(interact(store, "buyer:buy:crypto_pay:1", number=102), name="buyer-second")
+        await asyncio.wait_for(second_at_instance.wait(), 2)
+        release.set()
+        assert all(await asyncio.wait_for(asyncio.gather(first, second), 3))
+    finally:
+        release.set()
+        await asyncio.gather(*[task for task in (first, second) if task is not None], return_exceptions=True)
+    assert len(creates) == 1
+    async with sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(PaymentOrder)) == 1
+
+
+@pytest.mark.parametrize("change", ["revoked", "refunded", "version", "archive", "realm"])
+async def test_invalid_old_entitlement_does_not_open_old_content_or_block_truthful_checkout(store, change):
+    settings, keys, sessions = store
+    order = await paid_order(store)
+    assert await buyer.tick(sessions, settings, keys)
+    async with sessions() as session, session.begin():
+        if change == "revoked":
+            (await session.scalar(select(BuyerGrant))).revoked_at = utcnow()
+        elif change == "refunded":
+            await payments.process_update(session, settings, keys, {"message": {"from": {"id": 303},
+                "refunded_payment": {"invoice_payload": order.id, "currency": "XTR",
+                    "total_amount": int(order.expected_amount), "telegram_payment_charge_id": "charge-303"}}},
+                ingress_is_test=False)
+        elif change == "version":
+            (await session.get(CatalogItem, 1)).publication_version = 2
+            (await session.scalar(select(BundleAssignment))).publication_version = 2
+        elif change == "archive":
+            (await session.get(CatalogItem, 1)).state = "archived"
+        else:
+            settings.payment_environment = "test"
+            settings.crypto_pay_api_base_url = "https://testnet-pay.crypt.bot"
+    await interact(store, "buyer:buy:crypto_pay:1", number=103)
+    async with sessions() as session:
+        orders = list(await session.scalars(select(PaymentOrder)))
+        assert len(orders) == (1 if change == "archive" else 2)
+        fresh = [row for row in orders if row.id != order.id]
+        if fresh:
+            assert fresh[0].status == "queued" and fresh[0].provider == "crypto_pay"
+            assert fresh[0].publication_version == (2 if change == "version" else 1)
+            assert fresh[0].is_test == (change == "realm")
+    assert sum(row.method == "sendVideoNote" for row, _ in await messages(store)) == 1
+    assert "уже куплен" not in (await messages(store))[-1][1]["text"]
+
+
+@pytest.mark.parametrize("change", ["buyer", "realm", "version", "instance"])
+async def test_active_invoice_reuse_never_crosses_buyer_realm_version_or_instance(store, change):
+    settings, _, sessions = store
+    await interact(store, "buyer:buy:crypto_pay:1", number=101)
+    async with sessions() as session, session.begin():
+        if change == "realm":
+            settings.payment_environment = "test"
+            settings.crypto_pay_api_base_url = "https://testnet-pay.crypt.bot"
+        elif change == "version":
+            (await session.get(CatalogItem, 1)).publication_version = 2
+            (await session.scalar(select(BundleAssignment))).publication_version = 2
+        elif change == "instance":
+            (await session.get(ProgramAssignment, 1)).ended_at = utcnow()
+            session.add(ProgramAssignment(id=2, bot_id=1, program_id=1))
+            await session.flush()
+            session.add(ContentCycle(id=2, instance_id=2, cycle_key="activation", boundary_at=utcnow(), target=15))
+            await session.flush()
+            session.add(BundleAssignment(instance_id=2, bundle_id=1, cycle_id=2, publication_version=1))
+    actor = 404 if change == "buyer" else 303
+    await interact(store, "buyer:buy:crypto_pay:1", number=102, actor=actor, chat_id=actor)
+    async with sessions() as session:
+        orders = list(await session.scalars(select(PaymentOrder)))
+        assert len(orders) == 2
+        assert len({(row.buyer_telegram_id, row.is_test, row.publication_version, row.instance_id) for row in orders}) == 2
 
 
 async def test_verified_receipt_consumer_is_atomic_idempotent_and_buyer_bound(store):

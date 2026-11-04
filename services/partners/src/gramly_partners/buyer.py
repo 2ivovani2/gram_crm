@@ -5,6 +5,7 @@ import html
 
 from fastapi import HTTPException
 from sqlalchemy import func, select
+from sqlalchemy import text as sql_text
 from sqlalchemy.dialects.postgresql import insert
 
 from . import content, payments
@@ -89,6 +90,18 @@ async def _grant(session, settings, bot, buyer, grant_id):
         return None
     bundle = await content.assigned_bundle(session, instance.id, grant.bundle_id)
     return grant if bundle and bundle.publication_version == grant.publication_version else None
+
+
+async def _owned_grant(session, settings, bot, instance, buyer, bundle):
+    identifier = await session.scalar(select(BuyerGrant.id).join(
+        PaymentOrder, PaymentOrder.id == BuyerGrant.order_id).join(Sale, Sale.order_id == PaymentOrder.id).where(
+            BuyerGrant.bot_id == bot.id, BuyerGrant.instance_id == instance.id,
+            BuyerGrant.buyer_telegram_id == buyer, BuyerGrant.bundle_id == bundle.id,
+            BuyerGrant.publication_version == bundle.publication_version,
+            BuyerGrant.is_test.is_(settings.payment_environment == "test"), BuyerGrant.revoked_at.is_(None),
+            PaymentOrder.status == "paid", Sale.status == "confirmed")
+        .order_by(BuyerGrant.id.desc()).limit(1))
+    return await _grant(session, settings, bot, buyer, identifier) if identifier else None
 
 
 async def media_for_delivery(session, settings, bot, chat_id, payload) -> Media | None:
@@ -218,12 +231,17 @@ async def handle(session, settings, keyring, event, update) -> bool:
         if not bundle:
             _send(session, keyring, bot.id, buyer, "Комплект недоступен.", _menu())
         else:
+            owned = await _owned_grant(session, settings, bot, instance, buyer, bundle)
             can_pay = payments.enabled(settings, "crypto_pay")
-            buttons = [[_button("Crypto Pay", f"buyer:buy:crypto_pay:{bundle.id}")]] if can_pay and bundle.price_cents else []
+            buttons = []
+            if owned:
+                buttons = [[_button("Открыть покупку", f"buyer:deliver:{owned.id}")]]
+            elif can_pay and bundle.price_cents:
+                buttons = [[_button("Crypto Pay", f"buyer:buy:crypto_pay:{bundle.id}")]]
             value = f"<b>{html.escape(bundle.title[:100])}</b>\n\n{html.escape(bundle.description[:400])}\n\n"
-            value += (f"Цена комплекта: {payments.usd(bundle.price_cents)} USD."
+            value += ("Комплект уже куплен." if owned else f"Цена комплекта: {payments.usd(bundle.price_cents)} USD."
                       if bundle.price_cents else "Цена пока не задана; покупка недоступна.")
-            if not can_pay:
+            if not owned and not can_pay:
                 value += "\nПриём оплаты пока не настроен."
             buttons.append([_button("Каталог", "buyer:catalog")])
             _send(session, keyring, bot.id, buyer, value, {"inline_keyboard": buttons})
@@ -232,8 +250,38 @@ async def handle(session, settings, keyring, event, update) -> bool:
         if parts[2] != "crypto_pay" or not bundle_id:
             _send(session, keyring, bot.id, buyer, "Способ оплаты недоступен.", _menu())
         else:
+            # Serialize entitlement/order checks with create_order and lifecycle changes on this bot.
+            await session.execute(sql_text("SET LOCAL lock_timeout='2s'"))
+            await session.refresh(bot, with_for_update=True)
+            instance = await _instance(session, bot)
+            if not instance:
+                return False
+            bundle = await content.assigned_bundle(session, instance.id, bundle_id)
+            if not bundle:
+                _send(session, keyring, bot.id, buyer, "Комплект сейчас недоступен для покупки.", _menu())
+                return True
+            owned = await _owned_grant(session, settings, bot, instance, buyer, bundle)
+            if owned:
+                await _deliver(session, settings, keyring, bot, buyer, owned.id)
+                _send(session, keyring, bot.id, buyer, "Комплект уже куплен. Покупка доступна в «Мои покупки».", _menu())
+                return True
+            # Local expiry cannot resolve an ambiguous provider outcome: reconciliation owns terminal status.
+            previous = await session.scalar(select(PaymentOrder).where(
+                PaymentOrder.bot_id == bot.id, PaymentOrder.instance_id == instance.id,
+                PaymentOrder.buyer_telegram_id == buyer, PaymentOrder.bundle_id == bundle.id,
+                PaymentOrder.publication_version == bundle.publication_version,
+                PaymentOrder.is_test.is_(settings.payment_environment == "test"), PaymentOrder.provider == "crypto_pay",
+                (PaymentOrder.status.in_(("queued", "pending", "creating", "invoice_unknown"))
+                 | ((PaymentOrder.status == "paid") & ~select(BuyerGrant.id).where(
+                     BuyerGrant.order_id == PaymentOrder.id, BuyerGrant.revoked_at.is_not(None)).exists())))
+                .order_by(PaymentOrder.created_at.desc(), PaymentOrder.id).limit(1))
+            if previous and previous.status == "paid":
+                value = ("Оплата подтверждена. Выдача готовится; откройте «Мои покупки»."
+                         if await _paid_sale(session, previous) else "Состояние оплаты требует проверки. Обратитесь в поддержку.")
+                _send(session, keyring, bot.id, buyer, value, _menu())
+                return True
             try:
-                order = await payments.create_order(session, bot_id=bot.id, buyer_telegram_id=buyer,
+                order = previous or await payments.create_order(session, bot_id=bot.id, buyer_telegram_id=buyer,
                     bundle_id=bundle_id, provider=parts[2], settings=settings,
                     idempotency_key=f"buyer:{instance.id}:{event.update_id}",
                     buyer_username=str(sender.get("username") or ""))
