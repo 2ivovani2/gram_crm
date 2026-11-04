@@ -1,5 +1,13 @@
 # GramlyPartners: изолированный выпуск
 
+> Статус ниже относится к подготовке 02.11.2026. Production и три новых узла уже
+> запущены; прежний purchase blocker не актуален. Текущие результаты:
+> [прогресс](../../docs/gramlypartners-progress.md),
+> [резервы и общий SLO Hello/Partners](../../docs/welcome/business-performance-2026-11-04.md).
+> Перед новым выпуском применить общие PriorityClass из
+> `infra/kubernetes/platform/scheduling/priorities.yaml`; изменения БД/CI проводить
+> отдельно от прикладного rollout. Не повторять provisioning по старому статусу.
+
 Фактическая подготовка 04.11.2026: три новых approved/Ready узла созданы. Приватный S3 gateway 2/2 и внутренние TLS-сертификаты Ready; три отдельных bucket находятся в существующей Vultr S3-подписке. Новая CNPG-пара 2/2 использует ровно два 20Gi retained PVC. Required synchronous replication, отдельные production/staging роли и логические БД, первый physical base backup и WAL archive проверены. Публичное приложение, physical restore/WAL replay, failure/load gates и image promotion требуют отдельных проверок; готовность инфраструктуры не заменяет эти gates. Partners не включён в общий production overlay Hello.
 
 ## Согласованная ёмкость и стоимость

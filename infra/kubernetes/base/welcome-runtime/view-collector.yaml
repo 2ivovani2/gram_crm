@@ -15,6 +15,7 @@ spec:
       template:
         spec:
           restartPolicy: Never
+          priorityClassName: gramly-background
           automountServiceAccountToken: false
           imagePullSecrets: [{name: gramly-welcome-registry}]
           securityContext: {runAsNonRoot: true, runAsUser: 10001, runAsGroup: 10001, seccompProfile: {type: RuntimeDefault}}

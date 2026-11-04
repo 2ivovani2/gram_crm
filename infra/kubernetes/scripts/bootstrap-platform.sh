@@ -13,6 +13,7 @@ kubectl apply --server-side -f \
   "https://github.com/kubernetes-sigs/gateway-api/releases/download/${GATEWAY_API_VERSION}/standard-install.yaml"
 
 kubectl apply -f "$infra_dir/namespaces/namespaces.yaml"
+kubectl apply -f "$infra_dir/platform/scheduling/priorities.yaml"
 
 helm upgrade --install metrics-server metrics-server/metrics-server \
   --version "$METRICS_SERVER_CHART_VERSION" \

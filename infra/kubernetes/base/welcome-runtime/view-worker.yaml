@@ -10,6 +10,7 @@ spec:
   template:
     metadata: {labels: {app.kubernetes.io/name: gramly-welcome-worker-view}}
     spec:
+      priorityClassName: gramly-background
       automountServiceAccountToken: false
       imagePullSecrets: [{name: gramly-welcome-registry}]
       terminationGracePeriodSeconds: 900

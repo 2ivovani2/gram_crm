@@ -1,0 +1,15 @@
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: {name: gramly-business-critical}
+value: 1000
+globalDefault: false
+preemptionPolicy: Never
+description: Equal scheduling priority for Hello and Partners interactive, delivery and database workloads.
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata: {name: gramly-background}
+value: -1000
+globalDefault: false
+preemptionPolicy: Never
+description: Background scans, maintenance and CI wait behind both products without evicting running pods.

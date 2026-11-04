@@ -127,7 +127,12 @@ class ObjectStorage:
         probe = await s3_circuit.enter()
         try:
             async with _storage_bulkhead:
-                await asyncio.to_thread(self._delete_many, keys)
+                deletion = asyncio.create_task(asyncio.to_thread(self._delete_many, keys))
+                try:
+                    await asyncio.shield(deletion)
+                except BaseException:
+                    await asyncio.gather(deletion, return_exceptions=True)
+                    raise
         except ObjectStorageError:
             await s3_circuit.failure(probe)
             raise
@@ -139,15 +144,21 @@ class ObjectStorage:
 
     @asynccontextmanager
     async def materialize(self, media: StoredMedia) -> AsyncIterator[Path]:
+        probe = await s3_circuit.enter()
         suffix = PurePath(media.original_name or "media.bin").suffix[:16]
         descriptor, raw_path = tempfile.mkstemp(prefix="welcome-", suffix=suffix, dir="/tmp")
         os.close(descriptor)
         path = Path(raw_path)
-        probe = await s3_circuit.enter()
         try:
             try:
                 async with _storage_bulkhead:
-                    await asyncio.to_thread(self._download, media, path)
+                    download = asyncio.create_task(asyncio.to_thread(self._download, media, path))
+                    try:
+                        await asyncio.shield(download)
+                    except BaseException:
+                        # A cancelled thread keeps writing; retain its slot and file until it exits.
+                        await asyncio.gather(download, return_exceptions=True)
+                        raise
             except ObjectStorageError:
                 await s3_circuit.failure(probe)
                 raise

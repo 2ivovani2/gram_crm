@@ -60,7 +60,7 @@ spec:
           labels: {severity: warning}
           annotations: {summary: "GramlyPartners durable queue has waited over a minute"}
         - alert: GramlyPartnersWorkerMissing
-          expr: absent(partners_worker_heartbeat_timestamp_seconds{namespace="gramly-partners"}) or (time() - max(partners_worker_heartbeat_timestamp_seconds{namespace="gramly-partners"}) > 90)
+          expr: absent(partners_worker_heartbeat_timestamp_seconds{namespace="gramly-partners"}) or (time() - partners_worker_heartbeat_timestamp_seconds{namespace="gramly-partners"} > 90)
           for: 2m
           labels: {severity: critical}
           annotations: {summary: "GramlyPartners worker heartbeat is missing or stale"}

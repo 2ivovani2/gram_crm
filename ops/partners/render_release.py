@@ -60,6 +60,8 @@ def render(environment: str, api_image: str, web_image: str, *, shared_pilot_clu
                 and d["metadata"].get("labels", {}).get("app.kubernetes.io/component") != "s3-broker"]
     for doc in docs:
         if doc["kind"] == "Deployment":
+            if environment == "staging":
+                doc["spec"]["template"]["spec"]["priorityClassName"] = "gramly-partners-staging-background"
             for container in doc["spec"]["template"]["spec"]["containers"]:
                 if container["name"] in {"api", "worker", "web"}:
                     container["image"] = web_image if container["name"] == "web" else api_image

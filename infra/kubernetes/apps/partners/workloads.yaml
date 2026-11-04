@@ -45,7 +45,7 @@ spec:
     spec:
       automountServiceAccountToken: false
       imagePullSecrets: [{name: gramly-partners-dockerhub}]
-      priorityClassName: gramly-partners-background
+      priorityClassName: gramly-business-critical
       nodeSelector:
         gramly.tech/partners-capacity: approved
       terminationGracePeriodSeconds: 90
@@ -174,7 +174,7 @@ spec:
     spec:
       automountServiceAccountToken: false
       imagePullSecrets: [{name: gramly-partners-dockerhub}]
-      priorityClassName: gramly-partners-background
+      priorityClassName: gramly-business-critical
       nodeSelector:
         gramly.tech/partners-capacity: approved
       terminationGracePeriodSeconds: 90
@@ -201,7 +201,7 @@ spec:
           readOnlyRootFilesystem: true
         resources:
           requests:
-            cpu: 100m
+            cpu: 200m
             memory: 256Mi
           limits:
             cpu: 500m
@@ -299,7 +299,7 @@ spec:
     spec:
       automountServiceAccountToken: false
       imagePullSecrets: [{name: gramly-partners-dockerhub}]
-      priorityClassName: gramly-partners-background
+      priorityClassName: gramly-business-critical
       nodeSelector:
         gramly.tech/partners-capacity: approved
       terminationGracePeriodSeconds: 30

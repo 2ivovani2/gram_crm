@@ -139,6 +139,8 @@ class ReleaseTests(unittest.TestCase):
                              for d in docs))
         self.assertFalse(any(d["kind"] in {"Cluster", "ObjectStore", "ScheduledBackup", "PersistentVolumeClaim"}
                              for d in docs))
+        self.assertTrue(all(d["spec"]["template"]["spec"]["priorityClassName"] ==
+                            "gramly-partners-staging-background" for d in docs if d["kind"] == "Deployment"))
         quota = next(d for d in docs if d["kind"] == "ResourceQuota")
         self.assertEqual(quota["spec"]["hard"]["persistentvolumeclaims"], "0")
         for d in docs:
