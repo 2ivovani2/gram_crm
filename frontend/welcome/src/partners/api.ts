@@ -223,11 +223,15 @@ export async function partnersApi<T>(
     );
     if (!response.ok) {
       const body = await response.json().catch(() => ({}));
+      if (admin && response.status === 403 && path !== "/session") window.dispatchEvent(new Event("gramly:partners-admin-expired"));
+      if (!admin && response.status === 403 && body.detail?.code === "required_channel") {
+        window.dispatchEvent(new CustomEvent("gramly:partners-gate", {detail:body.detail}));
+      }
       throw new PartnersError(
         response.status,
         typeof body.detail === "string"
           ? body.detail
-          : `Запрос не выполнен (${response.status})`,
+          : body.detail?.message || `Запрос не выполнен (${response.status})`,
       );
     }
     return response.status === 204 ? ({} as T) : await response.json();
@@ -301,14 +305,6 @@ export type TeamNotification = {
   created_at: string;
   message: string;
   details: Record<string, unknown>;
-};
-export type TeamMember = {
-  telegram_id: number;
-  sso_username: string | null;
-  permissions: string[];
-  active: boolean;
-  revision: number;
-  is_super_admin: boolean;
 };
 export type FinanceSettings = {
   revision: number;

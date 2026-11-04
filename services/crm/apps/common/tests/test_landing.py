@@ -24,7 +24,7 @@ def test_landing_promotes_hello_and_view_bots(client):
     assert response.context["view_bot_username"] == "gramly_view_bot"
     assert b"https://t.me/gramly_welcome_bot" in response.content
     assert b"https://t.me/gramly_view_bot?start=from_landing" in response.content
-    assert "Gramly — приветствия и аналитика Telegram-каналов" in response.content.decode()
+    assert "Gramly — Hello, Partners и View для Telegram" in response.content.decode()
 
 
 def test_landing_presents_hello_and_view_without_public_crm_access(client):
@@ -34,8 +34,8 @@ def test_landing_presents_hello_and_view_without_public_crm_access(client):
     assert "Понимайте канал" in content
     assert "GRAMLY HELLO" in content
     assert "GRAMLY VIEW" in content
-    assert "Настроить Hello" in content
-    assert "Анализировать канал" in content
+    assert "Встречать читателей" in content
+    assert "Измерять результат" in content
     assert "Максимальный охват поста" in content
     assert "CRM" not in content
     assert "Защищено · SSO" not in content
@@ -93,7 +93,7 @@ def test_private_access_gate_is_disabled_for_crm_runtime(client):
     response = client.get("/", HTTP_HOST="crm.gramly.tech")
 
     assert response.status_code == 200
-    assert "Gramly — приветствия и аналитика Telegram-каналов" in response.content.decode()
+    assert "Gramly — Hello, Partners и View для Telegram" in response.content.decode()
 
 
 @override_settings(DEBUG=False, ALLOWED_HOSTS=["gramly.tech"])
@@ -117,7 +117,7 @@ def test_public_surface_keeps_landing_available(client):
     response = client.get("/", HTTP_HOST="gramly.tech")
 
     assert response.status_code == 200
-    assert "Gramly — приветствия и аналитика Telegram-каналов" in response.content.decode()
+    assert "Gramly — Hello, Partners и View для Telegram" in response.content.decode()
 
 
 def test_landing_prices_are_available_without_javascript(client, monkeypatch):
@@ -156,11 +156,11 @@ def test_landing_keeps_two_animated_mascots_and_current_message_limits(client):
     assert content.count("data-brand-stage") == 2
     assert content.count("data-mascot-animation") == 2
     assert content.count("brand/crocosaurus-wave.json") == 2
-    assert "Встречайте <br>новых читателей" in content
+    assert "Ваш канал." in content
     assert "до 20 на Business и Business+" in content
     assert "до 10 на Business" not in content
-    assert 'data-component="hero-with-cards"' in content
-    assert content.count("data-hero-card") == 3
+    assert 'data-ecosystem-demo' in content
+    assert content.count('<a class="m-product-launcher') == 3
 
 
 @override_settings(GRAMLY_PARTNERS_BOT_USERNAME="@gramly_partners_test_bot")

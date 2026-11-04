@@ -102,3 +102,30 @@ example?.querySelectorAll("[data-example-step]").forEach((button) => {
     example.querySelector("[data-example-caption]").textContent = values[3];
   });
 });
+
+// These product examples are local illustrations, never Telegram/API mutations.
+const stage = document.querySelector("[data-ecosystem-demo]");
+const demoTabs = [...(stage?.querySelectorAll("[data-ecosystem-tab]") || [])];
+const selectDemo = (tab) => {
+  demoTabs.forEach(item => { const selected = item === tab; item.setAttribute("aria-selected", String(selected)); item.tabIndex = selected ? 0 : -1; });
+  stage.querySelectorAll("[data-ecosystem-panel]").forEach(panel => { panel.hidden = panel.dataset.ecosystemPanel !== tab.dataset.ecosystemTab; });
+};
+demoTabs.forEach((tab,index) => {
+  tab.addEventListener("click", () => selectDemo(tab));
+  tab.addEventListener("keydown", event => {
+    if (!["ArrowLeft","ArrowRight","Home","End"].includes(event.key)) return;
+    event.preventDefault(); const next = event.key === "Home" ? 0 : event.key === "End" ? demoTabs.length - 1 : (index + (event.key === "ArrowRight" ? 1 : -1) + demoTabs.length) % demoTabs.length;
+    selectDemo(demoTabs[next]); demoTabs[next].focus();
+  });
+});
+stage?.querySelector("[data-demo-name]")?.addEventListener("input", event => { stage.querySelector("[data-demo-reader]").textContent = event.target.value.trim() || "друг"; });
+stage?.querySelectorAll("[data-demo-partners]").forEach(button => button.addEventListener("click", () => {
+  stage.querySelectorAll("[data-demo-partners]").forEach(item => item.setAttribute("aria-pressed",String(item === button)));
+  stage.querySelectorAll("[data-demo-partners-view]").forEach(panel => panel.hidden = panel.dataset.demoPartnersView !== button.dataset.demoPartners);
+}));
+stage?.querySelectorAll("[data-demo-period]").forEach(button => button.addEventListener("click", () => {
+  stage.querySelectorAll("[data-demo-period]").forEach(item => item.setAttribute("aria-pressed",String(item === button)));
+  stage.querySelector("[data-demo-view-period]").textContent = button.textContent;
+  stage.querySelector("[data-demo-view-value]").textContent = {24:"5 840",48:"8 460",72:"10 920"}[button.dataset.demoPeriod];
+  stage.querySelectorAll(".ecosystem-report__bars i").forEach((bar,index) => bar.style.setProperty("--bar",`${28 + index * 9 + Number(button.dataset.demoPeriod) / 4}%`));
+}));

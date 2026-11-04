@@ -4,9 +4,9 @@ test.describe("Gramly public welcome experience", () => {
   test("landing explains the welcome product and has no CRM entry points", async ({ page }) => {
     await page.goto("/", { waitUntil: "domcontentloaded" });
 
-    await expect(page.getByRole("heading", { level: 1 })).toContainText("Встречайте новых читателей");
-    await expect(page.getByRole("link", { name: /Настроить Hello/ })).toBeVisible();
-    await expect(page.locator(".m-message--hero")).toContainText("Мария");
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("Ваш канал.");
+    await expect(page.getByRole("link", { name: /Встречать читателей/ })).toBeVisible();
+    await expect(page.locator(".ecosystem-message")).toContainText("Мария");
     await expect(page.getByRole("heading", { name: "Business", exact: true })).toBeVisible();
     await expect(page.getByRole("link", { name: /CRM/i })).toHaveCount(0);
     const overflow = await page.evaluate(
@@ -41,8 +41,8 @@ test.describe("Gramly public welcome experience", () => {
     const context = await browser.newContext({ javaScriptEnabled: false });
     const page = await context.newPage();
     await page.goto("/", { waitUntil: "domcontentloaded" });
-    await expect(page.getByRole("heading", { level: 1 })).toContainText("Встречайте новых читателей");
-    await expect(page.locator(".m-mascot").first()).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("Ваш канал.");
+    await expect(page.locator(".m-ecosystem__mascot").first()).toBeVisible();
     await expect(page.getByText("Аналитика канала — $0.")).toBeVisible();
     await context.close();
   });
@@ -112,11 +112,11 @@ test("landing sample steps are keyboard accessible and never navigate away", asy
 test("both Telegram stickers animate, pause offscreen and keep their own reserved area", async ({ page }) => {
   await page.emulateMedia({ reducedMotion: "no-preference" });
   await page.goto("/");
-  const hero = page.locator(".m-mascot--hero [data-mascot-animation]");
+  const hero = page.locator(".m-ecosystem__mascot [data-mascot-animation]");
   const final = page.locator(".m-mascot--final [data-mascot-animation]");
   await expect(hero.locator("svg")).toBeVisible();
   await expect(page.locator(".m-mascot--final [data-mascot-poster]")).toBeVisible();
-  const changingShape = '.m-mascot--hero svg [transform]';
+  const changingShape = '.m-ecosystem__mascot svg [transform]';
   const frames = await page.evaluate(async (selector) => {
     const frame = () => [...document.querySelectorAll(selector)].map(n => n.getAttribute("transform")).join("|");
     const first = frame();

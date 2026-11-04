@@ -2,7 +2,7 @@ import {test,expect} from '@playwright/test';
 test.skip(!process.env.WELCOME_CATALOG_TEST_URL,'Local Welcome server required');
 
 for(const width of [390,430,1440]){
-test(`all admins can read View accounts without operator controls ${width}`,async({page})=>{
+test(`all admins can read View accounts without operator controls ${width}`,async({page},testInfo)=>{
   await page.setViewportSize({width,height:932});
   await page.route('**/api/admin/v1/**',route=>route.fulfill({json:route.request().url().includes('/view/accounts')?{
     can_manage:false,healthy:3,minimum:3,available:true,api_configured:true,
@@ -14,10 +14,10 @@ test(`all admins can read View accounts without operator controls ${width}`,asyn
   await expect(page.getByRole('button',{name:'Проверить сейчас'})).toHaveCount(0);
   await expect(page.getByRole('button',{name:'Отключить',exact:true})).toHaveCount(0);
   await expect(page.getByLabel('Выбрать файлы')).toHaveCount(0);
-  if(width===1440)await page.screenshot({path:'/tmp/gramly-view-admin-readonly.png',fullPage:true});
+  if(width===1440)await page.screenshot({path:testInfo.outputPath('gramly-view-admin-readonly.png'),fullPage:true});
 });
 
-test(`invoice loading failure is not an empty ledger and retry restores paid invoice ${width}`,async({page})=>{
+test(`invoice loading failure is not an empty ledger and retry restores paid invoice ${width}`,async({page},testInfo)=>{
   let fail=true;
   await page.setViewportSize({width,height:932});
   await page.route('**/api/admin/v1/**',async route=>{

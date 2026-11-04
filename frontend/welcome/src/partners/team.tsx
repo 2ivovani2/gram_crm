@@ -1,3 +1,5 @@
+import {useUrlState,updateUrl} from "../url-state";
+import {RecordFilters} from "./record-filters";
 import React, { useEffect, useRef, useState } from "react";
 import { Button, Card } from "@santi020k/lumen-react";
 import {
@@ -13,7 +15,6 @@ import {
   Media,
   Page,
   TeamAccess,
-  TeamMember,
   TeamNotification,
   usd,
 } from "./api";
@@ -27,31 +28,15 @@ import {
   useResource,
 } from "./shared";
 
-export const permissions: Array<[string, string]> = [
-  ["content.view", "Просмотр комплектов и назначений"],
-  ["content.edit", "Создание и редактирование комплектов"],
-  ["content.publish", "Публикация комплектов"],
-  ["content.archive", "Архивирование комплектов"],
-  ["content.delete", "Удаление комплектов"],
-  ["pricing.manage", "Изменение цен комплектов"],
-  ["bots.manage", "Управление ботами"],
-  ["analytics.view", "Просмотр аналитики"],
-  ["payouts.manage", "Управление выплатами"],
-  ["programs.manage", "Управление программами"],
-  ["texts.manage", "Тексты и FAQ"],
-  ["access.manage", "Сотрудники и их права"],
-];
 export type TeamPanelName =
   | "Комплекты"
   | "Назначения"
   | "Уведомления"
-  | "Сотрудники"
   | "Расчёты";
 export const teamPanels: Array<[TeamPanelName, string]> = [
   ["Комплекты", "content.view"],
   ["Назначения", "content.view"],
   ["Уведомления", "content.view"],
-  ["Сотрудники", "access.manage"],
   ["Расчёты", "pricing.manage"],
 ];
 type PanelProps = {
@@ -116,7 +101,9 @@ function ConflictRefresh({
 }
 
 export function Bundles({ scope, access, onDirty }: PanelProps) {
-  const [page, setPage] = useState(1),
+  const [page, setPage] = useUrlState<number>("partners_catalog_page",1),
+    [q] = useUrlState<string>("partners_catalog_q",""),
+    [status] = useUrlState<string>("partners_catalog_status","all"),
     [creating, setCreating] = useState(false),
     [title, setTitle] = useState(""),
     [description, setDescription] = useState(""),
@@ -130,7 +117,7 @@ export function Bundles({ scope, access, onDirty }: PanelProps) {
     [reason, setReason] = useState(""),
     [price, setPrice] = useState("");
   const input = useRef<HTMLInputElement>(null);
-  const r = useResource<Page<Content>>(`/catalog?page=${page}`, scope),
+  const r = useResource<Page<Content>>(`/catalog?${new URLSearchParams({page:String(page),q,status})}`, scope),
     upload = useMutation(scope),
     mutation = useMutation(scope);
   const can = (p: string) => allowed(access, p),
@@ -197,6 +184,7 @@ export function Bundles({ scope, access, onDirty }: PanelProps) {
           )}
         </div>
       </div>
+      <RecordFilters key={q+status} path="catalog" dates={false} selection={{q,status,from:"",to:""}}/>
       {creating && can("content.edit") && (
         <form
           noValidate
@@ -338,7 +326,7 @@ export function Bundles({ scope, access, onDirty }: PanelProps) {
           </div>
         </form>
       )}
-      {r.busy ? (
+      {r.busy&&!r.data ? (
         <Loading />
       ) : r.error ? (
         <ErrorNotice error={r.error} retry={r.reload} />
@@ -548,9 +536,9 @@ export function Bundles({ scope, access, onDirty }: PanelProps) {
 }
 
 function Assignments({ scope }: PanelProps) {
-  const [page, setPage] = useState(1),
-    [cyclePage, setCyclePage] = useState(1),
-    [bot, setBot] = useState(""),
+  const [page, setPage] = useUrlState<number>("partners_assignments_page",1),
+    [cyclePage, setCyclePage] = useUrlState<number>("partners_cycles_page",1),
+    [bot, setBot] = useUrlState<string>("partners_assignments_bot",""),
     [draft, setDraft] = useState("");
   const suffix = bot ? `&bot_id=${bot}` : "";
   const [rosterPage, setRosterPage] = useState(1),
@@ -729,9 +717,9 @@ function Assignments({ scope }: PanelProps) {
   );
 }
 function Notifications({ scope }: PanelProps) {
-  const [page, setPage] = useState(1);
+  const [page, setPage] = useUrlState<number>("partners_notifications_page",1),[q]=useUrlState<string>("partners_notifications_q",""),[from]=useUrlState<string>("partners_notifications_from",""),[to]=useUrlState<string>("partners_notifications_to","");
   const r = useResource<Page<TeamNotification>>(
-    `/notifications?page=${page}`,
+    `/notifications?${new URLSearchParams({page:String(page),q,...(from?{date_from:from}:{}),...(to?{date_to:to}:{})})}`,
     scope,
   );
   return (
@@ -742,7 +730,8 @@ function Notifications({ scope }: PanelProps) {
           Обновить
         </Button>
       </div>
-      {r.busy ? (
+      <RecordFilters key={q+from+to} path="notifications" selection={{q,status:"all",from,to}} />
+      {r.busy&&!r.data ? (
         <Loading />
       ) : r.error ? (
         <ErrorNotice error={r.error} retry={r.reload} />
@@ -787,198 +776,12 @@ function Notifications({ scope }: PanelProps) {
     </>
   );
 }
-function Members({ scope, onAccessRefresh }: PanelProps) {
-  const r = useResource<{ items: TeamMember[] }>("/members", scope),
-    m = useMutation(scope);
-  const [edit, setEdit] = useState<TeamMember | null>(null),
-    [id, setId] = useState(""),
-    [reason, setReason] = useState("");
-  const open = (row?: TeamMember) => {
-    setEdit(
-      row
-        ? { ...row, permissions: [...row.permissions] }
-        : {
-            telegram_id: 0,
-            sso_username: "",
-            permissions: [],
-            active: true,
-            revision: 0,
-            is_super_admin: false,
-          },
-    );
-    setId(row ? String(row.telegram_id) : "");
-    setReason("");
-    m.clear();
-  };
-  return (
-    <>
-      <div className="partners-section-heading">
-        <div>
-          <h2>Сотрудники</h2>
-          <small>
-            Только явно назначенные права. SSO-вход сам по себе доступа не даёт.
-          </small>
-        </div>
-        <Button onClick={() => open()}>Добавить сотрудника</Button>
-      </div>
-      {r.busy ? (
-        <Loading />
-      ) : r.error ? (
-        <ErrorNotice error={r.error} retry={r.reload} />
-      ) : (
-        r.data && (
-          <div className="partners-member-list">
-            {r.data.items.map((x) => (
-              <Card key={x.telegram_id}>
-                <div className="partners-section-heading">
-                  <div>
-                    <h3>Telegram {x.telegram_id}</h3>
-                    <small>
-                      {x.sso_username
-                        ? `SSO: ${x.sso_username}`
-                        : "SSO не привязан"}{" "}
-                      · {x.active ? "Доступ включён" : "Доступ выключен"}
-                    </small>
-                  </div>
-                  {x.is_super_admin ? (
-                    <b>Защищённый администратор</b>
-                  ) : (
-                    <Button variant="outline" onClick={() => open(x)}>
-                      Изменить права
-                    </Button>
-                  )}
-                </div>
-                <p>
-                  {x.is_super_admin
-                    ? "Все права"
-                    : x.permissions
-                        .map(
-                          (p) =>
-                            permissions.find(([key]) => key === p)?.[1] || p,
-                        )
-                        .join(" · ") || "Права не назначены"}
-                </p>
-              </Card>
-            ))}
-          </div>
-        )
-      )}
-      {edit && !edit.is_super_admin && (
-        <Confirm
-          title={
-            edit.revision
-              ? "Изменить права сотрудника?"
-              : "Добавить сотрудника?"
-          }
-          busy={m.busy}
-          disabled={
-            !/^\d+$/.test(id) ||
-            !Number.isSafeInteger(Number(id)) ||
-            Number(id) <= 0 ||
-            !reason.trim()
-          }
-          onCancel={() => setEdit(null)}
-          onConfirm={async () => {
-            const result = await m.run(
-              `/members/${id}`,
-              {
-                sso_username: edit.sso_username?.trim() || null,
-                permissions: edit.permissions,
-                active: edit.active,
-                revision: edit.revision,
-                reason,
-              },
-              "PUT",
-            );
-            if (result) {
-              setEdit(null);
-              onAccessRefresh ? onAccessRefresh() : r.reload();
-            }
-          }}
-        >
-          <div className="partners-team-form">
-            <label>
-              Telegram ID
-              <input
-                required
-                aria-invalid={
-                  id !== "" &&
-                  (!Number.isSafeInteger(Number(id)) || Number(id) <= 0)
-                }
-                inputMode="numeric"
-                disabled={edit.revision !== 0}
-                value={id}
-                onChange={(e) => setId(e.target.value.replace(/\D/g, ""))}
-              />
-            </label>
-            <label>
-              Логин SSO, необязательно
-              <input
-                value={edit.sso_username || ""}
-                onChange={(e) =>
-                  setEdit({ ...edit, sso_username: e.target.value })
-                }
-              />
-            </label>
-            <label className="partners-check">
-              <input
-                type="checkbox"
-                checked={edit.active}
-                onChange={(e) => setEdit({ ...edit, active: e.target.checked })}
-              />
-              Доступ включён
-            </label>
-            <fieldset className="partners-permissions">
-              <legend>Индивидуальные права</legend>
-              {permissions.map(([key, label]) => (
-                <label className="partners-check" key={key}>
-                  <input
-                    type="checkbox"
-                    checked={edit.permissions.includes(key)}
-                    onChange={(e) =>
-                      setEdit({
-                        ...edit,
-                        permissions: e.target.checked
-                          ? [...edit.permissions, key]
-                          : edit.permissions.filter((p) => p !== key),
-                      })
-                    }
-                  />
-                  {label}
-                </label>
-              ))}
-            </fieldset>
-            <small>
-              Для работы с комплектами нужен просмотр; создание, цены и
-              публикация назначаются отдельно.
-            </small>
-            <label>
-              Причина
-              <input
-                required
-                value={reason}
-                onChange={(e) => setReason(e.target.value)}
-              />
-            </label>
-            <ConflictRefresh
-              error={m.error}
-              reload={() => {
-                setEdit(null);
-                onAccessRefresh ? onAccessRefresh() : r.reload();
-              }}
-            />
-          </div>
-        </Confirm>
-      )}
-    </>
-  );
-}
 function Settings({ scope }: PanelProps) {
   const r = useResource<FinanceSettings>("/settings", scope);
   return (
     <>
       <h2>Расчёты</h2>
-      {r.busy ? (
+      {r.busy&&!r.data ? (
         <Loading />
       ) : r.error ? (
         <ErrorNotice error={r.error} retry={r.reload} />
@@ -1016,8 +819,6 @@ export function TeamPanel({
     <Assignments {...props} />
   ) : panel === "Уведомления" ? (
     <Notifications {...props} />
-  ) : panel === "Сотрудники" ? (
-    <Members {...props} />
   ) : (
     <Settings {...props} />
   );

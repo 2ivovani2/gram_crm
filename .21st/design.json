@@ -74,7 +74,7 @@
   "constraints": {
     "must": [
       "Keep draft revision/conflict guards",
-      "Preserve billing, consent, roles and server prices",
+      "Preserve billing, consent, SSO boundaries and server prices",
       "Keyboard and touch parity",
       "Respect Telegram live theme and reduced motion"
     ],
@@ -136,6 +136,16 @@
         "Six screens, four mobile navigation items",
         "No new frontend dependency"
       ]
+    },
+    {
+      "date": "2026-11-04",
+      "direction": "Living ecosystem: Hello / Partners / View; user-driven product previews; grouped operational admin and equal SSO business admission",
+      "sources": [
+        "https://21st.dev/@felipemenezes098/components/table-12",
+        "https://github.com/benjitaylor/skills/tree/main/stageshow"
+      ],
+      "implementation": "Existing project primitives, Lumen and semantic Django; no new dependencies or hosted generation",
+      "verification": "frontend/tests/experience.spec.js and existing Partners/admin suites"
     }
   ],
   "evidence": [
