@@ -449,3 +449,54 @@ async def test_old_connection_completion_preserves_newer_connecting_request_and_
             assert ui['route'] == 'menu' and ui['pages'] == [body]
             assert 'programs' in ui['actions'].values()
     assert all('_request_id' not in payload for _, payload in telegram.calls)
+
+
+async def test_configure_completion_uses_original_token_admission_after_commit_and_ignores_stale_lease(app, monkeypatch):
+    from gramly_partners import worker
+    from gramly_partners.models import InboxEvent
+    settings, sessions = app.state.settings, app.state.sessions
+    settings.hello_registry_url, settings.hello_registry_secret = 'https://registry.test', 'r' * 32
+    keys = TokenKeyring.parse(settings.token_encryption_keys)
+    accepted_at = utcnow()-timedelta(seconds=30)
+    update = {'update_id': 1, 'message': {'message_id': 1, 'from': {'id': 101},
+              'chat': {'id': 101, 'type': 'private'}, 'text': '777777:'+'a'*35}}
+    async with sessions() as session, session.begin():
+        session.add(OwnerState(owner_id=1, step='token', program_id=1, revision=1, data={}))
+        session.add(InboxEvent(source_key='owner', update_id=1, actor_telegram_id=101,
+                              created_at=accepted_at, payload_ciphertext=keys.encrypt(json.dumps(update))))
+    observations = []
+    def completed(operation, seconds, status='success'):
+        assert sessions.kw['bind'].pool.checkedout() == 0
+        observations.append((operation, seconds, status, utcnow()))
+    monkeypatch.setattr(worker, 'observe_operation', completed)
+    def registry(_request):
+        return httpx.Response(200, json={'registered': False})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(registry)) as client:
+        class ProbeTelegram:
+            url = ''
+            async def call(self, token, method, payload=None):
+                assert sessions.kw['bind'].pool.checkedout() == 0
+                if method == 'getMe':
+                    return {'id': 777777, 'is_bot': True, 'first_name': 'Probe'}
+                if method == 'getWebhookInfo':
+                    return {'url': self.url}
+                if method == 'setWebhook':
+                    self.url = payload['url']
+                return True
+        telegram = ProbeTelegram()
+        telegram.client = client
+        for lane in ('owner', 'operation'):
+            item = await claim(sessions, InboxEvent, 60, lane=lane)
+            await worker.process_inbox(sessions, settings, telegram, keys, *item)
+        async with sessions() as session:
+            queued = await session.scalar(select(InboxEvent).where(InboxEvent.bot_id.is_not(None)))
+            assert json.loads(keys.decrypt(queued.payload_ciphertext))['started_at'] == accepted_at.isoformat()
+        configured = await claim(sessions, InboxEvent, 60, lane='operation')
+        await worker.process_inbox(sessions, settings, telegram, keys, *configured)
+        await worker.process_inbox(sessions, settings, telegram, keys, *configured)
+    completions = [value for value in observations if value[0] == 'configure']
+    assert len(completions) == 1 and completions[0][2] == 'success'
+    _, seconds, _, observed_at = completions[0]
+    assert seconds == pytest.approx((observed_at-accepted_at).total_seconds(), abs=1)
+    async with sessions() as session:
+        assert (await session.get(InboxEvent, configured[0])).status == 'done'
