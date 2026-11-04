@@ -114,7 +114,7 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: Welcome catalog and editor browser tests
         run: |
-          npx vite preview --config vite.welcome.config.js --host 127.0.0.1 --port 5187 --strictPort > /tmp/welcome-vite.log 2>&1 &
+          npm run dev:welcome -- --host 127.0.0.1 --port 5187 > /tmp/welcome-vite.log 2>&1 &
           WELCOME_VITE_PID=$!
           trap 'kill "$WELCOME_VITE_PID"' EXIT
           for attempt in $(seq 1 30); do
