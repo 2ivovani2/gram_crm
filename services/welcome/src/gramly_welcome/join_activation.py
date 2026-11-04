@@ -115,6 +115,8 @@ async def load_activation_context(
     public_id: uuid.UUID | None = None,
     activation_id: int | None = None,
     for_update: bool = False,
+    bot_id: int | None = None,
+    telegram_id: int | None = None,
 ) -> ActivationContext | None:
     query = select(JoinRequestActivation)
     if public_id is not None:
@@ -123,15 +125,22 @@ async def load_activation_context(
         query = query.where(JoinRequestActivation.id == activation_id)
     else:
         raise ValueError("activation identifier is required")
+    if bot_id is not None:
+        query = query.where(JoinRequestActivation.bot_id == bot_id)
+    if telegram_id is not None:
+        actor = select(Contact.id).where(Contact.telegram_id == telegram_id)
+        if bot_id is not None:
+            actor = actor.where(Contact.bot_id == bot_id)
+        query = query.where(JoinRequestActivation.contact_id.in_(actor))
     if for_update:
-        # Channel settings and ownership transfer lock bot/channel before requests.
+        # Shared ownership fence, then channel/request/contact; never upgrade a private-message fence.
         identity = (await session.execute(query.with_only_columns(
             JoinRequestActivation.bot_id, JoinRequest.channel_id,
         ).join(JoinRequest, JoinRequest.id == JoinRequestActivation.join_request_id))).one_or_none()
         if identity is None:
             return None
-        await session.get(ManagedBot, identity[0], with_for_update={"key_share": True}, populate_existing=True)
-        await session.get(Channel, identity[1], with_for_update=True, populate_existing=True)
+        await session.get(ManagedBot, identity[0], with_for_update={"read": True}, populate_existing=True)
+        await session.get(Channel, identity[1], with_for_update={"key_share": True}, populate_existing=True)
         query = query.with_for_update().execution_options(populate_existing=True)
     activation = await session.scalar(query)
     if activation is None:
@@ -139,8 +148,8 @@ async def load_activation_context(
     request_query = select(JoinRequest).where(JoinRequest.id == activation.join_request_id)
     contact_query = select(Contact).where(Contact.id == activation.contact_id)
     if for_update:
-        request_query = request_query.with_for_update()
-        contact_query = contact_query.with_for_update()
+        request_query = request_query.with_for_update().execution_options(populate_existing=True)
+        contact_query = contact_query.with_for_update().execution_options(populate_existing=True)
     request = await session.scalar(request_query)
     bot = await session.get(ManagedBot, activation.bot_id)
     channel = await session.get(Channel, request.channel_id) if request is not None else None
@@ -298,7 +307,7 @@ async def grant_activation(
     activation.error = ""
     per_channel = await channel_approval_enabled(session)
     if per_channel:
-        await session.refresh(context.channel, with_for_update=True)
+        await session.refresh(context.channel, with_for_update={"key_share": True})
         await session.refresh(context.request, with_for_update=True)
     enabled, _ = approval_settings(context.bot, context.channel, enabled=per_channel)
     # Manual backlog remains manual until its owner explicitly includes it.
