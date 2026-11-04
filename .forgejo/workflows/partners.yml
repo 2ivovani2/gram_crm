@@ -74,5 +74,5 @@ jobs:
       - name: Verify standalone runtime image builds without publishing
         env: {DOCKER_HOST: "tcp://172.17.0.1:2377", DOCKER_BUILDKIT: "0"}
         run: |
-          docker build --memory=768m --file services/partners/Dockerfile .
-          docker build --memory=512m --file ops/partners/recovery/Dockerfile ops/partners/recovery
+          docker build --memory=768m --cpu-period=100000 --cpu-quota=100000 --file services/partners/Dockerfile .
+          docker build --memory=512m --cpu-period=100000 --cpu-quota=100000 --file ops/partners/recovery/Dockerfile ops/partners/recovery

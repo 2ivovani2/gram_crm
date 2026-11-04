@@ -5,6 +5,8 @@ from datetime import timedelta
 
 import httpx
 import pytest
+from sqlalchemy import select
+
 from gramly_partners import required_channel
 from gramly_partners.bot import main_buttons, owner_event
 from gramly_partners.crypto import TokenKeyring
@@ -12,7 +14,6 @@ from gramly_partners.models import Outbox, OwnerState, utcnow
 from gramly_partners.owner_ui import section_pages, split_plain, ui_data
 from gramly_partners.telegram import Telegram, TelegramError
 from gramly_partners.worker import claim, process_outbox, retry
-from sqlalchemy import select
 
 
 def test_sections_escape_content_and_preserve_unicode_under_budget():

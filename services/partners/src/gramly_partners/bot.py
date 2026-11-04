@@ -168,7 +168,8 @@ async def connect(session: AsyncSession, settings: Settings, keyring: TokenKeyri
     session.add(InboxEvent(source_key=f"operation:{bot.id}", update_id=bot.revision,
                            bot_id=bot.id, payload_ciphertext=keyring.encrypt(json.dumps({
                                "kind": "configure", "bot_id": bot.id, "revision": bot.revision,
-                               "request_id": session.info.get("owner_ui_request_id")}))))
+                               "request_id": session.info.get("owner_ui_request_id"),
+                               "started_at": session.info.get("owner_operation_started_at")}))))
     state.step = "menu"
     state.revision += 1
     enqueue(session, keyring, owner.telegram_id,
@@ -250,7 +251,8 @@ async def _owner_event(session: AsyncSession, settings: Settings, keyring: Token
             session.add(InboxEvent(source_key=f"operation:onboard:{owner.id}", update_id=update["update_id"],
                                    actor_telegram_id=actor, payload_ciphertext=keyring.encrypt(json.dumps({
                                        "kind": "connect_token", "owner_id": owner.id,
-                                       "program_id": state.program_id, "token": token_match[0], "request_id": request_id}))))
+                                       "program_id": state.program_id, "token": token_match[0], "request_id": request_id,
+                                       "started_at": session.info.get("owner_event_created_at")}))))
             state.step = "menu"
             state.revision += 1
             enqueue(session, keyring, actor, "Токен получен. Проверяем подключение; результат пришлём здесь.")

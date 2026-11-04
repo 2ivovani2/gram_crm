@@ -297,4 +297,11 @@ class Outbox(Base):
 
 
 # Register domain tables for Alembic and isolated metadata-based tests.
-from . import buyer_models, buyer_notifications, content_models, maintenance, payment_models, team_models  # noqa: E402,F401
+from . import (  # noqa: E402,F401
+    buyer_models,
+    buyer_notifications,
+    content_models,
+    maintenance,
+    payment_models,
+    team_models,
+)

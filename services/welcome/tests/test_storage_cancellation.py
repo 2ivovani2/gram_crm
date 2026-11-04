@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import tempfile
 import threading
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,7 +16,7 @@ from gramly_welcome.resilience import CircuitOpen
 async def test_open_circuit_does_not_create_a_temporary_file(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(storage, "s3_circuit", SimpleNamespace(enter=AsyncMock(side_effect=CircuitOpen("s3"))))
     temporary_file = Mock()
-    monkeypatch.setattr(storage.tempfile, "mkstemp", temporary_file)
+    monkeypatch.setattr(tempfile, "mkstemp", temporary_file)
     client = object.__new__(storage.ObjectStorage)
     with pytest.raises(CircuitOpen):
         async with client.materialize(SimpleNamespace(original_name="file.mp4")):

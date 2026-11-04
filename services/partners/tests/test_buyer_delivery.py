@@ -16,6 +16,11 @@ import httpx
 import pytest
 import pytest_asyncio
 from cryptography.fernet import Fernet
+from sqlalchemy import func, select, text, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from test_buyer import add_bundle, inbound, paid_order
+
 from gramly_partners import bot as bot_module
 from gramly_partners import buyer, media, worker
 from gramly_partners.buyer_models import BuyerGrant
@@ -37,10 +42,6 @@ from gramly_partners.models import (
 )
 from gramly_partners.payment_models import FinanceSettings
 from gramly_partners.telegram import Telegram, TelegramError
-from sqlalchemy import func, select, text, update
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from test_buyer import add_bundle, inbound, paid_order
 
 HTTP_CLIENT = httpx.AsyncClient
 VIDEO = b"\x00\x00\x00\x18ftypmp42" + b"synthetic-circle" * 8

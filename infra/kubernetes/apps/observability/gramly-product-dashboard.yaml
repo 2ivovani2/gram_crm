@@ -11,7 +11,7 @@ data:
     {
       "uid": "gramly-products-slo",
       "title": "Gramly — Hello and Partners SLO",
-      "description": "Both products have equal owner/urgent/webhook thresholds. Missing/NaN or zero observations are unknown. Latency covers confirmed outcomes; inspect failures and sample counts separately.",
+      "description": "Both products: owner first response 2s/5s, urgent5s/15s, original rolling-5m webhook p99 strictly below250ms. Missing/NaN or zero samples are unknown; inspect failures separately.",
       "editable": false,
       "schemaVersion": 39,
       "version": 1,
@@ -22,30 +22,32 @@ data:
       "panels": [
         {
           "id": 1,
-          "title": "Response p95 — owner/urgent target 5s",
+          "title": "Owner first response p95 — target 2s",
           "type": "timeseries",
           "datasource": {"type": "prometheus", "uid": "prometheus"},
           "gridPos": {"h": 8, "w": 12, "x": 0, "y": 0},
-          "fieldConfig": {"defaults": {"unit": "s", "noValue": "Unknown / no samples", "custom": {"spanNulls": false}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 5}]}}, "overrides": []},
-          "targets": [{"expr": "gramly:response_latency_seconds:p95{role=~\"owner|urgent\"}", "legendFormat": "{{product}} / {{role}}", "refId": "A"}],
+          "fieldConfig": {"defaults": {"unit": "s", "noValue": "Unknown / no samples", "custom": {"spanNulls": false}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 2}]}}, "overrides": []},
+          "targets": [{"expr": "gramly:response_latency_seconds:p95{role=\"owner\"}", "legendFormat": "{{product}} / {{role}}", "refId": "A"}],
           "options": {"legend": {"displayMode": "table", "placement": "bottom", "calcs": []}, "tooltip": {"mode": "multi"}}
         },
         {
           "id": 2,
-          "title": "Response p99 — owner/urgent target 15s",
+          "title": "Owner first response p99 — target 5s",
           "type": "timeseries",
           "datasource": {"type": "prometheus", "uid": "prometheus"},
           "gridPos": {"h": 8, "w": 12, "x": 12, "y": 0},
-          "fieldConfig": {"defaults": {"unit": "s", "noValue": "Unknown / no samples", "custom": {"spanNulls": false}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 15}]}}, "overrides": []},
-          "targets": [{"expr": "gramly:response_latency_seconds:p99{role=~\"owner|urgent\"}", "legendFormat": "{{product}} / {{role}}", "refId": "A"}],
+          "fieldConfig": {"defaults": {"unit": "s", "noValue": "Unknown / no samples", "custom": {"spanNulls": false}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 5}]}}, "overrides": []},
+          "targets": [{"expr": "gramly:response_latency_seconds:p99{role=\"owner\"}", "legendFormat": "{{product}} / {{role}}", "refId": "A"}],
           "options": {"legend": {"displayMode": "table", "placement": "bottom", "calcs": []}, "tooltip": {"mode": "multi"}}
         },
+        {"id":11,"title":"Urgent delivery p95 — target 5s","type":"timeseries","datasource":{"type":"prometheus","uid":"prometheus"},"gridPos":{"h":8,"w":12,"x":0,"y":8},"fieldConfig":{"defaults":{"unit":"s","noValue":"Unknown / no samples","custom":{"spanNulls":false},"thresholds":{"mode":"absolute","steps":[{"color":"green","value":null},{"color":"red","value":5}]}},"overrides":[]},"targets":[{"expr":"gramly:response_latency_seconds:p95{role=\"urgent\"}","legendFormat":"{{product}} / {{role}}","refId":"A"}],"options":{"legend":{"displayMode":"table","placement":"bottom","calcs":[]},"tooltip":{"mode":"multi"}}},
+        {"id":12,"title":"Urgent delivery p99 — target 15s","type":"timeseries","datasource":{"type":"prometheus","uid":"prometheus"},"gridPos":{"h":8,"w":12,"x":12,"y":8},"fieldConfig":{"defaults":{"unit":"s","noValue":"Unknown / no samples","custom":{"spanNulls":false},"thresholds":{"mode":"absolute","steps":[{"color":"green","value":null},{"color":"red","value":15}]}},"overrides":[]},"targets":[{"expr":"gramly:response_latency_seconds:p99{role=\"urgent\"}","legendFormat":"{{product}} / {{role}}","refId":"A"}],"options":{"legend":{"displayMode":"table","placement":"bottom","calcs":[]},"tooltip":{"mode":"multi"}}},
         {
           "id": 3,
           "title": "Webhook p95 — target 100ms",
           "type": "timeseries",
           "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 8},
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 16},
           "fieldConfig": {"defaults": {"unit": "s", "noValue": "Unknown / no samples", "custom": {"spanNulls": false}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 0.1}]}}, "overrides": []},
           "targets": [{"expr": "gramly:response_latency_seconds:p95{role=\"webhook\"}", "legendFormat": "{{product}}", "refId": "A"}],
           "options": {"legend": {"displayMode": "table", "placement": "bottom", "calcs": []}, "tooltip": {"mode": "multi"}}
@@ -55,7 +57,7 @@ data:
           "title": "Webhook p99 — target 250ms",
           "type": "timeseries",
           "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 8},
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 16},
           "fieldConfig": {"defaults": {"unit": "s", "noValue": "Unknown / no samples", "custom": {"spanNulls": false}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 0.25}]}}, "overrides": []},
           "targets": [{"expr": "gramly:response_latency_seconds:p99{role=\"webhook\"}", "legendFormat": "{{product}}", "refId": "A"}],
           "options": {"legend": {"displayMode": "table", "placement": "bottom", "calcs": []}, "tooltip": {"mode": "multi"}}
@@ -65,7 +67,7 @@ data:
           "title": "Estimated observations in 5m — zero is not latency proof",
           "type": "timeseries",
           "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 16},
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 24},
           "fieldConfig": {"defaults": {"unit": "short", "noValue": "Unknown / no samples", "custom": {"spanNulls": false}}, "overrides": []},
           "targets": [{"expr": "gramly:response_samples:increase5m", "legendFormat": "{{product}} / {{role}}", "refId": "A"}],
           "options": {"legend": {"displayMode": "table", "placement": "bottom", "calcs": []}, "tooltip": {"mode": "multi"}}
@@ -75,7 +77,7 @@ data:
           "title": "Active diagnostic age — missing means unknown",
           "type": "timeseries",
           "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 16},
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 24},
           "fieldConfig": {"defaults": {"unit": "s", "noValue": "Unknown / no samples", "custom": {"spanNulls": false}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 600}]}}, "overrides": []},
           "targets": [{"expr": "gramly:diagnostics_age_seconds", "legendFormat": "{{product}}", "refId": "A"}],
           "options": {"legend": {"displayMode": "table", "placement": "bottom", "calcs": []}, "tooltip": {"mode": "multi"}}
@@ -85,7 +87,7 @@ data:
           "title": "Ready queue age — compare lanes, not accumulated history",
           "type": "timeseries",
           "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 24},
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 32},
           "fieldConfig": {"defaults": {"unit": "s", "noValue": "Unknown / no samples", "custom": {"spanNulls": false}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 5}]}}, "overrides": []},
           "targets": [{"expr": "gramly:queue_age_seconds", "legendFormat": "{{product}} / {{queue}}", "refId": "A"}],
           "options": {"legend": {"displayMode": "table", "placement": "bottom", "calcs": []}, "tooltip": {"mode": "multi"}}
@@ -95,7 +97,7 @@ data:
           "title": "Per-replica loop age",
           "type": "timeseries",
           "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 24},
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 32},
           "fieldConfig": {"defaults": {"unit": "s", "noValue": "Unknown / no samples", "custom": {"spanNulls": false}, "thresholds": {"mode": "absolute", "steps": [{"color": "green", "value": null}, {"color": "red", "value": 150}]}}, "overrides": []},
           "targets": [{"expr": "time() - welcome_owner_loop_heartbeat_seconds{namespace=\"gramly-welcome\"} or time() - partners_worker_loop_heartbeat_seconds{namespace=\"gramly-partners\"}", "legendFormat": "{{namespace}} / {{pod}} / {{kind}}{{role}} / {{slot}}", "refId": "A"}],
           "options": {"legend": {"displayMode": "table", "placement": "bottom", "calcs": []}, "tooltip": {"mode": "multi"}}
@@ -105,7 +107,7 @@ data:
           "title": "Database main working set — sidecars excluded",
           "type": "timeseries",
           "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 32},
+          "gridPos": {"h": 8, "w": 12, "x": 0, "y": 40},
           "fieldConfig": {"defaults": {"unit": "bytes", "noValue": "Unknown / no samples", "custom": {"spanNulls": false}}, "overrides": []},
           "targets": [{"expr": "max by(namespace,pod)(container_memory_working_set_bytes{namespace=~\"gramly-crm|gramly-partners\",container=\"postgres\"})", "legendFormat": "{{namespace}} / {{pod}}", "refId": "A"}],
           "options": {"legend": {"displayMode": "table", "placement": "bottom", "calcs": []}, "tooltip": {"mode": "multi"}}
@@ -115,7 +117,7 @@ data:
           "title": "CPU throttled periods — separate main and backup",
           "type": "timeseries",
           "datasource": {"type": "prometheus", "uid": "prometheus"},
-          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 32},
+          "gridPos": {"h": 8, "w": 12, "x": 12, "y": 40},
           "fieldConfig": {"defaults": {"unit": "percentunit", "noValue": "Unknown / no samples", "custom": {"spanNulls": false}}, "overrides": []},
           "targets": [{"expr": "sum by(namespace,pod,container)(rate(container_cpu_cfs_throttled_periods_total{namespace=~\"gramly-crm|gramly-partners\",container=~\"postgres|plugin-barman-cloud\"}[5m])) / clamp_min(sum by(namespace,pod,container)(rate(container_cpu_cfs_periods_total{namespace=~\"gramly-crm|gramly-partners\",container=~\"postgres|plugin-barman-cloud\"}[5m])), 0.001)", "legendFormat": "{{namespace}} / {{pod}} / {{container}}", "refId": "A"}],
           "options": {"legend": {"displayMode": "table", "placement": "bottom", "calcs": []}, "tooltip": {"mode": "multi"}}

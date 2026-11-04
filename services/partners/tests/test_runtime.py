@@ -5,6 +5,9 @@ from datetime import timedelta
 import httpx
 import pytest
 import pytest_asyncio
+from sqlalchemy import func, select
+from test_owner_ui import ScreenTelegram, action, drain
+
 from gramly_partners.bot import bot_operation, connect, registry_free
 from gramly_partners.crypto import TokenKeyring
 from gramly_partners.models import (
@@ -22,8 +25,6 @@ from gramly_partners.payments import _invoice_markup
 from gramly_partners.telegram import Telegram, TelegramError
 from gramly_partners.webhooks import router
 from gramly_partners.worker import claim, hello_busy, process_inbox, process_outbox
-from sqlalchemy import func, select
-from test_owner_ui import ScreenTelegram, action, drain
 
 TOKEN = "777777:" + "a" * 35
 
@@ -138,6 +139,7 @@ async def test_outside_owner_start_and_failure_notice_require_public_registratio
 
 async def test_worker_startup_accepts_public_registration_with_empty_allowlist(monkeypatch):
     from cryptography.fernet import Fernet
+
     from gramly_partners import worker
     from gramly_partners.config import Settings
 
@@ -725,8 +727,9 @@ async def test_invalid_token_has_explicit_retry_without_overwriting_newer_fsm(ru
 
 
 async def test_webhook_http_metrics_separate_committed_admission_and_rejection(runtime):
-    from gramly_partners.main import create_app
     from prometheus_client.parser import text_string_to_metric_families
+
+    from gramly_partners.main import create_app
 
     app = create_app(runtime.state.settings)
     async def counts(client):

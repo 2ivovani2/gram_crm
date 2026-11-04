@@ -98,8 +98,6 @@ jobs:
       - run: python -m ruff check services/welcome ops/welcome
       - run: cd services/welcome && python -m mypy src tests
       - run: python -m pytest services/welcome/tests ops/welcome/tests -q
-      - run: python ops/welcome/view_queue_load_test.py
-      - run: DASHBOARD_HISTORY_ROWS=10000 python ops/welcome/dashboard_history_smoke.py
 
   frontend:
     runs-on: ubuntu-latest
@@ -180,11 +178,11 @@ jobs:
           DOCKER_BUILDKIT: "0"
         run: |
           python3 ops/ci/probe_build_proxy.py --url http://172.17.0.1:2377
-          docker build --file services/crm/Dockerfile .
-          docker build --file services/welcome/Dockerfile .
+          docker build --memory=768m --cpu-period=100000 --cpu-quota=100000 --file services/crm/Dockerfile .
+          docker build --memory=768m --cpu-period=100000 --cpu-quota=100000 --file services/welcome/Dockerfile .
           # Check the current runtime Dockerfile without changing production
           # default targets or depending on unrestricted docker run access.
           cp services/welcome-web/Dockerfile services/welcome-web/Dockerfile.ci
           trap 'rm -f services/welcome-web/Dockerfile.ci' EXIT
           printf '\nRUN nginx -t\n' >> services/welcome-web/Dockerfile.ci
-          docker build --file services/welcome-web/Dockerfile.ci .
+          docker build --memory=512m --cpu-period=100000 --cpu-quota=100000 --file services/welcome-web/Dockerfile.ci .

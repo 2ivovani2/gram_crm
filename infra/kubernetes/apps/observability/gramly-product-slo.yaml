@@ -66,20 +66,30 @@ spec:
           labels: {severity: warning}
           annotations: {summary: "{{ $labels.product }} webhook p95 exceeds 100ms"}
         - alert: GramlyProductWebhookP99Slow
-          expr: gramly:response_latency_seconds:p99{role="webhook"} > 0.25
+          expr: gramly:response_latency_seconds:p99{role="webhook"} >= 0.25
           for: 10m
           labels: {severity: critical}
-          annotations: {summary: "{{ $labels.product }} webhook p99 exceeds 250ms"}
-        - alert: GramlyProductOwnerOrUrgentP95Slow
-          expr: gramly:response_latency_seconds:p95{role=~"owner|urgent"} > 5
+          annotations: {summary: "{{ $labels.product }} webhook p99 is not below 250ms"}
+        - alert: GramlyProductOwnerP95Slow
+          expr: gramly:response_latency_seconds:p95{role="owner"} > 2
           for: 5m
           labels: {severity: critical}
-          annotations: {summary: "{{ $labels.product }} {{ $labels.role }} p95 exceeds five seconds"}
-        - alert: GramlyProductOwnerOrUrgentP99Slow
-          expr: gramly:response_latency_seconds:p99{role=~"owner|urgent"} > 15
+          annotations: {summary: "{{ $labels.product }} owner p95 exceeds two seconds"}
+        - alert: GramlyProductOwnerP99Slow
+          expr: gramly:response_latency_seconds:p99{role="owner"} > 5
           for: 5m
           labels: {severity: critical}
-          annotations: {summary: "{{ $labels.product }} {{ $labels.role }} p99 exceeds fifteen seconds"}
+          annotations: {summary: "{{ $labels.product }} owner p99 exceeds five seconds"}
+        - alert: GramlyProductUrgentP95Slow
+          expr: gramly:response_latency_seconds:p95{role="urgent"} > 5
+          for: 5m
+          labels: {severity: critical}
+          annotations: {summary: "{{ $labels.product }} urgent p95 exceeds five seconds"}
+        - alert: GramlyProductUrgentP99Slow
+          expr: gramly:response_latency_seconds:p99{role="urgent"} > 15
+          for: 5m
+          labels: {severity: critical}
+          annotations: {summary: "{{ $labels.product }} urgent p99 exceeds fifteen seconds"}
         - alert: GramlyProductDiagnosticsStale
           expr: gramly:diagnostics_age_seconds > 600
           for: 1m

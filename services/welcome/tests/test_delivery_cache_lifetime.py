@@ -3,6 +3,7 @@ from typing import cast
 
 import pytest
 from aiogram import Bot
+
 from gramly_welcome import telegram_delivery as delivery
 
 

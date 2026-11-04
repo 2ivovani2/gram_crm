@@ -25,15 +25,15 @@ tests:
             value: 1
   - interval: 1m
     input_series:
-      - series: 'gramly:response_bucket:rate5m{product="hello",role="owner",le="5"}'
+      - series: 'gramly:response_bucket:rate5m{product="hello",role="owner",le="2"}'
         values: '95+0x5'
-      - series: 'gramly:response_bucket:rate5m{product="hello",role="owner",le="15"}'
+      - series: 'gramly:response_bucket:rate5m{product="hello",role="owner",le="5"}'
         values: '100+0x5'
       - series: 'gramly:response_bucket:rate5m{product="hello",role="owner",le="+Inf"}'
         values: '100+0x5'
-      - series: 'gramly:response_bucket:rate5m{product="partners",role="owner",le="5"}'
+      - series: 'gramly:response_bucket:rate5m{product="partners",role="owner",le="2"}'
         values: '95+0x5'
-      - series: 'gramly:response_bucket:rate5m{product="partners",role="owner",le="15"}'
+      - series: 'gramly:response_bucket:rate5m{product="partners",role="owner",le="5"}'
         values: '100+0x5'
       - series: 'gramly:response_bucket:rate5m{product="partners",role="owner",le="+Inf"}'
         values: '100+0x5'
@@ -42,16 +42,16 @@ tests:
         eval_time: 5m
         exp_samples:
           - labels: '{product="hello",role="owner"}'
-            value: 5
+            value: 2
           - labels: '{product="partners",role="owner"}'
-            value: 5
+            value: 2
       - expr: histogram_quantile(0.99, gramly:response_bucket:rate5m)
         eval_time: 5m
         exp_samples:
           - labels: '{product="hello",role="owner"}'
-            value: 13
+            value: 4.4
           - labels: '{product="partners",role="owner"}'
-            value: 13
+            value: 4.4
       - expr: histogram_quantile(0.99, gramly:response_bucket:rate5m{role="webhook"})
         eval_time: 5m
         exp_samples: []

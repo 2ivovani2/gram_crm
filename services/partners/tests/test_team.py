@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import func, select
 
 from gramly_partners.auth import PERMISSIONS
-from gramly_partners.models import AdminAudit, Outbox
+from gramly_partners.models import AdminAudit
 from gramly_partners.team_models import TeamMember
 
 pytestmark = pytest.mark.asyncio
@@ -27,48 +27,48 @@ def admin_headers(key="team-action-0001"):
             "X-Gramly-Admin-Request": "1", "Origin": "https://hello-admin.gramly.tech", "Idempotency-Key": key}
 
 
-async def test_employee_permissions_require_sso_and_revoke_immediately(app, client):
-    from gramly_partners.bot import owner_event
-    from gramly_partners.crypto import TokenKeyring
-
-    body = {"sso_username": "viewer", "permissions": ["content.view"], "active": True, "revision": 0, "reason": "Grant viewer"}
-    response = await client.put("/api/admin/v1/partners/members/303", json=body, headers=admin_headers())
+@pytest.mark.parametrize("legacy", [None, ([], True), (["content.view"], False)])
+async def test_any_admitted_sso_admin_has_equal_working_access_without_member_record(app, client, legacy):
+    if legacy is not None:
+        async with app.state.sessions() as session, session.begin():
+            session.add(TeamMember(telegram_id=303, sso_username="viewer", permissions=legacy[0], active=legacy[1]))
+    headers = {**admin_headers(), "X-authentik-username": "viewer"}
+    response = await client.get("/api/admin/v1/partners/session", headers=headers)
     assert response.status_code == 200, response.text
-    login = await client.post("/api/v1/session/telegram", json={"init_data": init_data(app.state.settings.interface_bot_token,303)},
-                               headers={"Origin": "https://partners.gramly.tech"})
-    assert login.status_code == 403
-    keys = TokenKeyring.parse(app.state.settings.token_encryption_keys)
-    async with app.state.sessions() as session, session.begin():
-        await owner_event(session, app.state.settings, keys, None, {"update_id": 1, "message": {
-            "from": {"id": 303}, "chat": {"id": 303, "type": "private"}, "text": "/start"}})
-        notice = await session.scalar(select(Outbox))
-        assert "reply_markup" not in json.loads(keys.decrypt(notice.payload_ciphertext))
-    app.state.settings.public_registration_enabled = True
-    login = await client.post("/api/v1/session/telegram", json={"init_data": init_data(app.state.settings.interface_bot_token,303)},
-                               headers={"Origin": "https://partners.gramly.tech"})
-    assert login.status_code == 200 and login.json()["permissions"] == [] and not login.json()["is_super_admin"]
-    assert (await client.get("/api/v1/team/catalog")).status_code == 404
-    viewer = {**admin_headers(), "X-authentik-username": "viewer"}
-    assert (await client.get("/api/admin/v1/partners/catalog", headers=viewer)).status_code == 200
-    assert (await client.get("/api/admin/v1/partners/bots", headers=viewer)).status_code == 200
-    assert (await client.get("/api/admin/v1/partners/sales", headers=viewer)).status_code == 403
-    assert (await client.get("/api/admin/v1/partners/members", headers=viewer)).status_code == 403
-    await client.put("/api/admin/v1/partners/members/303", json={**body, "active": False,"revision":1},
-                     headers=admin_headers("team-revoke-0002"))
-    assert (await client.get("/api/admin/v1/partners/catalog", headers=viewer)).status_code == 403
-    assert (await client.get("/api/v1/session")).json()["permissions"] == []
-
-
-async def test_unconfigured_sso_group_does_not_bootstrap_first_user_or_replace_root(app, client):
-    headers = admin_headers()
-    headers["X-authentik-username"] = "unmapped"
-    assert (await client.get("/api/admin/v1/partners/session", headers=headers)).status_code == 403
-    body={"sso_username": "operator", "permissions": ["access.manage"], "active": True,"revision":0,"reason":"Try replacing root"}
-    assert (await client.put("/api/admin/v1/partners/members/303",json=body,headers=admin_headers())).status_code == 409
-    data=(await client.get("/api/admin/v1/partners/members",headers=admin_headers())).json()
-    assert data["items"] == []
+    assert set(response.json()["permissions"]) == PERMISSIONS
+    assert response.json()["telegram_id"] is None and not response.json()["is_super_admin"]
+    for resource in ("catalog", "bots", "sales", "settings"):
+        assert (await client.get(f"/api/admin/v1/partners/{resource}", headers=headers)).status_code == 200
+    assert (await client.post("/api/admin/v1/partners/faq", json={"question": "Q", "answer": "A"},
+                              headers=headers)).status_code == 200
+    mock = {"bot_id": 1, "buyer_telegram_id": 999, "gross_usd": "1.00", "gateway_fee_usd": "0.00"}
+    assert (await client.post("/api/admin/v1/partners/mock/sales", json=mock, headers=headers)).status_code == 403
     async with app.state.sessions() as session:
-        assert await session.scalar(select(func.count(TeamMember.telegram_id))) == 0
+        members = list(await session.scalars(select(TeamMember)))
+        assert len(members) == (0 if legacy is None else 1)
+        if legacy is not None:
+            assert (members[0].permissions, members[0].active) == legacy
+
+
+async def test_removed_member_routes_preserve_historical_records_and_audit(app, client):
+    async with app.state.sessions() as session, session.begin():
+        session.add(TeamMember(telegram_id=303, sso_username="retired", permissions=["content.view"], active=False))
+        session.add(AdminAudit(actor="former-admin", action="PUT", resource="member:303", reason="Historical grant"))
+    assert (await client.get("/api/admin/v1/partners/members", headers=admin_headers())).status_code == 404
+    assert (await client.put("/api/admin/v1/partners/members/303", json={}, headers=admin_headers())).status_code == 404
+    async with app.state.sessions() as session:
+        assert await session.scalar(select(func.count(TeamMember.telegram_id))) == 1
+        audit = await session.scalar(select(AdminAudit))
+        assert audit.actor == "former-admin" and audit.reason == "Historical grant"
+
+
+@pytest.mark.parametrize("override", [
+    {"X-authentik-groups": "untrusted-group"},
+    {"X-authentik-username": ""},
+    {"X-Gramly-Partners-Admin-Secret": "wrong"},
+])
+async def test_equal_admin_access_still_requires_verified_sso_boundary(client, override):
+    assert (await client.get("/api/admin/v1/partners/session", headers={**admin_headers(), **override})).status_code == 403
 
 
 async def test_configured_sso_root_does_not_require_telegram_identity(app, client):
@@ -84,7 +84,8 @@ async def test_explicit_sso_owner_groups_require_proxy_proof_peer_and_mutation_o
     settings.super_admin_sso_username = ""
     headers = {**admin_headers(), "X-authentik-username": "first-owner", "X-authentik-groups": group}
     assert settings.super_admin_sso_groups == []
-    assert (await client.get("/api/admin/v1/partners/session", headers=headers)).status_code == 403
+    ordinary = await client.get("/api/admin/v1/partners/session", headers=headers)
+    assert ordinary.status_code == 200 and not ordinary.json()["is_super_admin"]
     settings.super_admin_sso_groups = [group]
     response = await client.get("/api/admin/v1/partners/session", headers=headers)
     assert response.status_code == 200 and response.json()["is_super_admin"] is True
@@ -98,18 +99,6 @@ async def test_explicit_sso_owner_groups_require_proxy_proof_peer_and_mutation_o
         headers={**headers, "Origin": "https://evil.invalid"})).status_code == 403
     async with app.state.sessions() as session:
         assert await session.scalar(select(func.count(TeamMember.telegram_id))) == 0
-
-
-async def test_member_revision_idempotency_and_audit(app, client):
-    body={"permissions":["pricing.manage"],"revision":0,"reason":"Grant pricing"}
-    first=await client.put("/api/admin/v1/partners/members/303",json=body,headers=admin_headers())
-    repeat=await client.put("/api/admin/v1/partners/members/303",json=body,headers=admin_headers())
-    assert first.status_code==200 and repeat.json()==first.json()
-    assert (await client.put("/api/admin/v1/partners/members/303",json=body,
-                            headers=admin_headers("different-key-0002"))).status_code==409
-    async with app.state.sessions() as session:
-        rows=list(await session.scalars(select(AdminAudit).where(AdminAudit.resource=="member:303")))
-        assert len(rows)==1 and rows[0].actor=="operator"
 
 
 async def test_legacy_telegram_root_never_grants_owner_or_admin_access(app, client):
@@ -138,17 +127,15 @@ async def test_legacy_telegram_root_never_grants_owner_or_admin_access(app, clie
 
 
 async def test_sso_group_admin_idempotency_scopes_use_username(app, client):
-    app.state.settings.super_admin_sso_groups = ["gramly-owners"]
-    for actor, telegram_id in (("alice", 303), ("bob", 404)):
+    for actor in ("alice", "bob"):
         headers = {**admin_headers("same-key-two-sso-users"), "X-authentik-username": actor,
                    "X-authentik-groups": "gramly-owners"}
-        response = await client.put(f"/api/admin/v1/partners/members/{telegram_id}",
-            json={"sso_username": f"viewer-{telegram_id}", "permissions": ["content.view"],
-                  "revision": 0, "reason": "Grant viewer"}, headers=headers)
-        assert response.status_code == 200, response.text
+        response = await client.post("/api/admin/v1/partners/faq", json={"question": actor, "answer": "A"}, headers=headers)
+        repeated = await client.post("/api/admin/v1/partners/faq", json={"question": actor, "answer": "A"}, headers=headers)
+        assert response.status_code == 200 and repeated.json() == response.json()
     async with app.state.sessions() as session:
         rows = list(await session.scalars(select(AdminAudit)))
-        assert {row.actor for row in rows} == {"alice", "bob"}
+        assert {row.actor for row in rows} == {"alice", "bob"} and len(rows) == 2
 
 
 async def test_rate_revision_and_no_guessed_default(client):

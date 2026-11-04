@@ -23,7 +23,7 @@ from .config import Settings, get_settings
 from .content_models import ContentCycle
 from .crypto import TokenKeyring
 from .db import build_session_factory
-from .metrics import DELIVERY_LAG, LOOP_HEARTBEAT, OWNER_RESPONSE
+from .metrics import DELIVERY_LAG, LOOP_HEARTBEAT, OWNER_RESPONSE, observe_operation
 from .models import InboxEvent, ManagedBot, Outbox, Owner, OwnerState, PayoutRequest, utcnow
 from .owner_ui import RENDER_METHOD, cleanup_input, owner_state, save_ui, screen_payload, ui_data
 from .payment_models import PaymentEvent, PaymentOrder, PaymentReceipt
@@ -254,6 +254,19 @@ async def process_inbox(sessions: async_sessionmaker[AsyncSession], settings: Se
                 return
         payload = json.loads(keyring.decrypt(row.payload_ciphertext))
         session.info["owner_ui_request_id"] = payload.get("request_id") if row.source_key.startswith("operation:") else None
+        started_at = row.created_at
+        if row.source_key.startswith("operation:") and isinstance(payload.get("started_at"), str):
+            try:
+                accepted = datetime.fromisoformat(payload["started_at"])
+                if accepted.tzinfo is not None and accepted <= started_at:
+                    started_at = accepted
+            except ValueError:
+                pass
+        session.info["owner_operation_started_at"] = started_at.isoformat()
+        operation = ("owner" if row.source_key == "owner" else
+                     "onboard" if row.source_key.startswith("operation:onboard:") else
+                     payload.get("kind") if row.source_key.startswith("operation:") and payload.get("kind") in {"configure", "detach"} else
+                     "payment" if row.source_key.startswith("payment:") else "client")
         if row.source_key.startswith("payment:"):
             from .payments import process_update
             realm = row.source_key.split(":")[2]
@@ -277,6 +290,8 @@ async def process_inbox(sessions: async_sessionmaker[AsyncSession], settings: Se
         row.lease_token, row.lease_until = None, None
         # Keep the deduplication receipt without retaining completed token-bearing updates.
         row.payload_ciphertext = keyring.encrypt("{}")
+    observe_operation(operation, max(0, (utcnow() - started_at).total_seconds()),
+                      "error" if probe and probe.get("error") else "success")
 
 
 def finish_outbox(row, keyring, status="sent"):
@@ -461,6 +476,8 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
         if method == "sendVideoNote":
             DELIVERY_LAG.labels("sent").observe(max(0, (utcnow() - due_at).total_seconds()))
         finish_outbox(row, keyring)
+    observe_operation("media" if method == "sendVideoNote" else "reply" if bot_id is None else "client",
+                      max(0, (utcnow() - created_at).total_seconds()))
 
 
 async def hello_busy(client: httpx.AsyncClient, endpoint: str) -> bool:

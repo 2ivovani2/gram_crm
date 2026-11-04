@@ -46,7 +46,7 @@ Gramly helps a channel owner welcome a new Telegram participant. Every screen sh
 
 ## October 2026 refresh
 
-The landing uses the approved animated Crocosaurus mascot, a strong typographic opening and distinct product accents: lime for Hello, cyan for View. Working interfaces use opaque surfaces and restrained 160–240 ms feedback. Admin and Mini App styles are scoped separately; shared palette tokens live in `frontend/welcome/src/gramly-theme.css`.
+The landing uses the approved Cubigator mascot, a strong typographic opening and distinct product accents: lime for Hello, cyan for View. Working interfaces use opaque surfaces and restrained 160–240 ms feedback. Admin and Mini App styles are scoped separately; shared palette tokens live in `frontend/welcome/src/gramly-theme.css`.
 
 The Mini App follows Telegram's theme, including theme changes while open. Graphs use bars for daily volume, stacked bars for outcomes and lines with thresholds for technical latency. Different units have separate scales. The five activation steps describe current owner status, not measured conversion.
 
@@ -68,7 +68,7 @@ Motion sources inspected through21st include Animated Beam, Bento/Spotlight, Tim
 
 ## Mascot and product composition · 27 October 2026
 
-The public landing uses an asymmetric opening: outcome-led copy on the left, a large animated Crocosaurus and a fan of three genuine product examples on the right. The character is a Telegram sticker, never a CSS drawing or replacement illustration. It also animates in the closing section in a reserved square, without clipping or overlapping actions. Each instance loads only when visible, pauses off-screen/hidden and falls back to its poster on errors or reduced motion.
+The current landing uses the existing `brand/cubigator-wave.png` in exactly two reserved square placements. Both images render on the server and retain their proportions at every breakpoint. The previous Crocosaurus Lottie layer has been removed; mascot rendering does not depend on JavaScript or motion.
 
 Hello and View have separate full-width chapters: Hello pairs the chain sample with an interactive message; View pairs its data explanation with a report. The established join-to-message beam joins the product story to the workflow. Pricing, all14 Academy lessons, balance terms and FAQ keep their behavior. The final scene offers distinct Hello and View actions. Existing paper/ink/lime/cyan, Manrope/Onest and server rendering remain canonical.
 

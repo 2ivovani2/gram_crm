@@ -82,7 +82,7 @@ The shared Grafana dashboard and recording rules retain `product` and `role`:
 | Role | Measurement | Common p95 / p99 target |
 |---|---|---:|
 | Webhook | Request handling through durable admission and acknowledgement | 100 / 250 ms |
-| Owner | Committed owner command through confirmed Telegram screen/response | 5 / 15 s |
+| Owner | Committed owner command through first meaningful confirmed Telegram screen/response | 2 / 5 s |
 | Urgent | Due time through confirmed required Telegram delivery | 5 / 15 s |
 
 Hello urgent observations are deadline-bound greetings; Partners urgent

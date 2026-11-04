@@ -10,7 +10,6 @@ from sqlalchemy import func, select
 from .auth import (
     CSRF_COOKIE,
     SESSION_COOKIE,
-    OwnerDep,
     PrincipalDep,
     SessionDep,
     SettingsDep,
@@ -29,8 +28,10 @@ from .models import (
     Sale,
     WebSession,
 )
+from .required_channel import GatedOwnerDep, api_membership
 from .services import (
     bot_json,
+    bots_json,
     check_revision,
     dashboard,
     mutate,
@@ -93,17 +94,29 @@ async def logout(request: Request, response: Response, session: SessionDep, owne
     return {"ok": True}
 
 
+@router.get("/required-channel")
+async def required_channel(request: Request, owner: PrincipalDep, session: SessionDep, settings: SettingsDep) -> dict:
+    await session.commit()
+    return await api_membership(request, owner, settings)
+
+
+@router.post("/required-channel/check")
+async def required_channel_check(request: Request, owner: PrincipalDep, session: SessionDep, settings: SettingsDep) -> dict:
+    await session.commit()
+    return await api_membership(request, owner, settings, force=True)
+
+
 @router.get("/programs")
-async def programs(owner: OwnerDep, session: SessionDep) -> dict:
+async def programs(owner: GatedOwnerDep, session: SessionDep) -> dict:
     rows = (await session.scalars(select(Program).where(Program.is_available.is_(True)).order_by(Program.id))).all()
     return {"items": [program_json(row) for row in rows]}
 
 
 @router.get("/bots")
-async def bots(owner: OwnerDep, session: SessionDep) -> dict:
+async def bots(owner: GatedOwnerDep, session: SessionDep) -> dict:
     rows = (await session.scalars(select(ManagedBot).where(ManagedBot.owner_id == owner.id)
                                   .order_by(ManagedBot.id))).all()
-    return {"items": [await bot_json(session, row) for row in rows]}
+    return {"items": await bots_json(session, list(rows))}
 
 
 async def apply_bot_action(session, settings, owner, bot_id: int, body: BotAction) -> dict:
@@ -153,7 +166,7 @@ async def apply_bot_action(session, settings, owner, bot_id: int, body: BotActio
 
 
 @router.post("/bots/{bot_id}/actions")
-async def bot_action(bot_id: int, body: BotAction, request: Request, owner: OwnerDep,
+async def bot_action(bot_id: int, body: BotAction, request: Request, owner: GatedOwnerDep,
                      session: SessionDep, settings: SettingsDep) -> dict:
     async def operation() -> dict:
         return await apply_bot_action(session, settings, owner, bot_id, body)
@@ -161,7 +174,7 @@ async def bot_action(bot_id: int, body: BotAction, request: Request, owner: Owne
 
 
 @router.get("/dashboard")
-async def get_dashboard(owner: OwnerDep, session: SessionDep, bot_id: int | None = Query(None, ge=1),
+async def get_dashboard(owner: GatedOwnerDep, session: SessionDep, bot_id: int | None = Query(None, ge=1),
                         date_from: date | None = None, date_to: date | None = None,
                         group: Literal["day", "week", "month", "quarter"] = "day",
                         mode: Literal["test", "live"] | None = None, settings: SettingsDep = None) -> dict:
@@ -176,7 +189,7 @@ async def get_dashboard(owner: OwnerDep, session: SessionDep, bot_id: int | None
 
 
 @router.get("/sales")
-async def sales(owner: OwnerDep, session: SessionDep, bot_id: int | None = Query(None, ge=1),
+async def sales(owner: GatedOwnerDep, session: SessionDep, bot_id: int | None = Query(None, ge=1),
                 date_from: date | None = None, date_to: date | None = None,
                 page: int = Query(1, ge=1, le=100000), mode: Literal["test", "live"] | None = None,
                 settings: SettingsDep = None) -> dict:
@@ -195,7 +208,7 @@ async def sales(owner: OwnerDep, session: SessionDep, bot_id: int | None = Query
 
 
 @router.get("/payouts")
-async def payouts(owner: OwnerDep, session: SessionDep, page: int = Query(1, ge=1, le=100000),
+async def payouts(owner: GatedOwnerDep, session: SessionDep, page: int = Query(1, ge=1, le=100000),
                   mode: Literal["test", "live"] | None = None, settings: SettingsDep = None) -> dict:
     predicates = [PayoutRequest.owner_id == owner.id,
                   PayoutRequest.is_test.is_((mode or settings.default_ledger_mode) == "test")]
@@ -206,7 +219,7 @@ async def payouts(owner: OwnerDep, session: SessionDep, page: int = Query(1, ge=
 
 
 @router.post("/payouts")
-async def payout(body: PayoutInput, request: Request, owner: OwnerDep, session: SessionDep,
+async def payout(body: PayoutInput, request: Request, owner: GatedOwnerDep, session: SessionDep,
                  settings: SettingsDep, mode: Literal["test", "live"] | None = None) -> dict:
     async def operation() -> dict:
         return await request_payout(session, owner.id, body.amount_usd,
@@ -216,7 +229,7 @@ async def payout(body: PayoutInput, request: Request, owner: OwnerDep, session: 
 
 
 @router.get("/faq")
-async def faq(owner: OwnerDep, session: SessionDep) -> dict:
+async def faq(owner: GatedOwnerDep, session: SessionDep) -> dict:
     rows = (await session.scalars(select(Faq).order_by(Faq.id))).all()
     return {"items": [{"id": row.id, "question": row.question, "answer": row.answer,
                        "revision": row.revision} for row in rows]}
