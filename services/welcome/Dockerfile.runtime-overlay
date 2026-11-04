@@ -1,4 +1,0 @@
-# Preserve the verified production runtime and dependencies; copy only reviewed repairs.
-FROM docker.io/pipka2219/gramly-crm@sha256:700ff2ffe933bfbddc70681837edefc55790fc7ab4a64e7474418d6030107a79
-COPY services/welcome/src/gramly_welcome/admin_api.py services/welcome/src/gramly_welcome/storage.py services/welcome/src/gramly_welcome/telegram_delivery.py /app/src/gramly_welcome/
-COPY services/welcome/src/gramly_welcome/admin_api.py services/welcome/src/gramly_welcome/storage.py services/welcome/src/gramly_welcome/telegram_delivery.py /usr/local/lib/python3.11/site-packages/gramly_welcome/

@@ -34,7 +34,7 @@ The public landing has three real-product demonstrations, existing Cubigator art
 
 ## Release and limits
 
-Publish only the exact checked commit after CI. The Hello runtime overlay copies reviewed modules onto its independently verified production image; unpublished neighbouring media/H1 changes are excluded. Roll out observability, backend/auth/owner behavior, then interfaces and reviewed resource changes. Capture immutable old/new digests and source hashes; do not migrate or replay unknown financial operations.
+Publish only the exact checked commit after CI. Hello runtime capsules copy only each role’s reviewed modules onto that role’s independently verified immutable base. API and urgent delivery retain the completed urgent captcha release; owner and notifications preserve their separate bases. Source/ABI compatibility and every inherited package path must be verified before building. Unpublished neighbouring media/H1 changes are excluded. Roll out observability, backend/auth/owner behavior, then interfaces and reviewed resource changes. Capture immutable old/new digests and source hashes; do not migrate or replay unknown financial operations.
 
 Use ordinary traffic for at least24hours after release. Local mocks are not native Telegram/SSO/payment proof. Full webhook recovery still requires the calibrated original120estimates plus independently fresh ingress proof and the existing policy. No load benchmark, new paid node, staging start or real test payment/payout is part of this release.
 
