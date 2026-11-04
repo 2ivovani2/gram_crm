@@ -17,7 +17,7 @@ from test_automatic_audience_postgres import Fixture
 from test_automatic_audience_postgres import audience_db as audience_db
 from test_captcha_independent_greetings import callback, join, prepare
 
-from gramly_welcome import flow_delivery, join_activation, processor
+from gramly_welcome import audience, flow_delivery, join_activation, processor
 from gramly_welcome.join_activation import (
     build_activation_token,
     create_or_refresh_activation,
@@ -29,12 +29,14 @@ from gramly_welcome.models import (
     Contact,
     ContentFlow,
     ContentFlowVersion,
+    ContentStep,
     FlowDelivery,
     InboxEvent,
     JoinRequest,
     JoinRequestActivation,
     ManagedBot,
     Owner,
+    SubscriberChallenge,
     WelcomeMessageVersion,
 )
 
@@ -76,7 +78,7 @@ class WatchSession(AsyncSession):
     async def execute(self, *args: Any, **kwargs: Any) -> Any:
         if self.batch_attempted is not None:
             sql = str(args[0].compile(dialect=self.get_bind().dialect))
-            if sql.startswith("SELECT channel.id") and "FOR UPDATE" in sql:
+            if sql.startswith("SELECT channel.id") and ("FOR UPDATE" in sql or "FOR NO KEY UPDATE" in sql):
                 self.batch_attempted.set()
                 self.batch_attempted = None
         return await super().execute(*args, **kwargs)
@@ -554,3 +556,292 @@ async def test_external_approval_diagnostic_takes_writer_fence_before_channel_co
     async with sessions() as session:
         bot = await session.get(ManagedBot, bot_id)
         assert bot and f"external_approval:{actor.channel_id}" in bot.delivery_issues
+
+
+@pytest.mark.parametrize("entry", ["plain", "plain_source_changed", "sub", "consent"])
+async def test_contact_channel_foreign_keys_do_not_deadlock_context_consumer(
+    audience_db: Fixture,
+    monkeypatch: pytest.MonkeyPatch,
+    entry: str,
+) -> None:
+    sessions, _, bot_id, _ = audience_db
+    actors = await subjects(audience_db, monkeypatch, same_actor=True)
+    async with sessions() as session, session.begin():
+        bot = await session.get(ManagedBot, bot_id)
+        assert bot
+        for index, subject in enumerate(actors):
+            channel = await session.get(Channel, subject.channel_id)
+            assert channel
+            await join(session, bot_id, channel.telegram_id, update_id=700 + index, user_id=subject.actor)
+        target = actors[0] if entry == "plain" else actors[-1]
+        activation = await session.scalar(
+            select(JoinRequestActivation)
+            .join(JoinRequest)
+            .where(JoinRequestActivation.bot_id == bot_id, JoinRequest.channel_id == target.channel_id)
+        )
+        contact = await session.scalar(
+            select(Contact).where(Contact.bot_id == bot_id, Contact.telegram_id == target.actor)
+        )
+        assert activation and activation.delivery_id is not None and contact
+        public_id = activation.public_id
+        actor_event = private_event(bot_id, target.actor)
+        if entry == "sub":
+            step = await session.scalar(
+                select(ContentStep)
+                .join(ContentFlowVersion)
+                .join(ContentFlow)
+                .where(ContentFlow.bot_id == bot_id)
+            )
+            assert step
+            token = audience.build_subscribe_token(step.id, target.channel_id, bot.path_secret)
+            actor_event.payload["message"]["text"] = "/start " + token
+        if entry == "consent":
+            contact.bot_started = True
+            contact.personal_dialog_started_at = datetime.now(UTC)
+            challenge = await audience.create_challenge(
+                session, bot_id=bot_id, contact_id=contact.id, channel_id=target.channel_id
+            )
+            actor_event = InboxEvent(
+                bot_id=bot_id,
+                update_id=800,
+                payload={
+                    "callback_query": {
+                        "from": {"id": target.actor},
+                        "data": f"consent:{challenge.public_token}:{challenge.answer}",
+                    }
+                },
+            )
+    watched = async_sessionmaker(sessions.kw["bind"], class_=WatchSession, expire_on_commit=False)
+    before_upsert, allow_upsert = asyncio.Event(), asyncio.Event()
+    contact_held, channel_held, allow_fk = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    real_upsert = processor._upsert_contact
+
+    async def upsert(session: AsyncSession, *args: Any, **kwargs: Any) -> int:
+        if session.info.get("fk_actor") and entry == "plain_source_changed":
+            before_upsert.set()
+            await allow_upsert.wait()
+        result = await real_upsert(session, *args, **kwargs)
+        if session.info.get("fk_actor"):
+            contact_held.set()
+            await allow_fk.wait()
+        return result
+
+    monkeypatch.setattr(processor, "_upsert_contact", upsert)
+
+    async def actor() -> None:
+        async with watched() as session, session.begin():
+            await bounded(session)
+            session.info["fk_actor"] = True
+            await processor.process_event(session, actor_event)
+
+    async def consumer() -> None:
+        async with watched() as session, session.begin():
+            await bounded(session)
+            session.channel_acquired = channel_held
+            assert await load_activation_context(session, public_id=public_id, for_update=True)
+
+    first = asyncio.create_task(actor())
+    second = None
+    try:
+        if entry == "plain_source_changed":
+            await asyncio.wait_for(before_upsert.wait(), 3)
+            async with sessions() as session, session.begin():
+                await session.execute(
+                    update(Contact)
+                    .where(Contact.bot_id == bot_id, Contact.telegram_id == target.actor)
+                    .values(source_channel_id=target.channel_id)
+                )
+            allow_upsert.set()
+        await asyncio.wait_for(contact_held.wait(), 3)
+        second = asyncio.create_task(consumer())
+        await asyncio.wait_for(channel_held.wait(), 3)
+        allow_fk.set()
+        await asyncio.wait_for(asyncio.gather(first, second), 8)
+    finally:
+        allow_upsert.set()
+        allow_fk.set()
+        for task in (first, second):
+            if task is not None and not task.done():
+                task.cancel()
+        await asyncio.gather(*(task for task in (first, second) if task is not None), return_exceptions=True)
+    async with sessions() as session:
+        contact = await session.scalar(
+            select(Contact).where(Contact.bot_id == bot_id, Contact.telegram_id == target.actor)
+        )
+        assert contact and contact.source_channel_id == target.channel_id
+        if entry.startswith("plain"):
+            fresh_challenge = await session.scalar(
+                select(SubscriberChallenge).where(SubscriberChallenge.bot_id == bot_id)
+            )
+            assert fresh_challenge and fresh_challenge.source_channel_id == target.channel_id
+        else:
+            assert contact.consent_status == "active"
+        assert (
+            await session.scalar(select(func.count(FlowDelivery.id)).where(FlowDelivery.bot_id == bot_id))
+            == 2
+        )
+
+
+@pytest.mark.parametrize("persistent_write", [False, True])
+@pytest.mark.parametrize("state", ["blocked", "unsubscribed", "dead"])
+async def test_warm_activation_session_refreshes_locked_contact_before_grant(
+    audience_db: Fixture,
+    monkeypatch: pytest.MonkeyPatch,
+    persistent_write: bool,
+    state: str,
+) -> None:
+    sessions, _, bot_id, _ = audience_db
+    actor = (await subjects(audience_db, monkeypatch))[0]
+    async with sessions() as warm:
+        original = await load_activation_context(warm, public_id=actor.public_id)
+        assert (
+            original
+            and original.contact.consent_status == "none"
+            and original.contact.delivery_status == "live"
+        )
+        await warm.commit()  # API's real probe boundary with expire_on_commit=False.
+        values: dict[str, Any] = {"delivery_status": "dead"} if state == "dead" else {"consent_status": state}
+        if state == "unsubscribed":
+            values["unsubscribed_at"] = datetime.now(UTC)
+        async with sessions() as concurrent, concurrent.begin():
+            await concurrent.execute(
+                update(Contact).where(Contact.id == original.contact.id).values(**values)
+            )
+        locked = await load_activation_context(warm, public_id=actor.public_id, for_update=True)
+        assert locked and locked.contact is original.contact
+        for field, value in values.items():
+            assert getattr(locked.contact, field) == value
+        assert (
+            await grant_activation(
+                warm, context=locked, event_key="warm-session", persistent_write=persistent_write
+            )
+            is None
+        )
+        await warm.commit()
+    async with sessions() as session:
+        contact = await session.scalar(
+            select(Contact).where(Contact.bot_id == bot_id, Contact.telegram_id == actor.actor)
+        )
+        assert contact and not contact.bot_started
+        assert (
+            await session.scalar(select(func.count(FlowDelivery.id)).where(FlowDelivery.bot_id == bot_id))
+            == 0
+        )
+
+
+async def test_warm_activation_session_refreshes_paused_request_and_latest_target(
+    audience_db: Fixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sessions, _, bot_id, _ = audience_db
+    actor = (await subjects(audience_db, monkeypatch))[0]
+    monkeypatch.setattr(join_activation, "channel_approval_enabled", AsyncMock(return_value=True))
+    async with sessions() as session, session.begin():
+        await session.execute(update(ManagedBot).where(ManagedBot.id == bot_id).values(auto_approve=True))
+        await session.execute(update(Channel).where(Channel.id == actor.channel_id).values(auto_approve=True))
+        await session.execute(
+            update(JoinRequest)
+            .where(JoinRequest.channel_id == actor.channel_id)
+            .values(status="scheduled", due_at=datetime.now(UTC))
+        )
+    async with sessions() as warm:
+        original = await load_activation_context(warm, public_id=actor.public_id)
+        assert original and original.request.status == "scheduled"
+        request_id = original.request.id
+        await warm.commit()
+        expires = datetime.now(UTC) + timedelta(minutes=5)
+        async with sessions() as concurrent, concurrent.begin():
+            await concurrent.execute(
+                update(JoinRequest)
+                .where(JoinRequest.id == request_id)
+                .values(
+                    status="pending",
+                    due_at=None,
+                    error="channel_auto_approve_paused",
+                    user_chat_id=2000900,
+                    message_window_expires_at=expires,
+                )
+            )
+        locked = await load_activation_context(warm, public_id=actor.public_id, for_update=True)
+        assert locked and locked.request is original.request
+        assert locked.request.status == "pending" and locked.request.due_at is None
+        assert (
+            locked.request.error == "channel_auto_approve_paused" and locked.request.user_chat_id == 2000900
+        )
+        assert locked.request.message_window_expires_at == expires
+        delivery_id = await grant_activation(
+            warm, context=locked, event_key="warm-request", persistent_write=False
+        )
+        assert delivery_id is not None
+        await warm.commit()
+    async with sessions() as session:
+        request = await session.get(JoinRequest, request_id)
+        delivery = await session.get(FlowDelivery, delivery_id)
+        assert request and request.status == "pending" and request.due_at is None
+        assert delivery and delivery.target_chat_id == 2000900
+
+
+@pytest.mark.parametrize("mutation", ["update", "delete"])
+async def test_channel_fence_excludes_state_writers_allows_fk_and_never_upgrades_during_grant(
+    audience_db: Fixture,
+    monkeypatch: pytest.MonkeyPatch,
+    mutation: str,
+) -> None:
+    sessions, _, bot_id, _ = audience_db
+    actor = (await subjects(audience_db, monkeypatch))[0]
+    monkeypatch.setattr(join_activation, "channel_approval_enabled", AsyncMock(return_value=True))
+    acquired, release = asyncio.Event(), asyncio.Event()
+
+    async def foreign_key_holder() -> None:
+        async with sessions() as session, session.begin():
+            await bounded(session)
+            assert await session.scalar(
+                select(Channel.id)
+                .where(Channel.id == actor.channel_id)
+                .with_for_update(read=True, key_share=True)
+            )
+            acquired.set()
+            await release.wait()
+
+    async def state_writer() -> str:
+        async with sessions() as session:
+            await bounded(session)
+            await session.execute(text("SET LOCAL lock_timeout = '100ms'"))
+            statement = (
+                update(Channel).where(Channel.id == actor.channel_id).values(title="changed")
+                if mutation == "update"
+                else delete(Channel).where(Channel.id == actor.channel_id)
+            )
+            try:
+                await session.execute(statement)
+            except DBAPIError as exc:
+                state = str(getattr(exc.orig, "sqlstate", None))
+                await session.rollback()
+                return state
+            await session.rollback()
+            return "state_write_was_not_fenced"
+
+    task = None
+    try:
+        async with sessions() as session, session.begin():
+            await bounded(session)
+            context = await load_activation_context(session, public_id=actor.public_id, for_update=True)
+            assert context
+            task = asyncio.create_task(foreign_key_holder())
+            await asyncio.wait_for(acquired.wait(), 3)
+            assert await asyncio.wait_for(state_writer(), 3) == "55P03"
+            # The FK lock remains held: grant's policy refresh must stay NO KEY UPDATE.
+            assert (
+                await grant_activation(
+                    session, context=context, event_key="fk-compatible", persistent_write=False
+                )
+                is not None
+            )
+        release.set()
+        await asyncio.wait_for(task, 3)
+    finally:
+        release.set()
+        if task is not None and not task.done():
+            task.cancel()
+        if task is not None:
+            await asyncio.gather(task, return_exceptions=True)

@@ -140,7 +140,7 @@ async def load_activation_context(
         if identity is None:
             return None
         await session.get(ManagedBot, identity[0], with_for_update={"read": True}, populate_existing=True)
-        await session.get(Channel, identity[1], with_for_update=True, populate_existing=True)
+        await session.get(Channel, identity[1], with_for_update={"key_share": True}, populate_existing=True)
         query = query.with_for_update().execution_options(populate_existing=True)
     activation = await session.scalar(query)
     if activation is None:
@@ -148,8 +148,8 @@ async def load_activation_context(
     request_query = select(JoinRequest).where(JoinRequest.id == activation.join_request_id)
     contact_query = select(Contact).where(Contact.id == activation.contact_id)
     if for_update:
-        request_query = request_query.with_for_update()
-        contact_query = contact_query.with_for_update()
+        request_query = request_query.with_for_update().execution_options(populate_existing=True)
+        contact_query = contact_query.with_for_update().execution_options(populate_existing=True)
     request = await session.scalar(request_query)
     bot = await session.get(ManagedBot, activation.bot_id)
     channel = await session.get(Channel, request.channel_id) if request is not None else None
@@ -307,7 +307,7 @@ async def grant_activation(
     activation.error = ""
     per_channel = await channel_approval_enabled(session)
     if per_channel:
-        await session.refresh(context.channel, with_for_update=True)
+        await session.refresh(context.channel, with_for_update={"key_share": True})
         await session.refresh(context.request, with_for_update=True)
     enabled, _ = approval_settings(context.bot, context.channel, enabled=per_channel)
     # Manual backlog remains manual until its owner explicitly includes it.

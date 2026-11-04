@@ -237,7 +237,7 @@ async def _upsert_channel(session: AsyncSession, bot_id: int, chat: dict[str, An
     channel = await session.scalar(select(Channel).where(
         Channel.bot_id == bot_id, Channel.telegram_id == int(chat["id"]),
         Channel.connection_enabled.is_(True), Channel.is_active.is_(True),
-    ).with_for_update())
+    ).with_for_update(key_share=True))
     if channel is None:
         return None
     channel.title = str(chat.get("title") or chat["id"])
@@ -279,8 +279,9 @@ async def _private_activation_contexts(
     if not wanted:
         return [], None
     # Lock every channel first: loading one context at a time would hold Contact while waiting on the next channel.
+    # NO KEY UPDATE fences channel writers while permitting Contact/challenge FK KEY SHARE.
     await session.execute(select(Channel.id).where(Channel.bot_id == bot.id, Channel.id.in_(wanted.values()))
-                          .order_by(Channel.id).with_for_update())
+                          .order_by(Channel.id).with_for_update(key_share=True))
     contexts = {}
     for public_id in sorted(wanted, key=lambda key: (wanted[key], str(key))):
         context = await load_activation_context(session, public_id=public_id, for_update=True,
