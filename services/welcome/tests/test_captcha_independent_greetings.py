@@ -482,3 +482,51 @@ async def test_known_private_user_captcha_reuses_delivery_even_after_dedupe_wind
             await session.scalar(select(func.count(FlowDelivery.id)).where(FlowDelivery.bot_id == bot_id))
             == 1
         )
+
+
+@pytest.mark.parametrize("empty", [False, True])
+async def test_expired_repeat_preserves_granted_history_without_recovering_empty_delivery(
+    audience_db: Fixture, monkeypatch: pytest.MonkeyPatch, empty: bool
+) -> None:
+    sessions, _, _, _ = audience_db
+    bot_id, channel = await prepare(audience_db, monkeypatch)
+    async with sessions() as session, session.begin():
+        await join(session, bot_id, channel)
+        activation = await session.scalar(
+            select(JoinRequestActivation).where(JoinRequestActivation.bot_id == bot_id)
+        )
+        bot = await session.get(ManagedBot, bot_id)
+        flow = await session.scalar(select(FlowDelivery).where(FlowDelivery.bot_id == bot_id))
+        assert activation and bot and flow
+        token = build_activation_token(activation.public_id, bot.path_secret)
+        await callback(session, bot_id, token)
+        assert activation.status == "granted" and activation.granted_at is not None
+        granted_at, error = activation.granted_at, activation.error
+        if empty:
+            await session.delete(flow)
+            await session.flush()
+            await session.refresh(activation)
+            assert activation.delivery_id is None
+        activation.expires_at = datetime.now(UTC) - timedelta(seconds=1)
+        await callback(session, bot_id, token, update_id=11)
+        assert (activation.status, activation.granted_at, activation.error) == ("granted", granted_at, error)
+        if empty:
+            # Even real new write access cannot resurrect an expired activation.
+            await processor.process_event(
+                session,
+                InboxEvent(
+                    bot_id=bot_id,
+                    update_id=12,
+                    payload={
+                        "message": {
+                            "from": {"id": 900},
+                            "chat": {"type": "private", "id": 900},
+                            "text": "/start gramly_" + token,
+                        }
+                    },
+                ),
+            )
+        assert await session.scalar(
+            select(func.count(FlowDelivery.id)).where(FlowDelivery.bot_id == bot_id)
+        ) == (0 if empty else 1)
+        assert (activation.status, activation.granted_at, activation.error) == ("granted", granted_at, error)

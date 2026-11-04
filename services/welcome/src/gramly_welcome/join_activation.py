@@ -250,6 +250,8 @@ async def grant_activation(
     if not context.bot.is_active or not context.channel.is_active or not context.channel.connection_enabled:
         return None
     if activation.expires_at <= current:
+        if activation.granted_at is not None:
+            return activation.delivery_id
         activation.status = "expired"
         activation.error = "activation_expired"
         return None
