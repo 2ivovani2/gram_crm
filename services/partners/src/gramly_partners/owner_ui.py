@@ -95,10 +95,13 @@ def stage_screen(session, keyring, chat_id: int, message: str, markup: dict | No
                    "link_preview_options": {"is_disabled": True}, "_notice": True}
         if markup is not None:
             payload["reply_markup"] = markup
+        if session.info.get("owner_ui_request_id"):
+            payload["_request_id"] = session.info["owner_ui_request_id"]
     else:
         ui = ui_data(state)
         ui.update(revision=secrets.token_hex(6), pages=pages or [message], page=0,
                   route=session.info.get("owner_ui_route", "menu"),
+                  request_id=session.info.get("owner_ui_request_id"),
                   started_at=session.info.get("owner_event_created_at"),
                   markup=markup if markup is not None else ui.get("markup") or {"inline_keyboard": []})
         payload = screen_payload(state, chat_id, ui)

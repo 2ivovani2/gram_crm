@@ -141,6 +141,11 @@ async def retry(sessions: async_sessionmaker[AsyncSession], model: Any, identifi
         else:
             row.status = "dead"
         if model is InboxEvent and row.status == "dead":
+            try:
+                session.info["owner_ui_request_id"] = (json.loads(keyring.decrypt(row.payload_ciphertext)).get("request_id")
+                                                       if row.source_key.startswith("operation:") else None)
+            except Exception:
+                session.info["owner_ui_request_id"] = None
             row.payload_ciphertext = keyring.encrypt("{}")
             row.finished_at = utcnow()
             if (row.source_key == "owner" or row.source_key.startswith("operation:onboard:")) and settings.owner_allowed(row.actor_telegram_id):
@@ -248,6 +253,7 @@ async def process_inbox(sessions: async_sessionmaker[AsyncSession], settings: Se
                 row.attempts -= 1
                 return
         payload = json.loads(keyring.decrypt(row.payload_ciphertext))
+        session.info["owner_ui_request_id"] = payload.get("request_id") if row.source_key.startswith("operation:") else None
         if row.source_key.startswith("payment:"):
             from .payments import process_update
             realm = row.source_key.split(":")[2]
@@ -340,7 +346,9 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
             if state is not None:
                 ui = ui_data(state)
                 if payload.pop("_notice", False):
-                    if ui.get("route") == "connecting" and payload.get("reply_markup"):
+                    request_id = payload.pop("_request_id", None)
+                    if (ui.get("route") == "connecting" and request_id is not None
+                            and request_id == ui.get("request_id") and payload.get("reply_markup")):
                         ui.update(revision=secrets.token_hex(6), pages=[payload["text"]], page=0,
                                   route="menu", markup=payload["reply_markup"])
                         payload = screen_payload(state, row.chat_id, ui)
@@ -366,6 +374,7 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                     row.method = "sendMessage"
             else:
                 payload.pop("_notice", None)
+                payload.pop("_request_id", None)
                 row.method = "sendMessage"
             row.payload_ciphertext = keyring.encrypt(json.dumps(payload))
         method, bot_id, chat_id = row.method, row.bot_id, row.chat_id

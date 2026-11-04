@@ -167,7 +167,8 @@ async def connect(session: AsyncSession, settings: Settings, keyring: TokenKeyri
     await record_state(session, bot, "connecting")
     session.add(InboxEvent(source_key=f"operation:{bot.id}", update_id=bot.revision,
                            bot_id=bot.id, payload_ciphertext=keyring.encrypt(json.dumps({
-                               "kind": "configure", "bot_id": bot.id, "revision": bot.revision}))))
+                               "kind": "configure", "bot_id": bot.id, "revision": bot.revision,
+                               "request_id": session.info.get("owner_ui_request_id")}))))
     state.step = "menu"
     state.revision += 1
     enqueue(session, keyring, owner.telegram_id,
@@ -245,10 +246,11 @@ async def _owner_event(session: AsyncSession, settings: Settings, keyring: Token
     if token_match:
         if state.step == "token":
             session.info["owner_ui_route"] = "connecting"
+            request_id = session.info["owner_ui_request_id"] = secrets.token_hex(12)
             session.add(InboxEvent(source_key=f"operation:onboard:{owner.id}", update_id=update["update_id"],
                                    actor_telegram_id=actor, payload_ciphertext=keyring.encrypt(json.dumps({
                                        "kind": "connect_token", "owner_id": owner.id,
-                                       "program_id": state.program_id, "token": token_match[0]}))))
+                                       "program_id": state.program_id, "token": token_match[0], "request_id": request_id}))))
             state.step = "menu"
             state.revision += 1
             enqueue(session, keyring, actor, "Токен получен. Проверяем подключение; результат пришлём здесь.")
@@ -332,6 +334,7 @@ async def owner_event(session: AsyncSession, settings: Settings, keyring: TokenK
     finally:
         session.info.pop("owner_ui_state", None)
         session.info.pop("owner_ui_route", None)
+        session.info.pop("owner_ui_request_id", None)
 
 
 async def bot_operation(session: AsyncSession, settings: Settings, keyring: TokenKeyring,

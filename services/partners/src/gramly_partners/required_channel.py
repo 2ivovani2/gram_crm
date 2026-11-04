@@ -50,21 +50,35 @@ async def check_membership(sessions, settings, telegram: Telegram | None, telegr
         if not isinstance(member, dict) or not isinstance(member.get("status"), str):
             raise TelegramError("membership_response")
     except TelegramError:
-        return membership_view(settings, positive and 0 <= age < ERROR_GRACE_SECONDS, unavailable=True)
+        # Grace must use the latest observation: an older in-flight check cannot undo a forced revocation.
+        async with sessions() as session:
+            state = await owner_state(session, telegram_id)
+            raw = (state.data or {}).get("membership") if state else None
+            latest = raw if isinstance(raw, dict) else {}
+        checked = latest.get("checked_at")
+        age = utcnow().timestamp() - (checked if isinstance(checked, (int, float)) else 0)
+        allowed = (latest.get("channel_id") == settings.required_channel_id
+                   and member_allowed(str(latest.get("status")), bool(latest.get("is_member")))
+                   and 0 <= age < ERROR_GRACE_SECONDS)
+        return membership_view(settings, allowed, unavailable=True)
     status = member["status"]
     is_member = bool(member.get("is_member", status in {"member", "administrator", "creator"}))
+    allowed = member_allowed(status, is_member)
     async with sessions() as session, session.begin():
         state = await owner_state(session, telegram_id, lock=True)
         if state is not None:
             previous = (state.data or {}).get("membership")
             previous = previous if isinstance(previous, dict) else {}
             checked = previous.get("checked_at")
-            # A slower request must not overwrite a newer membership observation.
-            if (checked if isinstance(checked, (int, float)) else 0) <= now.timestamp():
+            # A newer same-channel observation governs both persistence and the current decision.
+            if (previous.get("channel_id") == settings.required_channel_id
+                    and (checked if isinstance(checked, (int, float)) else 0) > now.timestamp()):
+                allowed = member_allowed(str(previous.get("status")), bool(previous.get("is_member")))
+            else:
                 state.data = {**(state.data or {}), "membership": {
                     "channel_id": settings.required_channel_id, "status": status,
                     "is_member": is_member, "checked_at": now.timestamp()}}
-    return membership_view(settings, member_allowed(status, is_member))
+    return membership_view(settings, allowed)
 
 
 def gate_screen(settings, membership: dict[str, Any]) -> tuple[str, dict]:

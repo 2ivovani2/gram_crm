@@ -10,7 +10,7 @@ from gramly_partners.bot import main_buttons, owner_event
 from gramly_partners.crypto import TokenKeyring
 from gramly_partners.models import Outbox, OwnerState, utcnow
 from gramly_partners.owner_ui import section_pages, split_plain, ui_data
-from gramly_partners.telegram import TelegramError
+from gramly_partners.telegram import Telegram, TelegramError
 from gramly_partners.worker import claim, process_outbox, retry
 from sqlalchemy import select
 
@@ -283,7 +283,7 @@ async def test_onboarding_probe_uses_no_db_connection_and_preserves_newer_fsm(ap
         session.add(OwnerState(owner_id=1, step='newer-form', revision=99, data={}))
         session.add(InboxEvent(source_key='operation:onboard:1', update_id=1, actor_telegram_id=101,
                     payload_ciphertext=keys.encrypt(json.dumps({'kind': 'connect_token', 'owner_id': 1,
-                    'program_id': 1, 'token': '777777:' + 'a' * 35}))))
+                    'program_id': 1, 'token': '777777:' + 'a' * 35, 'request_id': 'probe-request'}))))
     def registry(_request):
         assert sessions.kw['bind'].pool.checkedout() == 0
         return httpx.Response(200, json={'registered': False})
@@ -303,6 +303,8 @@ async def test_onboarding_probe_uses_no_db_connection_and_preserves_newer_fsm(ap
     async with sessions() as session:
         assert (await session.get(OwnerState, 1)).revision == 99
         assert (await session.scalar(select(ManagedBot))).status == 'connecting'
+        operation = await session.scalar(select(InboxEvent).where(InboxEvent.source_key.like('operation:%'), InboxEvent.bot_id.is_not(None)))
+        assert json.loads(keys.decrypt(operation.payload_ciphertext))['request_id'] == 'probe-request'
 
 
 async def test_explicit_start_replaces_old_anchor_only_after_new_message_is_confirmed(app):
@@ -341,3 +343,109 @@ async def test_empty_input_returns_actionable_menu(app, value):
     async with app.state.sessions() as session:
         ui = ui_data(await session.get(OwnerState, 1))
         assert 'programs' in ui['actions'].values()
+
+
+@pytest.mark.parametrize(('older', 'newer'), [('member', 'left'), ('left', 'member'), ('error', 'left')])
+async def test_newer_forced_membership_observation_governs_slow_check_result(app, older, newer):
+    import asyncio
+    settings, sessions = app.state.settings, app.state.sessions
+    settings.required_channel_id = -100987654
+    async with sessions() as session, session.begin():
+        session.add(OwnerState(owner_id=1, step='menu', revision=1, data={'membership': {
+            'channel_id': settings.required_channel_id, 'status': 'member', 'is_member': True,
+            'checked_at': (utcnow()-timedelta(seconds=5)).timestamp()}}))
+    started, release = asyncio.Event(), asyncio.Event()
+    class RacingTelegram:
+        calls = 0
+        async def call(self, *_args, **_kwargs):
+            self.calls += 1
+            if self.calls == 1:
+                started.set()
+                await release.wait()
+                if older == 'error':
+                    raise TelegramError('telegram_unavailable', retry_after=5)
+                return {'status': older}
+            return {'status': newer}
+    telegram = RacingTelegram()
+    slow = asyncio.create_task(required_channel.check_membership(sessions, settings, telegram, 101, force=True))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        fast = await required_channel.check_membership(sessions, settings, telegram, 101, force=True)
+        assert fast['allowed'] is (newer == 'member')
+        release.set()
+        result = await asyncio.wait_for(slow, 2)
+        assert result['allowed'] is (newer == 'member')
+        assert result['temporarily_unavailable'] is (older == 'error')
+        async with sessions() as session:
+            assert (await session.get(OwnerState, 1)).data['membership']['status'] == newer
+    finally:
+        release.set()
+        await asyncio.gather(slow, return_exceptions=True)
+
+
+async def test_getme_timeout_keeps_encrypted_onboarding_pending_and_does_not_mutate_fsm(app):
+    from gramly_partners.models import InboxEvent, ManagedBot
+    from gramly_partners.worker import process_inbox
+    settings, sessions = app.state.settings, app.state.sessions
+    keys = TokenKeyring.parse(settings.token_encryption_keys)
+    token = '777777:' + 'a' * 35
+    async with sessions() as session, session.begin():
+        session.add(OwnerState(owner_id=1, step='newer-form', revision=99, data={}))
+        session.add(InboxEvent(source_key='operation:onboard:1', update_id=1, actor_telegram_id=101,
+                    payload_ciphertext=keys.encrypt(json.dumps({'kind': 'connect_token', 'owner_id': 1,
+                    'program_id': 1, 'token': token}))))
+    async def timeout(request):
+        assert request.url.path.endswith('/getMe')
+        assert sessions.kw['bind'].pool.checkedout() == 0
+        raise httpx.ReadTimeout('mock getMe timeout', request=request)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(timeout)) as client:
+        item = await claim(sessions, InboxEvent, 60, lane='operation')
+        with pytest.raises(TelegramError) as error:
+            await process_inbox(sessions, settings, Telegram(client), keys, *item)
+    assert error.value.retry_after == 5 and not error.value.ambiguous
+    await retry(sessions, InboxEvent, *item, error.value, settings, keys)
+    async with sessions() as session:
+        row = await session.get(InboxEvent, item[0])
+        assert row.status == 'pending' and token in keys.decrypt(row.payload_ciphertext)
+        assert token not in row.payload_ciphertext and (await session.get(OwnerState, 1)).revision == 99
+        assert await session.scalar(select(ManagedBot)) is None
+
+
+async def test_old_connection_completion_preserves_newer_connecting_request_and_matching_result_finishes_it(app):
+    from gramly_partners.bot import enqueue
+    from gramly_partners.models import InboxEvent
+    keys = TokenKeyring.parse(app.state.settings.token_encryption_keys)
+    telegram = ScreenTelegram(app.state.sessions)
+    request_ids = []
+    for suffix, message_id in [('a', 10), ('b', 11)]:
+        await dispatch(app, keys, callback='program:1', message_id=2)
+        await drain(app, keys, telegram)
+        token, anchor = await action(app, 'connect:1')
+        await dispatch(app, keys, callback=token, message_id=anchor)
+        await drain(app, keys, telegram)
+        await dispatch(app, keys, value='777777:'+suffix*35, message_id=message_id)
+        await drain(app, keys, telegram)
+        async with app.state.sessions() as session:
+            ui = ui_data(await session.get(OwnerState, 1))
+            request_ids.append(ui['request_id'])
+            assert ui['route'] == 'connecting'
+            operation = await session.scalar(select(InboxEvent).where(
+                InboxEvent.source_key == 'operation:onboard:1', InboxEvent.update_id == message_id))
+            assert json.loads(keys.decrypt(operation.payload_ciphertext))['request_id'] == request_ids[-1]
+    request_id = request_ids[1]
+    assert request_ids[0] != request_id
+    for origin, body in [(request_ids[0], 'Бот A подключён'), (request_id, 'Бот B подключён')]:
+        async with app.state.sessions() as session, session.begin():
+            session.info['owner_ui_request_id'] = origin
+            enqueue(session, keys, 101, body, main_buttons(app.state.settings))
+        await drain(app, keys, telegram)
+        async with app.state.sessions() as session:
+            ui = ui_data(await session.get(OwnerState, 1))
+        if origin != request_id:
+            assert ui['route'] == 'connecting' and ui['request_id'] == request_id
+            assert list(ui['actions'].values()) == ['menu']
+            assert 'Токен получен' in ui['pages'][0]
+        else:
+            assert ui['route'] == 'menu' and ui['pages'] == [body]
+            assert 'programs' in ui['actions'].values()
+    assert all('_request_id' not in payload for _, payload in telegram.calls)
