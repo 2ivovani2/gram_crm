@@ -18,7 +18,8 @@ from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
-from sqlalchemy import func, or_, select
+from sqlalchemy import and_, func, or_, select
+from sqlalchemy.sql.elements import ColumnElement
 from telethon import TelegramClient
 
 from .config import get_settings
@@ -37,6 +38,18 @@ LEASE_TIME = timedelta(minutes=4)
 
 class ViewPoolError(ValueError):
     pass
+
+
+class PrivateBindingUnavailable(ViewPoolError):
+    """No currently healthy existing membership; a caller may request an authorized reconnect."""
+
+
+def healthy_account_conditions(now: datetime) -> tuple[ColumnElement[bool], ...]:
+    return (
+        ViewMtprotoAccount.status == "healthy", ViewMtprotoAccount.disabled.is_(False),
+        ViewMtprotoAccount.checked_at >= now - HEALTH_TTL,
+        or_(ViewMtprotoAccount.cooldown_until.is_(None), ViewMtprotoAccount.cooldown_until <= now),
+    )
 
 
 def _keyring() -> TokenKeyring:
@@ -109,12 +122,7 @@ async def healthy_count() -> int:
         return int(
             await session.scalar(
                 select(func.count(ViewMtprotoAccount.id)).where(
-                    ViewMtprotoAccount.status == "healthy",
-                    ViewMtprotoAccount.disabled.is_(False),
-                    ViewMtprotoAccount.checked_at >= now - HEALTH_TTL,
-                    or_(
-                        ViewMtprotoAccount.cooldown_until.is_(None), ViewMtprotoAccount.cooldown_until <= now
-                    ),
+                    *healthy_account_conditions(now),
                 )
             )
             or 0
@@ -130,12 +138,14 @@ async def analytics_available() -> bool:
 
 @asynccontextmanager
 async def lease_account(
-    account_id: int | None = None, *, for_private_join: bool = False
+    account_id: int | None = None, *, for_private_join: bool = False, private_channel_id: int | None = None
 ) -> AsyncIterator[tuple[int, TelegramClient]]:
     from telethon.errors import FloodWaitError
 
     from .hello_capacity import view_capacity_available
 
+    if private_channel_id is not None and (account_id is not None or for_private_join):
+        raise ViewPoolError("Неверный способ выбора аккаунта")
     if not await view_capacity_available():
         raise ViewPoolError("Аналитика временно отложена: выполняются приветствия. Повторите позже.")
     now = datetime.now(UTC)
@@ -147,13 +157,15 @@ async def lease_account(
             .subquery()
         )
         query = select(ViewMtprotoAccount).where(
-            ViewMtprotoAccount.status == "healthy",
-            ViewMtprotoAccount.disabled.is_(False),
-            ViewMtprotoAccount.checked_at >= now - HEALTH_TTL,
-            or_(ViewMtprotoAccount.cooldown_until.is_(None), ViewMtprotoAccount.cooldown_until <= now),
+            *healthy_account_conditions(now),
             or_(ViewMtprotoAccount.lease_until.is_(None), ViewMtprotoAccount.lease_until < now),
         )
-        if account_id is not None:
+        membership = None
+        if private_channel_id is not None:
+            membership = ViewMtprotoAccount.id.in_(select(ViewPrivateChannel.account_id).where(
+                ViewPrivateChannel.channel_id == private_channel_id, ViewPrivateChannel.status == "active"))
+            query = query.where(membership).order_by(ViewMtprotoAccount.last_used_at.asc().nullsfirst())
+        elif account_id is not None:
             query = query.where(ViewMtprotoAccount.id == account_id)
         elif for_private_join:
             query = (
@@ -175,6 +187,15 @@ async def lease_account(
             query.with_for_update(of=ViewMtprotoAccount, skip_locked=True).limit(1)
         )
         if account is None:
+            if membership is not None:
+                # A lease or active FloodWait means wait, not permission to join using another account.
+                known = await session.scalar(select(select(ViewMtprotoAccount.id).where(
+                    membership, ViewMtprotoAccount.disabled.is_(False),
+                    or_(and_(ViewMtprotoAccount.status == "healthy", ViewMtprotoAccount.checked_at >= now - HEALTH_TTL),
+                        and_(ViewMtprotoAccount.status == "cooldown", ViewMtprotoAccount.cooldown_until > now)),
+                ).exists()))
+                if not known:
+                    raise PrivateBindingUnavailable("Нет рабочего аккаунта с сохранённым доступом к каналу")
             raise ViewPoolError("Нет свободного аккаунта с доступом к каналу")
         account.lease_owner = lease_id
         account.lease_until = now + LEASE_TIME

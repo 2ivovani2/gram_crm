@@ -1263,7 +1263,7 @@ async def _analyze_private_impl(chat_id: int, owner_id: int, channel_id: int, *,
         return False
     from .view_private import analyze_saved_private
     try:
-        title, count, observed = await analyze_saved_private(linked.account_id, channel_id)
+        title, count, observed = await analyze_saved_private(owner_id, channel_id)
         async with session_factory() as session:
             windows = await measured_windows(session, channel_id, count or 0, now=datetime.now(UTC))
         if send_card:
