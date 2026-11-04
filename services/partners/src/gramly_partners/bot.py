@@ -237,7 +237,7 @@ async def _owner_event(session: AsyncSession, settings: Settings, keyring: Token
                     session.add(Outbox(chat_id=actor, method=RENDER_METHOD,
                                        payload_ciphertext=keyring.encrypt(json.dumps(payload))))
                 return
-        elif (command not in {"menu", "programs", "faq"} and not command.startswith(("category:", "program:"))
+        elif (command not in {"menu", "programs", "faq", "required-channel:check"} and not command.startswith(("category:", "program:"))
               and not (not settings.owner_ui_enabled and not ui.get("revision") and command.startswith("connect:"))):
             # Legacy menus may navigate; old connection buttons can never change a form.
             enqueue(session, keyring, actor,

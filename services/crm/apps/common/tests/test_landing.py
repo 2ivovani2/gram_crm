@@ -141,7 +141,7 @@ def test_landing_explains_wallet_funding_and_real_access_terms(client):
     assert "Выберите доступ" in content and "Подтвердите списание" in content
     assert "30, 90, 180 или 360 дней" in content
     assert "Точную сумму списания в USDT" in content
-    assert "партнёрский баланс в RUB" in content
+    assert "Баланс услуг Hello, реферальные начисления Hello и баланс Partners учитываются отдельно." in content
     assert "оплаченный срок доступа сохранится" in content
     assert "раз в час, не дольше 72 часов" in content
     assert "Пополнение само по себе не покупает доступ" in content

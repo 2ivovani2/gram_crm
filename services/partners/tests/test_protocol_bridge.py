@@ -191,3 +191,15 @@ async def test_bridge_bot_failure_notice_uses_existing_owner_protocol(app, moder
         assert notice.method == (RENDER_METHOD if modern else "sendMessage")
         state = await session.get(OwnerState, 1)
         assert bool(state and ui_data(state)) is modern
+
+
+async def test_fresh_bridge_member_recheck_opens_menu_without_stale_message(app):
+    app.state.settings.owner_ui_enabled = False
+    keys = TokenKeyring.parse(app.state.settings.token_encryption_keys)
+    await dispatch(app, keys, membership={"allowed": False})
+    await dispatch(app, keys, callback="required-channel:check", message_id=123, membership={"allowed": True})
+    async with app.state.sessions() as session:
+        row = await session.scalar(select(Outbox).where(Outbox.method == "sendMessage").order_by(Outbox.id.desc()))
+        payload = json.loads(keys.decrypt(row.payload_ciphertext))
+        assert "Выберите программу" in payload["text"] and "устарел" not in payload["text"]
+        assert "ui" not in ((await session.get(OwnerState, 1)).data or {})
