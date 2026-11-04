@@ -1,0 +1,162 @@
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: default-deny, namespace: gramly-partners}
+spec:
+  podSelector: {}
+  policyTypes: [Ingress, Egress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: partners-api-ingress, namespace: gramly-partners}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: gramly-partners-api}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: gramly-partners-web}}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: gramly-welcome}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: gramly-welcome-web}}
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: observability}}
+      ports: [{protocol: TCP, port: 8080}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: partners-web-ingress, namespace: gramly-partners}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: gramly-partners-web}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: traefik-public}}
+      ports: [{protocol: TCP, port: 8080}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: partners-worker-metrics, namespace: gramly-partners}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: gramly-partners-worker}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: observability}}
+      ports: [{protocol: TCP, port: 9090}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: partners-dns, namespace: gramly-partners}
+spec:
+  podSelector: {}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: kube-system}}
+      ports: [{protocol: UDP, port: 53}, {protocol: TCP, port: 53}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: partners-runtime-egress, namespace: gramly-partners}
+spec:
+  podSelector:
+    matchExpressions:
+      - key: app.kubernetes.io/name
+        operator: In
+        values: [gramly-partners-api, gramly-partners-worker]
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector: {matchLabels: {cnpg.io/cluster: gramly-partners-postgres}}
+      ports: [{protocol: TCP, port: 5432}]
+    - to:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: gramly-partners-s3}}
+      ports: [{protocol: TCP, port: 8443}]
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: gramly-welcome}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: gramly-welcome-api}}
+      ports: [{protocol: TCP, port: 8080}]
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: observability}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: prometheus}}
+      ports: [{protocol: TCP, port: 9090}]
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16]
+      ports: [{protocol: TCP, port: 443}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: partners-web-egress, namespace: gramly-partners}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: gramly-partners-web}}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: gramly-partners-api}}
+      ports: [{protocol: TCP, port: 8080}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: partners-migration-egress, namespace: gramly-partners}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: gramly-partners-migrate}}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - podSelector: {matchLabels: {cnpg.io/cluster: gramly-partners-postgres}}
+      ports: [{protocol: TCP, port: 5432}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: partners-db-ingress, namespace: gramly-partners}
+spec:
+  podSelector: {matchLabels: {cnpg.io/cluster: gramly-partners-postgres}}
+  policyTypes: [Ingress, Egress]
+  ingress:
+    - from:
+        - podSelector: {matchLabels: {cnpg.io/cluster: gramly-partners-postgres}}
+        - podSelector: {matchLabels: {app.kubernetes.io/part-of: gramly-partners}}
+      ports: [{protocol: TCP, port: 5432}]
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: cnpg-system}}
+      ports: [{protocol: TCP, port: 8000}]
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: observability}}
+      ports: [{protocol: TCP, port: 9187}]
+  egress:
+    - to:
+        - podSelector: {matchLabels: {cnpg.io/cluster: gramly-partners-postgres}}
+      ports: [{protocol: TCP, port: 5432}]
+    - to:
+        - podSelector: {matchLabels: {app.kubernetes.io/name: gramly-partners-s3}}
+      ports: [{protocol: TCP, port: 8443}]
+    - to:
+        - ipBlock:
+            cidr: 0.0.0.0/0
+            except: [10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16]
+      ports: [{protocol: TCP, port: 443}]
+    # CNPG's instance manager needs its own namespace-scoped Kubernetes API permissions.
+    - ports: [{protocol: TCP, port: 443}, {protocol: TCP, port: 6443}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: welcome-web-to-partners, namespace: gramly-welcome}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: gramly-welcome-web}}
+  policyTypes: [Egress]
+  egress:
+    - to:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: gramly-partners}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: gramly-partners-api}}
+      ports: [{protocol: TCP, port: 8080}]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: {name: welcome-registry-from-partners, namespace: gramly-welcome}
+spec:
+  podSelector: {matchLabels: {app.kubernetes.io/name: gramly-welcome-api}}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector: {matchLabels: {kubernetes.io/metadata.name: gramly-partners}}
+          podSelector: {matchLabels: {app.kubernetes.io/name: gramly-partners-worker}}
+      ports: [{protocol: TCP, port: 8080}]

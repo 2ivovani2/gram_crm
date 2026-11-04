@@ -1,0 +1,10 @@
+# Apply only during the pre-admission pilot, to the NEW Partners cluster, never Hello.
+# Password Secret must be created separately before adding the managed role.
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata: {name: gramly-partners-staging-database, namespace: gramly-partners}
+spec:
+  name: gramly_partners_staging
+  owner: gramly_partners_staging
+  cluster: {name: gramly-partners-postgres}
+  databaseReclaimPolicy: retain

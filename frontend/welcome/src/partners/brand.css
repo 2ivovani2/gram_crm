@@ -1,0 +1,7 @@
+/* Shared Partners brand accents; product/theme roles remain in their adapters. */
+:root {
+  --gramly-partners-violet: #7c3aed;
+  --gramly-partners-violet-light: #6d28d9;
+  --gramly-partners-soft: #ede9fe;
+  --gramly-partners-ink: #171223;
+}

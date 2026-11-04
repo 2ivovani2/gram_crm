@@ -1,0 +1,534 @@
+import {test,expect} from "@playwright/test";
+import {origin,mediaId,bot,dashboard,pageOf,setup,go} from "./partners-fixtures.js";
+test.skip(!origin,"Local Welcome Vite server required");
+for (const width of [390, 1440])
+  test(`Mini App excludes administration despite stale staff claims ${width}`, async ({ page }) => {
+    await page.setViewportSize({ width, height: 932 });
+    const adminRequests = [];
+    page.on("request", request => {
+      const path = new URL(request.url()).pathname;
+      if (path.startsWith("/api/v1/team/") || path.startsWith("/api/admin/"))
+        adminRequests.push(path);
+    });
+    await setup(page, { session: {
+      owner_allowed: width === 390,
+      permissions: ["content.view", "access.manage", "payouts.manage"],
+      is_super_admin: true,
+    } });
+    await go(page, "FAQ");
+    await expect(page.getByRole("button", { name: /Команда|Комплекты|Сотрудники/ })).toHaveCount(0);
+    await expect(page.getByRole("navigation", { name: "Разделы GramlyPartners" })).toHaveCount(0);
+    expect(adminRequests).toEqual([]);
+  });
+
+for (const width of [390, 430, 1440])
+  for (const theme of ["dark", "light"])
+    test(`Partners responsive ${width} ${theme}`, async ({
+      page,
+    }, testInfo) => {
+      await page.setViewportSize({ width, height: 932 });
+      await setup(page, { theme });
+      await expect(
+        page.getByText("Тестовый баланс", { exact: true }),
+      ).toBeVisible();
+      await expect(page.getByRole("status", { name: "Актуальность статистики" })).toHaveCount(0);
+      await page.getByRole("button", { name: "Изменить период и бота", exact: true }).click();
+      await expect(page.getByLabel("С даты", { exact: true })).toHaveValue(
+        "2026-11-01",
+      );
+      await expect(page.getByLabel("По дату", { exact: true })).toHaveValue(
+        "2026-11-30",
+      );
+      await page.getByRole("button", { name: "Отмена", exact: true }).click();
+      await expect(page.getByRole("dialog")).not.toBeVisible();
+      const contrast = await page
+        .locator(".partners-balance > strong")
+        .first()
+        .evaluate((node) => {
+          const context = document.createElement("canvas").getContext("2d");
+          const rgb = (value) => {
+            context.fillStyle = value;
+            context.fillRect(0, 0, 1, 1);
+            return Array.from(context.getImageData(0, 0, 1, 1).data).slice(0, 3);
+          };
+          const luminance = (values) =>
+            values
+              .map((value) => {
+                const v = value / 255;
+                return v <= 0.04045 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4;
+              })
+              .reduce(
+                (sum, value, index) =>
+                  sum + value * [0.2126, 0.7152, 0.0722][index],
+                0,
+              );
+          const text = luminance(rgb(getComputedStyle(node).color));
+          const background = luminance(
+            rgb(
+              getComputedStyle(node.closest('[data-slot="card"]'))
+                .backgroundColor,
+            ),
+          );
+          return (
+            (Math.max(text, background) + 0.05) /
+            (Math.min(text, background) + 0.05)
+          );
+        });
+      expect(contrast).toBeGreaterThanOrEqual(4.5);
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+      ).toBeTruthy();
+      await page.screenshot({
+        path: testInfo.outputPath("dashboard.png"),
+        fullPage: true,
+      });
+      await go(page, "Статистика");
+      await page.getByRole("button", { name: "Доход", exact: true }).click();
+      await expect(
+        page.getByRole("img", { name: /Доход владельца/ }),
+      ).toBeVisible();
+      await page.getByText("Точные значения графика", { exact: true }).click();
+      await expect(page.getByRole("table")).toBeVisible();
+      await go(page, "Мои боты");
+      await expect(
+        page.getByRole("heading", { name: bot.title }),
+      ).toBeVisible();
+      await page.getByRole("button", { name: "Пауза", exact: true }).click();
+      await expect(page.getByRole("dialog")).toBeVisible();
+      await page.keyboard.press("Escape");
+      await expect(page.getByRole("dialog")).not.toBeVisible();
+      await go(page, "Продажи");
+      await expect(
+        page.getByText("Тестовая продажа", { exact: false }),
+      ).toBeVisible();
+      await go(page, "FAQ");
+      await page.getByText("Как подключить бота?", { exact: true }).click();
+      await expect(page.getByText(/<script>Это обычный текст/)).toBeVisible();
+      expect(
+        await page.evaluate(
+          () => document.documentElement.scrollWidth <= innerWidth,
+        ),
+      ).toBeTruthy();
+    });
+
+for (const stale of [true, false])
+  test(`owner separates fresh balance from statistics freshness ${stale}`, async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 932 });
+    await setup(page, { theme: "light", session: { ledger_mode: "live" }, routeOverride: async (r, path) => {
+      if (path !== "/dashboard") return false;
+      await r.fulfill({ json: { ...dashboard, is_test: false, stale, collected_at: "2026-11-04T09:00:00Z",
+        totals: { ...dashboard.totals, stars_equivalent_usd: "0.00" },
+        balance: { available_usd: "17.25", reserved_usd: "0.00", stars_equivalent_usd: "0.00" } } });
+      return true;
+    } });
+    const notice = page.getByRole("status", { name: "Актуальность статистики" });
+    const balance = page.locator(".partners-balance");
+    await expect(balance.getByRole("heading", { name: "Доступный баланс", exact: true })).toBeVisible();
+    await expect(balance.locator("strong")).toContainText("17,25");
+    await expect(balance).not.toContainText("устарела");
+    await expect(page.getByRole("main")).not.toContainText("Stars");
+    await expect(notice).toHaveCount(stale ? 1 : 0);
+    if (stale) {
+      await expect(notice).toContainText("Статистика устарела");
+      await expect(notice.locator("time")).toHaveAttribute("datetime", "2026-11-04T09:00:00Z");
+      await expect(notice).toContainText("12:00");
+      await expect(notice).toContainText("Москва");
+      await expect(balance).toContainText("Баланс рассчитан при загрузке.");
+    }
+    await go(page, "Статистика");
+    await expect(notice).toHaveCount(stale ? 1 : 0);
+    await expect(page.locator(".partners-balance")).toHaveCount(0);
+    expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  });
+
+test("compact filters preserve selection on cancel and apply the whole query explicitly", async ({ page }) => {
+  const queries = [];
+  await setup(page, { routeOverride: async (r, path) => {
+    if (path === "/dashboard") queries.push(Object.fromEntries(new URL(r.request().url()).searchParams));
+    return false;
+  } });
+  await expect.poll(() => queries.at(-1)?.date_from).toBe("2026-11-01");
+  const trigger = page.getByRole("button", { name: "Изменить период и бота", exact: true });
+  const before = queries.length;
+  await trigger.click();
+  await page.getByLabel("С даты", { exact: true }).fill("2026-11-05");
+  await page.keyboard.press("Escape");
+  await expect(page.getByRole("dialog")).not.toBeVisible();
+  await expect(trigger).toBeFocused();
+  expect(queries).toHaveLength(before);
+  await trigger.click();
+  await expect(page.getByLabel("С даты", { exact: true })).toHaveValue("2026-11-01");
+  await page.getByLabel("С даты", { exact: true }).fill("2026-11-05");
+  await page.getByRole("combobox", { name: "Бот", exact: true }).selectOption("7");
+  await page.getByRole("combobox", { name: "Группировка", exact: true }).selectOption("week");
+  expect(queries).toHaveLength(before);
+  await page.getByRole("button", { name: "Применить", exact: true }).click();
+  await expect.poll(() => queries.at(-1)).toMatchObject({ bot_id: "7", date_from: "2026-11-05", date_to: "2026-11-30", group: "week" });
+  await expect(trigger).toContainText("5 нояб.");
+  await expect(trigger).toContainText(bot.title);
+  await expect(trigger).toBeFocused();
+});
+
+test("conversion with no measurements keeps its table without drawing zero points", async ({ page }) => {
+  await setup(page, { routeOverride: async (r, path) => {
+    if (path !== "/dashboard") return false;
+    await r.fulfill({ json: { ...dashboard, series: dashboard.series.map(p => ({ ...p, conversion_percent: null })) } });
+    return true;
+  } });
+  await page.getByRole("button", { name: "Конверсия", exact: true }).click();
+  await expect(page.getByText("Нет данных о конверсии за выбранный период.", { exact: true })).toBeVisible();
+  await expect(page.locator(".partners-line-chart")).toHaveCount(0);
+  await page.getByText("Точные значения графика", { exact: true }).click();
+  await expect(page.getByRole("cell", { name: "Нет данных", exact: true })).toHaveCount(2);
+  await page.locator(".partners-chart").getByRole("button", { name: "Продажи", exact: true }).click();
+  await expect(page.locator(".partners-line-chart circle")).toHaveCount(2);
+});
+
+test("conversion gaps split the line and preserve measured zero", async ({ page }) => {
+  const conversions = [null, "0.00", null, "50.00", "25.00"];
+  await setup(page, { routeOverride: async (r, path) => {
+    if (path !== "/dashboard") return false;
+    await r.fulfill({ json: { ...dashboard, series: conversions.map((conversion_percent, i) => ({
+      ...dashboard.series[0], date: `2026-11-0${i + 1}`, conversion_percent,
+    })) } });
+    return true;
+  } });
+  await page.getByRole("button", { name: "Конверсия", exact: true }).click();
+  const svg = page.locator(".partners-line-chart");
+  await expect(svg).toHaveAttribute("aria-label", /Конверсия, 3 точек/);
+  await expect(svg.locator("circle")).toHaveCount(3);
+  await expect(svg.locator("circle").first()).toHaveAttribute("cy", "180");
+  expect((await svg.locator(".series").getAttribute("d")).match(/[ML]/g)).toEqual(["M", "M", "L"]);
+  await page.getByText("Точные значения графика", { exact: true }).click();
+  expect(await page.locator(".partners-chart-values tbody tr td:last-child").allTextContents()).toEqual([
+    "Нет данных", "0.00%", "Нет данных", "50.00%", "25.00%",
+  ]);
+});
+
+test("owner can cancel a connecting bot without enabling pause or switch", async ({ page }) => {
+  let status = "connecting", submitted;
+  await setup(page, { routeOverride: async (r, path) => {
+    if (path === "/bots") {
+      await r.fulfill({ json: { items: [{ ...bot, status }] } });
+      return true;
+    }
+    if (path === `/bots/${bot.id}/actions`) {
+      submitted = r.request().postDataJSON();
+      status = "detaching";
+      await r.fulfill({ json: { ...bot, status, revision: 3 } });
+      return true;
+    }
+    return false;
+  } });
+  await go(page, "Мои боты");
+  await expect(page.getByText("Подключается", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Пауза", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Сменить ПП", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "Отключить", exact: true }).click();
+  await page.getByRole("dialog").getByRole("button", { name: "Подтвердить", exact: true }).click();
+  await expect(page.getByText("Отключается", { exact: true })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Отключить", exact: true })).toHaveCount(0);
+  expect(submitted).toEqual({ action: "detach", revision: bot.revision });
+});
+
+test("payout retry preserves idempotency key and own CSRF", async ({
+  page,
+}) => {
+  const attempts = [];
+  await setup(page, {
+    routeOverride: async (r, path) => {
+      if (path !== "/payouts" || r.request().method() !== "POST") return false;
+      attempts.push({
+        headers: await r.request().allHeaders(),
+        body: r.request().postData(),
+      });
+      await r.fulfill(
+        attempts.length === 1
+          ? { status: 503, json: { detail: "Временно недоступно" } }
+          : {
+              json: {
+                id: 2,
+                amount_usd: "10.00",
+                status: "requested",
+                is_test: true,
+              },
+            },
+      );
+      return true;
+    },
+  });
+  await go(page, "Выплаты");
+  await page.getByLabel("Сумма, USD", { exact: true }).fill("10.00");
+  await page
+    .getByRole("button", { name: "Создать тестовую заявку", exact: true })
+    .click();
+  await expect(
+    page.getByText("Временно недоступно", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Сумма, USD", { exact: true })).toHaveValue(
+    "10.00",
+  );
+  await page
+    .getByRole("button", { name: "Создать тестовую заявку", exact: true })
+    .click();
+  await expect(page.getByLabel("Сумма, USD", { exact: true })).toHaveValue("");
+  expect(attempts).toHaveLength(2);
+  expect(attempts[0].headers["idempotency-key"]).toBe(
+    attempts[1].headers["idempotency-key"],
+  );
+  expect(attempts[0].headers["x-csrf-token"]).toBe("partners-csrf");
+  expect(attempts[0].body).toBe(attempts[1].body);
+});
+
+test("failed dashboard is an error with retry, not an empty zero", async ({
+  page,
+}) => {
+  let failed = true;
+  await setup(page, {
+    routeOverride: async (r, path) => {
+      if (path !== "/dashboard" || !failed) return false;
+      await r.fulfill({
+        status: 503,
+        json: { detail: "Статистика временно недоступна" },
+      });
+      return true;
+    },
+  });
+  await expect(page.getByRole("alert")).toContainText(
+    "Статистика временно недоступна",
+  );
+  await expect(
+    page.getByText("Тестовый баланс", { exact: true }),
+  ).not.toBeVisible();
+  failed = false;
+  await page
+    .getByRole("button", { name: "Повторить загрузку", exact: true })
+    .click();
+  await expect(
+    page.getByText("Тестовый баланс", { exact: true }),
+  ).toBeVisible();
+});
+
+for (const failure of ["load", "render"])
+  test(`Partners ${failure} failure preserves Hello admin navigation`, async ({ page }) => {
+    await page.route("**/api/admin/v1/**", r => r.fulfill({ json: null }));
+    await page.route(/\/(?:src\/admin-partners\.tsx(?:\?.*)?|assets\/admin-partners-[^/]+\.js)$/, r =>
+      failure === "load"
+        ? r.abort("failed")
+        : r.fulfill({ contentType: "text/javascript", body: 'export default function BrokenPartners(){throw new Error("test render failure")}' }),
+    );
+    await page.goto(`${origin}/admin.html`);
+    const navigation = page.getByRole("navigation", { name: "Разделы администрирования" });
+    await navigation.getByRole("button", { name: /^GramlyPartners/ }).click();
+    await expect(page.getByRole("heading", { name: "GramlyPartners не загрузился", exact: true })).toBeVisible();
+    await expect(page.getByRole("button", { name: "Обновить страницу", exact: true })).toBeVisible();
+    await expect(navigation).toBeVisible();
+    await navigation.getByRole("button", { name: /^Обзор продукта/ }).click();
+    await expect(page.getByRole("heading", { name: "Обзор продуктов", exact: true })).toBeVisible();
+    await expect(page.getByText("Показатели пока недоступны.", { exact: true })).toBeVisible();
+    await expect(page.getByRole("heading", { name: "GramlyPartners не загрузился", exact: true })).not.toBeVisible();
+    await navigation.getByRole("button", { name: /^Видеообучение/ }).click();
+    await expect(page.getByRole("heading", { name: "Видеообучение", exact: true })).toBeVisible();
+  });
+
+test("Partners admin lazy-loads separately and catalog preserves title on upload failure", async ({
+  page,
+}) => {
+  await page.route("**/api/admin/v1/**", async (r) => {
+    const path = new URL(r.request().url()).pathname.replace(
+      "/api/admin/v1",
+      "",
+    );
+    if (path === "/partners/session") return r.fulfill({json:{username:"admin",telegram_id:101,permissions:[],is_super_admin:true,owner_allowed:false,ledger_mode:"test"}});
+    if (path === "/partners/media")
+      return r.fulfill({
+        status: 503,
+        json: { detail: "Файл временно не сохранён" },
+      });
+    if (path === "/partners/summary")
+      return r.fulfill({
+        json: {
+          is_test: true,
+          owners_count: 1,
+          bots_count: 1,
+          active_bots_count: 1,
+          sales_count: 2,
+          sales_usd: "100.00",
+          owner_income_usd: "72.00",
+          platform_income_usd: "24.00",
+          pending_payouts: 0,
+          queue_depth: 0,
+        },
+      });
+    if (path === "/partners/catalog") return r.fulfill({ json: pageOf([]) });
+    return r.fulfill({ json: null });
+  });
+  await page.goto(`${origin}/admin.html`);
+  await page
+    .getByRole("button", {
+      name: /^GramlyPartners/,
+    })
+    .click();
+  await expect(
+    page.getByText("Все денежные показатели этого раздела тестовые"),
+  ).toBeVisible();
+  await page.getByRole("button", { name: "Комплекты", exact: true }).click();
+  await page.getByRole("button",{name:"Новый комплект",exact:true}).click();
+  await page.getByLabel("Название", { exact: true }).fill("Мой новый кружок");
+  await page.getByLabel("Видео MP4 до 20 МиБ каждый").setInputFiles({
+    name: "circle.mp4",
+    mimeType: "video/mp4",
+    buffer: Buffer.from("test"),
+  });
+  await page
+    .getByRole("button", { name: "Загрузить видео", exact: true })
+    .click();
+  await expect(
+    page.getByText("Файл временно не сохранён", { exact: true }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Название", { exact: true })).toHaveValue(
+    "Мой новый кружок",
+  );
+});
+
+test("Partners admin resets pagination when switching to a shorter ledger", async ({ page }) => {
+  const livePages = [];
+  await page.route("**/api/admin/v1/**", async (r) => {
+    const url = new URL(r.request().url());
+    if (url.pathname.endsWith("/partners/session"))
+      return r.fulfill({ json: { permissions: ["analytics.view"], is_super_admin: false, ledger_mode: "test" } });
+    if (!url.pathname.endsWith("/partners/payouts")) return r.fulfill({ json: null });
+    const isTest = url.searchParams.get("mode") === "test";
+    const page = Number(url.searchParams.get("page"));
+    if (!isTest) livePages.push(page);
+    const total = isTest ? 26 : 1;
+    const items = Array.from({ length: Math.max(0, Math.min(25, total - (page - 1) * 25)) }, (_, index) => ({
+      id: (page - 1) * 25 + index + 1,
+      amount_usd: "10.00", created_at: "2026-11-03T10:00:00Z", status: "requested", is_test: isTest,
+      recipient_telegram_id: 303, provider: "crypto_pay", original_currency: "USDT",
+      original_amount: null, valuation_kind: isTest ? "test" : "actual_usd", rate_snapshot: {},
+    }));
+    return r.fulfill({ json: { items, total, page, page_size: 25 } });
+  });
+  await page.goto(`${origin}/admin.html`);
+  await page.getByRole("button", { name: /^GramlyPartners/ }).click();
+  await page.getByRole("navigation", { name: "Разделы GramlyPartners" })
+    .getByRole("button", { name: "Выплаты", exact: true }).click();
+  const pagination = page.getByRole("navigation", { name: "Страницы списка" });
+  await pagination.getByRole("button", { name: "Далее", exact: true }).click();
+  await expect(pagination).toContainText("2 / 2");
+  await page.getByRole("combobox", { name: "Учёт", exact: true }).selectOption("live");
+  await expect(pagination).toContainText("1 / 1");
+  await expect(page.locator(".partners-admin-record--payouts")).toHaveCount(1);
+  expect(livePages).toContain(1);
+  expect(livePages.every(page => page === 1)).toBe(true);
+});
+
+test("admin creates a draft with opaque media ID and publishes with revision", async ({
+  page,
+}) => {
+  const items = [];
+  await page.route("**/api/admin/v1/**", async (r) => {
+    const path = new URL(r.request().url()).pathname.replace(
+      "/api/admin/v1",
+      "",
+    );
+    if (path === "/partners/session") return r.fulfill({json:{username:"admin",telegram_id:101,permissions:[],is_super_admin:true,owner_allowed:false,ledger_mode:"test"}});
+    if (path === "/partners/media")
+      return r.fulfill({
+        json: {
+          id: mediaId,
+          preview_url: `/api/admin/v1/partners/media/${mediaId}`,
+          size_bytes: 4,
+          content_type: "video/mp4",
+        },
+      });
+    if (path === `/partners/media/${mediaId}`)
+      return r.fulfill({ contentType: "video/mp4", body: Buffer.from("test") });
+    if (path === "/partners/summary")
+      return r.fulfill({
+        json: {
+          is_test: true,
+          owners_count: 1,
+          bots_count: 1,
+          active_bots_count: 1,
+          sales_count: 0,
+          sales_usd: "0.00",
+          owner_income_usd: "0.00",
+          platform_income_usd: "0.00",
+          pending_payouts: 0,
+          queue_depth: 0,
+        },
+      });
+    if (path === "/partners/catalog" && r.request().method() === "POST") {
+      const body = r.request().postDataJSON();
+      expect(body.media_ids).toEqual([mediaId]);
+      expect(body.storage_key).toBeUndefined();
+      items.push({
+        id: 12,
+        ...body,
+        state: "draft",
+        revision: 1, publication_version:1,price_usd:null,preview_urls:[`/api/admin/v1/partners/media/${mediaId}`],
+        preview_url: `/api/admin/v1/partners/media/${mediaId}`,
+      });
+      return r.fulfill({ json: items[0] });
+    }
+    if(path==="/partners/catalog/12/price") {
+      const body=r.request().postDataJSON();expect(body.revision).toBe(1);expect(body.price_usd).toBe("5.00");
+      items[0]={...items[0],price_usd:body.price_usd,revision:2};return r.fulfill({json:items[0]});
+    }
+    if (path === "/partners/catalog/12" && r.request().method() === "PATCH") {
+      const body = r.request().postDataJSON();
+      expect(body.revision).toBe(2);
+      expect(body.reason).toBe("Проверено администратором");
+      expect(body.media_ids).toBeUndefined();
+      items[0] = { ...items[0], ...body, revision: 3 };
+      return r.fulfill({ json: items[0] });
+    }
+    return r.fulfill({
+      json: path === "/partners/catalog" ? pageOf(items) : null,
+    });
+  });
+  await page.goto(`${origin}/admin.html`);
+  await page
+    .getByRole("button", {
+      name: /^GramlyPartners/,
+    })
+    .click();
+  await page.getByRole("button", { name: "Комплекты", exact: true }).click();
+  await page.getByRole("button",{name:"Новый комплект",exact:true}).click();
+  await page.getByLabel("Название", { exact: true }).fill("Первый кружок");
+  await page.getByLabel("Видео MP4 до 20 МиБ каждый").setInputFiles({
+    name: "circle.mp4",
+    mimeType: "video/mp4",
+    buffer: Buffer.from("test"),
+  });
+  await page
+    .getByRole("button", { name: "Загрузить видео", exact: true })
+    .click();
+  await expect(
+    page.getByText("Загружено 1 из 1.", { exact: false }),
+  ).toBeVisible();
+  await page
+    .getByRole("button", { name: "Сохранить черновик", exact: true })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Первый кружок", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByLabel("Видео MP4 до 20 МиБ каждый")).not.toBeVisible();
+  await expect(page.getByRole("button",{name:"Опубликовать",exact:true})).toBeDisabled();
+  await page.getByRole("button",{name:"Задать цену",exact:true}).click();
+  let dialog=page.getByRole("dialog");
+  await dialog.getByLabel("Цена, USD",{exact:true}).fill("5.00");
+  await dialog.getByLabel("Причина",{exact:true}).fill("Базовая цена");
+  await dialog.getByRole("button",{name:"Подтвердить",exact:true}).click();
+  await expect(dialog).not.toBeVisible();
+  await page.getByRole("button",{name:"Опубликовать",exact:true}).click();
+  dialog=page.getByRole("dialog");
+  await dialog.getByLabel("Причина",{exact:true}).fill("Проверено администратором");
+  await dialog.getByRole("button",{name:"Подтвердить",exact:true}).click();
+  await expect(dialog).not.toBeVisible();
+  await expect(page.getByText("Опубликован · порядок 0",{exact:true})).toBeVisible();
+});

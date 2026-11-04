@@ -4,7 +4,7 @@ import { resolve } from "node:path";
 
 export default defineConfig({
   root: resolve(import.meta.dirname, "frontend/welcome"),
-  // All three SPAs are served behind path prefixes but share the same immutable
+  // The product SPAs are served behind path prefixes but share the same immutable
   // asset root. Absolute URLs also keep deep activation links working without
   // relying on a CSP-disallowed <base> element.
   base: "/",
@@ -19,6 +19,7 @@ export default defineConfig({
         app: resolve(import.meta.dirname, "frontend/welcome/app.html"),
         activate: resolve(import.meta.dirname, "frontend/welcome/activate.html"),
         admin: resolve(import.meta.dirname, "frontend/welcome/admin.html"),
+        partners: resolve(import.meta.dirname, "frontend/welcome/partners.html"),
       },
       output: {
         entryFileNames: "assets/[name]-[hash].js",

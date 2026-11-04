@@ -161,3 +161,31 @@ def test_landing_keeps_two_animated_mascots_and_current_message_limits(client):
     assert "до 10 на Business" not in content
     assert 'data-component="hero-with-cards"' in content
     assert content.count("data-hero-card") == 3
+
+
+@override_settings(GRAMLY_PARTNERS_BOT_USERNAME="@gramly_partners_test_bot")
+def test_landing_partners_has_configured_deep_link(client):
+    response = client.get(reverse("landing"))
+    content = response.content.decode()
+    assert response.context["partners_bot_username"] == "gramly_partners_test_bot"
+    assert "https://t.me/gramly_partners_test_bot?start=from_landing" in content
+    assert 'id="partners"' in content
+    assert "GramlyPartners" in content
+    assert "Доступ открыт" in content
+    assert "закрытый тест" not in content.lower()
+    assert "Оплата через Crypto Pay" in content
+    assert "комплекты кружков с оплатой через Crypto Pay" in content
+    assert "Пример кабинета" in content
+    assert "Реальных оплат и переводов нет" not in content
+    assert "покупка и выдача контента появятся на следующем этапе" not in content
+    assert content.count("data-learning-lesson") == 14
+    assert content.count("<video controls playsinline") == 1
+
+
+@override_settings(GRAMLY_PARTNERS_BOT_USERNAME="")
+def test_landing_partners_does_not_invent_a_bot_link(client):
+    content = client.get(reverse("landing")).content.decode()
+    assert "Ссылка временно недоступна" in content
+    assert "Доступ по приглашению" not in content
+    assert 'href="https://t.me/?start=from_landing"' not in content
+    assert 'href="#partners"' in content

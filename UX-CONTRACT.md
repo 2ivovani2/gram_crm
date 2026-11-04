@@ -174,6 +174,22 @@ Staging is not an active product contour. Its workloads default to zero, schedul
 - The built-in /stop and /subscribe command/callback flow and its automatic messages are removed. Existing blocked/dead and historical opt-out records are preserved.
 - Captcha editing reuses Lumen inputs, the existing API client/live status, theme tokens and ExitDialog. Failed/stale saves preserve input, leaving dirty settings is guarded, and preview renders user text without HTML interpretation.
 
+## GramlyPartners
+
+- GramlyPartners has its own session, CSRF cookie, API, financial records and purple product scope. Hello referrals are a different product feature.
+- The owner cabinet contains Home, Statistics, My Bots, Sales, Payouts and FAQ. Mobile primary navigation is Home, Statistics, My Bots and More; desktop lists all six.
+- All financial operations in this release are visibly test-only. A failed request never displays a successful payment or a zero balance in place of missing data.
+- Native date and select controls deliberately use the operating system popup. The application does not promise custom calendar or select-popup geometry.
+- Conflicting edits retain input and offer loading of the current revision. Ambiguous mutation retries retain the same idempotency key for the unchanged payload.
+
+### Canonical UI Map — GramlyPartners
+
+| Capability | Canonical owner | Source of truth | Allowed variants | Verification |
+|---|---|---|---|---|
+| Select/Listbox | Native HTML select | Partners API and existing editor conventions | bot, graph grouping, programme, material state | partners.spec.js |
+| Date | Native HTML date input | Partners period contract, Europe/Moscow reports | inclusive from/to dates; OS-owned popup | partners.spec.js |
+| Form | Lumen Button and labelled native fields | GramlyPartners contract | owner payout / admin settings / upload | partners.spec.js |
+| CRUD | Partners API client, useMutation and Confirm | Revision and idempotency contract | create / edit / conflict / leave | partners.spec.js and Partners API tests |
 
 ## Bot connection handoff and setup selection
 

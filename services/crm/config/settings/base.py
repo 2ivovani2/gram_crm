@@ -264,6 +264,7 @@ TELEGRAM_WEBHOOK_URL = env("TELEGRAM_WEBHOOK_URL", default="")
 GRAMLY_HELLO_PLANS_URL = env("GRAMLY_HELLO_PLANS_URL", default="https://hello.gramly.tech/api/v1/plans")
 GRAMLY_HELLO_BOT_USERNAME = env("GRAMLY_HELLO_BOT_USERNAME", default="")
 GRAMLY_VIEW_BOT_USERNAME = env("GRAMLY_VIEW_BOT_USERNAME", default="gramly_view_bot")
+GRAMLY_PARTNERS_BOT_USERNAME = env("GRAMLY_PARTNERS_BOT_USERNAME", default="")
 
 # Shared Google Sheets link shown to workers and curators as "База каналов"
 CHANNELS_DB_URL = env(

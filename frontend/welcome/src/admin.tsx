@@ -12,9 +12,26 @@ import "./admin-shell.css";
 import "./admin-studio.css";
 
 const AdminAdvertising = React.lazy(() => import("./admin-advertising"));
+const AdminPartners = React.lazy(() => import("./admin-partners"));
 const AdminCatalog = React.lazy(() => import("./admin-catalog").then(module => ({default:module.AdminCatalog})));
 
-type Section = "Обзор" | "Пользователи" | "Инвойсы" | "Кампании" | "Видеообучение" | "Коммуникации" | "Реклама" | "Тарифы" | "Шаблоны" | "GramlyView";
+class PartnersErrorBoundary extends React.Component<
+  {children:React.ReactNode;onFailure():void},
+  {failed:boolean}
+> {
+  state={failed:false};
+  static getDerivedStateFromError(){return {failed:true};}
+  componentDidCatch(error:Error){
+    this.props.onFailure();
+    console.error("GramlyPartners admin render failed",error.name);
+  }
+  render(){
+    if(!this.state.failed)return this.props.children;
+    return <AdminSectionPanel title="GramlyPartners не загрузился"><div role="alert"><p>Проверьте соединение и обновите страницу. Остальные разделы админки доступны.</p><button type="button" className="button ghost" onClick={()=>location.reload()}>Обновить страницу</button></div></AdminSectionPanel>;
+  }
+}
+
+type Section = "Обзор" | "Пользователи" | "Инвойсы" | "Кампании" | "Видеообучение" | "Коммуникации" | "Реклама" | "Тарифы" | "Шаблоны" | "GramlyView" | "GramlyPartners";
 type OwnerSummary = {
   id:number; telegram_id:number; username:string; first_name:string; last_name:string;
   created_at:string; last_seen_at:string; plan:"free"|"business"; plan_name:string;
@@ -32,6 +49,7 @@ type OwnerDetail = {
 const sections:Array<{name:Section;label:string;hint:string;group?:string}> = [
   {name:"Обзор",group:"Рабочее пространство",label:"Обзор продукта",hint:"Ключевые показатели и здоровье продукта"},
   {name:"GramlyView",label:"GramlyView",hint:"Аккаунты сбора и алерты"},
+  {name:"GramlyPartners",label:"GramlyPartners",hint:"Боты, программы и тестовые начисления"},
   {name:"Пользователи",group:"Клиенты и рост",label:"Пользователи",hint:"Аккаунты, использование и подписки"},
   {name:"Инвойсы",label:"Оплаты и инвойсы",hint:"Платежи, статусы и сверка"},
   {name:"Кампании",label:"Кампании",hint:"Deep links, атрибуция и выручка"},
@@ -48,6 +66,7 @@ const learningChapterNames:Record<string,string> = {
 };
 
 const sectionCopy:Record<Section,{eyebrow:string;title:string;body:string;steps:string[]}> = {
+  "GramlyPartners":{eyebrow:"Партнёрские программы",title:"GramlyPartners",body:"Отдельный тестовый контур: суммы и выплаты не затрагивают финансы Hello.",steps:[]},
   "GramlyView":{eyebrow:"Аналитика View",title:"Аккаунты аналитики",body:"Контролируйте технические аккаунты сбора. Если рабочих сессий меньше трёх, новые запросы аналитики останавливаются и получатели получают уведомление.",steps:[]},
   "Шаблоны":{eyebrow:"",title:"Шаблоны цепочек",body:"Добавляйте приветствия и прощания в общий каталог. Клиент получает независимую копию: изменение или скрытие шаблона не меняет его цепочки и доставки.",steps:["Создайте скрытую версию","Проверьте тексты, задержки и ссылки","Опубликуйте или уберите из каталога без потери истории"]},
   "Обзор":{eyebrow:"Показатели продукта",title:"Обзор продуктов",body:"Пользователи, использование и надёжность Gramly Hello и View.",steps:[]},
@@ -69,7 +88,7 @@ function money(value:unknown){return new Intl.NumberFormat("ru-RU",{maximumFract
 
 function SectionIntro({section}:{section:Section}){const copy=sectionCopy[section];return <AdminPageHeader eyebrow={copy.eyebrow} title={copy.title} description={copy.body}>{copy.steps.length>0&&<details className="control-guide"><summary>Как работает раздел</summary><ol>{copy.steps.map(item=><li key={item}>{item}</li>)}</ol></details>}</AdminPageHeader>}
 function SectionIcon({section}:{section:Section}) {
- const paths:Record<Section,string>={"Обзор":"M3 13h4v8H3z M10 7h4v14h-4z M17 3h4v18h-4z","GramlyView":"M2 12s3-7 10-7 10 7 10 7-3 7-10 7S2 12 2 12 M9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0","Пользователи":"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M5 7a4 4 0 1 0 8 0 4 4 0 1 0-8 0 M17 3a4 4 0 0 1 0 8 M22 21v-2a4 4 0 0 0-3-3.87","Инвойсы":"M6 3h12v18l-3-2-3 2-3-2-3 2z M9 8h6 M9 12h6","Кампании":"M3 10v4h4l11 5V5l-11 5z M7 14l2 6h3 M21 9v6","Видеообучение":"M3 5h18v14H3z M10 9l5 3-5 3z","Шаблоны":"M4 3h12v14H4z M8 7h12v14H8 M7 7h6 M7 11h6","Коммуникации":"M3 4h18v13H8l-5 4z M7 9h10 M7 13h7","Реклама":"M3 5h18v14H3z M7 9h10 M7 13h6","Тарифы":"M3 7h18 M3 17h18 M7 3v8 M17 13v8"};
+ const paths:Record<Section,string>={"GramlyPartners":"M4 7h16v13H4z M12 3v4 M8 12h1 M15 12h1 M8 16h8","Обзор":"M3 13h4v8H3z M10 7h4v14h-4z M17 3h4v18h-4z","GramlyView":"M2 12s3-7 10-7 10 7 10 7-3 7-10 7S2 12 2 12 M9 12a3 3 0 1 0 6 0 3 3 0 1 0-6 0","Пользователи":"M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2 M5 7a4 4 0 1 0 8 0 4 4 0 1 0-8 0 M17 3a4 4 0 0 1 0 8 M22 21v-2a4 4 0 0 0-3-3.87","Инвойсы":"M6 3h12v18l-3-2-3 2-3-2-3 2z M9 8h6 M9 12h6","Кампании":"M3 10v4h4l11 5V5l-11 5z M7 14l2 6h3 M21 9v6","Видеообучение":"M3 5h18v14H3z M10 9l5 3-5 3z","Шаблоны":"M4 3h12v14H4z M8 7h12v14H8 M7 7h6 M7 11h6","Коммуникации":"M3 4h18v13H8l-5 4z M7 9h10 M7 13h7","Реклама":"M3 5h18v14H3z M7 9h10 M7 13h6","Тарифы":"M3 7h18 M3 17h18 M7 3v8 M17 13v8"};
  return <svg viewBox="0 0 24 24" aria-hidden="true"><path d={paths[section]} strokeLinecap="round" strokeLinejoin="round"/></svg>;
 }
 
@@ -257,5 +276,5 @@ export function AdminApp(){
   };
   const resourceSection=["Видеообучение","Коммуникации","Тарифы"].includes(section);
   const ready=section==="Видеообучение"?!!content:section==="Коммуникации"?!!content&&!!requiredChannel:section==="Тарифы"?!!plans&&!!readiness:true;
-  return <AdminShell items={sections.map(item=>({...item,icon:<SectionIcon section={item.name}/>}))} active={section} busy={networkBusy} onNavigate={name=>{const next=name as Section;const leave=()=>{if(next==="Пользователи")setOwnerSegment("all");if(next==="Инвойсы")setInvoiceStatusFilter("active");setSection(next)};leaveGuard.current?leaveGuard.current(leave):leave()}}>{error&&<ErrorBox message={error} onClose={()=>setError("")}/>}<SectionIntro section={section}/>{resourceSection&&sectionBusy&&<div className="admin-loading" role="status"><span className="admin-loading-spinner" aria-hidden="true"/>Загружаем раздел…</div>}{resourceSection&&!ready&&!sectionBusy&&error&&<button className="button ghost" onClick={()=>void reload()}>Повторить загрузку</button>}{section==="Шаблоны"&&<Suspense fallback={<div className="admin-loading" role="status"><span className="admin-loading-spinner" aria-hidden="true"/>Открываем редактор шаблонов…</div>}><AdminCatalog onLeaveGuard={guard=>{leaveGuard.current=guard}}/></Suspense>}{section==="GramlyView"&&<AdminViewAccounts/>}{section==="Обзор"&&<AdminDashboard data={dashboard} product={dashboardProduct} setProduct={setDashboardProduct} days={days} setDays={setDays} busy={dashboardBusy} error={dashboardError} retry={()=>setDashboardRefresh(value=>value+1)} openOwners={segment=>{setOwnerSegment(segment);setSection("Пользователи")}} openInvoices={status=>{setInvoiceStatusFilter(status);setSection("Инвойсы")}}/>} {section==="Пользователи"&&<Owners refreshToken={refreshToken} initialSegment={ownerSegment}/>} {section==="Инвойсы"&&<InvoiceSection initialStatus={invoiceStatusFilter}/>} {section==="Кампании"&&<Campaigns/>} {section==="Видеообучение"&&ready&&<ContentAdmin content={content} reload={reload} submit={submit}/>} {section==="Коммуникации"&&ready&&<><RequiredChannel value={requiredChannel} reload={reload}/><Communications content={content} reload={reload} submit={submit}/></>} {section==="Реклама"&&<Suspense fallback={<p role="status">Открываем редактор рекламы…</p>}><AdminAdvertising onLeaveGuard={guard=>{leaveGuard.current=guard}}/></Suspense>} {section==="Тарифы"&&ready&&<><button className="button ghost" onClick={()=>{setInvoiceStatusFilter("paid");setSection("Инвойсы")}}>Открыть оплаченные инвойсы</button><Plans plans={plans} readiness={readiness} reload={reload}/></>}</AdminShell>
+  return <AdminShell items={sections.map(item=>({...item,icon:<SectionIcon section={item.name}/>}))} active={section} busy={networkBusy} onNavigate={name=>{const next=name as Section;const leave=()=>{if(next==="Пользователи")setOwnerSegment("all");if(next==="Инвойсы")setInvoiceStatusFilter("active");setSection(next)};leaveGuard.current?leaveGuard.current(leave):leave()}}>{error&&<ErrorBox message={error} onClose={()=>setError("")}/>}<SectionIntro section={section}/>{resourceSection&&sectionBusy&&<div className="admin-loading" role="status"><span className="admin-loading-spinner" aria-hidden="true"/>Загружаем раздел…</div>}{resourceSection&&!ready&&!sectionBusy&&error&&<button className="button ghost" onClick={()=>void reload()}>Повторить загрузку</button>}{section==="Шаблоны"&&<Suspense fallback={<div className="admin-loading" role="status"><span className="admin-loading-spinner" aria-hidden="true"/>Открываем редактор шаблонов…</div>}><AdminCatalog onLeaveGuard={guard=>{leaveGuard.current=guard}}/></Suspense>}{section==="GramlyPartners"&&<PartnersErrorBoundary onFailure={()=>{leaveGuard.current=null}}><Suspense fallback={<p role="status">GramlyPartners…</p>}><AdminPartners onLeaveGuard={guard=>{leaveGuard.current=guard}}/></Suspense></PartnersErrorBoundary>}{section==="GramlyView"&&<AdminViewAccounts/>}{section==="Обзор"&&<AdminDashboard data={dashboard} product={dashboardProduct} setProduct={setDashboardProduct} days={days} setDays={setDays} busy={dashboardBusy} error={dashboardError} retry={()=>setDashboardRefresh(value=>value+1)} openOwners={segment=>{setOwnerSegment(segment);setSection("Пользователи")}} openInvoices={status=>{setInvoiceStatusFilter(status);setSection("Инвойсы")}}/>} {section==="Пользователи"&&<Owners refreshToken={refreshToken} initialSegment={ownerSegment}/>} {section==="Инвойсы"&&<InvoiceSection initialStatus={invoiceStatusFilter}/>} {section==="Кампании"&&<Campaigns/>} {section==="Видеообучение"&&ready&&<ContentAdmin content={content} reload={reload} submit={submit}/>} {section==="Коммуникации"&&ready&&<><RequiredChannel value={requiredChannel} reload={reload}/><Communications content={content} reload={reload} submit={submit}/></>} {section==="Реклама"&&<Suspense fallback={<p role="status">Открываем редактор рекламы…</p>}><AdminAdvertising onLeaveGuard={guard=>{leaveGuard.current=guard}}/></Suspense>} {section==="Тарифы"&&ready&&<><button className="button ghost" onClick={()=>{setInvoiceStatusFilter("paid");setSection("Инвойсы")}}>Открыть оплаченные инвойсы</button><Plans plans={plans} readiness={readiness} reload={reload}/></>}</AdminShell>
 }

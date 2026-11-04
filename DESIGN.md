@@ -78,3 +78,13 @@ Hero fan and Trigger to Action sources/provenance are retained in `docs/implemen
 ## Owner bot copy · 28 October 2026
 
 Use the existing Telegram-native premium icon set with one semantic heading icon, bold title and amounts, short paragraphs, and expanded blockquotes for conditions/instructions. Keep alert popups short plain text. Use icon_custom_emoji_id for inline buttons and the sole native channel-picker exception, with a readable fallback. Financial receipts are durable; intermediate screens and temporary statuses are not a chat transcript. See the owner message catalogue and UX-CONTRACT.md.
+
+## GramlyPartners · 2 November 2026
+
+Partners is a separate, mock-only partner cabinet. The approved direction is reference-led: a prominent balance and payout action, a large period chart and minimal forms. A compact today strip precedes the graph; bot/date filters open an explicit Apply/Cancel dialog. Sales, bots and payout history use quiet rows. Preserve exact cents, no-data states, draft input, revision conflicts and request idempotency.
+
+Product-only violet tokens live in `frontend/welcome/src/partners/brand.css`: violet `#7c3aed`, its light-theme accessible variant `#6d28d9`, soft `#ede9fe` and ink `#171223`. Mini App semantic roles follow Telegram's live light/dark theme. Cubigator supports the greeting without displacing the balance. Keep mock money and the absence of real transfers explicit. No new frontend dependency is introduced.
+
+Hello-admin retains its existing light Shell, PageHeader, MetricCard and SectionPanel. Partners owns scoped adapters to the shell's public Lumen roles; its failure must leave Hello navigation usable. The landing adds one original, semantic cabinet demonstration with empty figures, closed-test copy and no invented sales or customer proof. Hello, View and all fourteen lessons remain intact.
+
+21st public catalog pages and previews informed the composition: Balance Chart (`@ssychui`), Finance Bento (`@romanvasnev`) and Financial Dashboard (`@ravikatiyar162`). Catalog code was not installed and project source was not submitted to generation services. Existing Lumen and project components implement the result. Local 21st review, responsive screenshots and independent review provide design QA; staging and real Telegram remain release gates.

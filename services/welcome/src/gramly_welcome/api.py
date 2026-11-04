@@ -107,6 +107,9 @@ async def crypto_pay_webhook(
         request_date = datetime.fromisoformat(str(payload["request_date"]).replace("Z", "+00:00"))
         if request_date.tzinfo is None:
             request_date = request_date.replace(tzinfo=UTC)
+        if isinstance(invoice_payload.get("payload"), str) and invoice_payload["payload"].startswith("gramlypartners:"):
+            # The shared Crypto Pay application stays on this webhook; Partners polls its own invoices.
+            return {"ok": True}
         if abs((datetime.now(UTC) - request_date).total_seconds()) > settings.crypto_pay_webhook_max_age_seconds:
             raise HTTPException(status.HTTP_400_BAD_REQUEST, "Stale Crypto Pay webhook")
     except (KeyError, TypeError, ValueError, json.JSONDecodeError) as exc:

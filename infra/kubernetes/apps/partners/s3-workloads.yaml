@@ -1,0 +1,63 @@
+apiVersion: apps/v1
+kind: Deployment
+metadata: {name: gramly-partners-s3, namespace: gramly-partners, labels: {app.kubernetes.io/component: s3-broker}}
+spec:
+  replicas: 2
+  strategy: {type: RollingUpdate, rollingUpdate: {maxSurge: 0, maxUnavailable: 1}}
+  selector: {matchLabels: {app.kubernetes.io/name: gramly-partners-s3}}
+  template:
+    metadata:
+      labels: {app.kubernetes.io/name: gramly-partners-s3, app.kubernetes.io/part-of: gramly-partners, app.kubernetes.io/component: s3-broker}
+    spec:
+      automountServiceAccountToken: false
+      priorityClassName: gramly-partners-background
+      nodeSelector: {gramly.tech/partners-capacity: approved, kubernetes.io/arch: amd64}
+      terminationGracePeriodSeconds: 40
+      securityContext: {runAsNonRoot: true, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}
+      topologySpreadConstraints:
+        - maxSkew: 1
+          topologyKey: kubernetes.io/hostname
+          whenUnsatisfiable: DoNotSchedule
+          labelSelector: {matchLabels: {app.kubernetes.io/name: gramly-partners-s3}}
+      containers:
+        - name: s3proxy
+          image: docker.io/andrewgaul/s3proxy@sha256:c23f0c0b8231038ca333028c18ddcea3914d750459a27f072d178f45936af4ec
+          command: [java, -Xmx256m, -XX:MaxDirectMemorySize=64m, -XX:ActiveProcessorCount=2, -DLOG_LEVEL=warn, -jar, /opt/s3proxy/s3proxy, --properties, /run/s3/media.properties, --properties, /run/s3/backup.properties, --properties, /run/s3/restore.properties, --properties, /run/s3/staging.properties]
+          securityContext: {runAsUser: 10001, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: 500m, memory: 512Mi}}
+          volumeMounts:
+            - {name: credentials, mountPath: /run/s3, readOnly: true}
+            - {name: java-tmp, mountPath: /tmp}
+        - name: gate
+          image: docker.io/library/nginx:1.30.4-alpine@sha256:97d490c12ba55b4946b01546d1c3ed324e8d41ab1c9fcb2a616aa470620e5b46
+          command: [nginx, -g, "daemon off;"]
+          ports: [{name: s3, containerPort: 8443}]
+          securityContext: {runAsUser: 101, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 25m, memory: 32Mi}, limits: {cpu: 100m, memory: 64Mi}}
+          readinessProbe: {httpGet: {path: /healthz, port: s3, scheme: HTTPS}, periodSeconds: 5}
+          livenessProbe: {httpGet: {path: /healthz, port: s3, scheme: HTTPS}, initialDelaySeconds: 30, periodSeconds: 10}
+          lifecycle: {preStop: {exec: {command: [sleep, '5']}}}
+          volumeMounts:
+            - {name: gate-config, mountPath: /etc/nginx/nginx.conf, subPath: nginx.conf, readOnly: true}
+            - {name: nginx-tmp, mountPath: /tmp}
+            - {name: server-tls, mountPath: /run/tls, readOnly: true}
+      volumes:
+        - {name: credentials, secret: {secretName: gramly-partners-s3-broker, defaultMode: 0440}}
+        - {name: gate-config, configMap: {name: gramly-partners-s3-gate}}
+        - {name: java-tmp, emptyDir: {sizeLimit: 64Mi}}
+        - {name: nginx-tmp, emptyDir: {sizeLimit: 64Mi}}
+        - {name: server-tls, secret: {secretName: gramly-partners-s3-tls, defaultMode: 0440}}
+---
+apiVersion: v1
+kind: Service
+metadata: {name: gramly-partners-s3, namespace: gramly-partners, labels: {app.kubernetes.io/component: s3-broker}}
+spec:
+  selector: {app.kubernetes.io/name: gramly-partners-s3}
+  ports: [{name: s3, port: 8443, targetPort: s3}]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata: {name: gramly-partners-s3, namespace: gramly-partners, labels: {app.kubernetes.io/component: s3-broker}}
+spec:
+  minAvailable: 1
+  selector: {matchLabels: {app.kubernetes.io/name: gramly-partners-s3}}

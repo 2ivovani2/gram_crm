@@ -1,0 +1,91 @@
+from functools import lru_cache
+from typing import Literal
+
+from pydantic import Field, field_validator, model_validator
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="PARTNERS_", extra="ignore")
+
+    database_url: str = Field(default="postgresql+asyncpg://partners:partners@127.0.0.1:5432/gramly_partners", repr=False)
+    database_pool_size: int = Field(default=4, ge=1, le=8)
+    database_max_overflow: int = Field(default=0, ge=0, le=0)
+    interface_bot_token: str = Field(default="", repr=False)
+    interface_bot_username: str = ""
+    interface_webhook_secret: str = Field(default="", repr=False)
+    token_encryption_keys: str = Field(default="", repr=False)
+    pilot_owner_ids: list[int] = Field(default_factory=list)
+    public_registration_enabled: bool = False
+    # Legacy configuration compatibility; Telegram identities never grant staff access.
+    super_admin_telegram_id: int | None = Field(default=None, gt=0)
+    super_admin_sso_username: str = ""
+    super_admin_sso_groups: list[str] = Field(default_factory=list)
+    default_ledger_mode: Literal["test", "live"] = "test"
+    payment_environment: Literal["test", "live"] = "test"
+    stars_enabled: bool = False
+    crypto_pay_enabled: bool = False
+    crypto_pay_api_token: str = Field(default="", repr=False)
+    crypto_pay_api_base_url: str = "https://testnet-pay.crypt.bot"
+    payment_support_username: str = ""
+    payment_terms_url: str = ""
+    payment_invoice_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
+    payment_poll_seconds: int = Field(default=30, ge=5, le=300)
+    public_webhook_base_url: str = "https://partners.gramly.tech"
+    mini_app_url: str = "https://partners.gramly.tech/"
+    telegram_api_base_url: str = "https://api.telegram.org"
+    telegram_test_environment: bool = False
+    max_webhook_body_bytes: int = Field(default=1_048_576, ge=1024, le=1_048_576)
+    lease_seconds: int = Field(default=60, ge=15, le=300)
+    worker_batch_size: int = Field(default=10, ge=1, le=50)
+    worker_concurrency: int = Field(default=2, ge=1, le=4)
+    max_attempts: int = Field(default=8, ge=1, le=20)
+    worker_poll_seconds: float = Field(default=0.5, ge=0.1, le=5)
+    mini_app_auth_max_age_seconds: int = Field(default=300, ge=30, le=3600)
+    mini_app_session_seconds: int = Field(default=43200, ge=300, le=86400)
+    mini_app_cookie_secure: bool = True
+    admin_origin: str = "https://hello-admin.gramly.tech"
+    admin_proxy_secret: str = Field(default="", repr=False)
+    admin_groups: list[str] = Field(default_factory=lambda: [
+        "gramly-owners", "authentik Admins", "Business", "Product", "gramly-hello-admin",
+    ])
+    admin_group: str = ""
+    # Only network-restricted SSO proxies may inject identity headers.
+    trusted_proxy_cidrs: list[str] = Field(default_factory=list)
+    media_max_bytes: int = Field(default=20 * 1024 * 1024, ge=1, le=20 * 1024 * 1024)
+    media_upload_concurrency: int = Field(default=2, ge=1, le=4)
+    s3_endpoint_url: str = ""
+    s3_region_name: str = "auto"
+    s3_bucket_name: str = "gramly-partners"
+    s3_access_key_id: str = Field(default="", repr=False)
+    s3_secret_access_key: str = Field(default="", repr=False)
+    s3_addressing_style: str = "path"
+    require_synchronous_commit: bool = False
+    hello_pressure_url: str = ""
+    hello_registry_url: str = ""
+    hello_registry_secret: str = Field(default="", repr=False)
+
+    def owner_allowed(self, telegram_id: int | None) -> bool:
+        return telegram_id is not None and telegram_id > 0 and (
+            self.public_registration_enabled or telegram_id in self.pilot_owner_ids)
+
+    @field_validator("pilot_owner_ids")
+    @classmethod
+    def positive_owners(cls, values: list[int]) -> list[int]:
+        if any(value <= 0 for value in values):
+            raise ValueError("pilot owner IDs must be positive")
+        return sorted(set(values))
+
+    @model_validator(mode="after")
+    def payment_transport(self):
+        if self.stars_enabled:
+            if self.worker_concurrency < 2:
+                raise ValueError("Stars requires reserved urgent worker capacity")
+            if self.telegram_test_environment != (self.payment_environment == "test"):
+                raise ValueError("Stars payment environment must match Telegram transport")
+        return self
+
+
+@lru_cache
+def get_settings() -> Settings:
+    return Settings()
