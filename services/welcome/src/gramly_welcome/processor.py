@@ -554,9 +554,10 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
         greetings_enabled = await _join_request_greetings_enabled(session, bot.id)
         contact = await session.get(Contact, contact_id)
         assert contact is not None
+        eligible_contact = (contact.delivery_status != "dead" and contact.unsubscribed_at is None
+                            and contact.consent_status not in {"unsubscribed", "blocked"})
         needs_activation = bool(bot.audience_captcha_enabled and captcha_required(bot, contact)
-            and contact.delivery_status != "dead" and contact.unsubscribed_at is None
-            and contact.consent_status not in {"unsubscribed", "blocked"})
+                                and eligible_contact)
         channel = await session.get(Channel, channel_id)
         assert channel is not None
         per_channel = await channel_approval_enabled(session)
@@ -603,7 +604,7 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
                 now=now,
             )
         # Captcha qualifies the audience; it must not gate greeting admission.
-        if contact.bot_started and contact.personal_dialog_started_at is not None:
+        if eligible_contact and contact.bot_started and contact.personal_dialog_started_at is not None:
             delivery_id = await schedule_content_flow(
                 session,
                 bot=bot,
@@ -614,8 +615,8 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
             if activation is not None:
                 activation.delivery_id = delivery_id
         elif (
-            join.get("user_chat_id") is not None
-            and (greetings_enabled or needs_activation)
+            eligible_contact and join.get("user_chat_id") is not None
+            and (greetings_enabled or bot.audience_captcha_enabled)
             and temporary_chat_available(message_window_expires_at, now=now)
         ):
             delivery_id = await schedule_content_flow(
@@ -647,7 +648,10 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
                         context={"join_request_id": int(request_id)},
                     )
                 )
-        elif (greetings_enabled or needs_activation) and not temporary_chat_available(message_window_expires_at, now=now):
+        elif (
+            eligible_contact and (greetings_enabled or bot.audience_captcha_enabled)
+            and not temporary_chat_available(message_window_expires_at, now=now)
+        ):
             session.add(
                 EventLog(
                     bot_id=bot.id,

@@ -24,6 +24,7 @@ from gramly_welcome.models import (
     ContentFlowVersion,
     ContentStep,
     DeliveryOperation,
+    EventLog,
     FlowDelivery,
     InboxEvent,
     JoinRequest,
@@ -86,7 +87,13 @@ async def prepare(
 
 
 async def join(
-    session: AsyncSession, bot_id: int, telegram_channel: int, *, update_id: int = 1, user_id: int = 900
+    session: AsyncSession,
+    bot_id: int,
+    telegram_channel: int,
+    *,
+    update_id: int = 1,
+    user_id: int = 900,
+    request_age_seconds: int = 0,
 ) -> None:
     await processor.process_event(
         session,
@@ -97,7 +104,7 @@ async def join(
                 "chat_join_request": {
                     "from": {"id": user_id},
                     "chat": {"id": telegram_channel, "type": "channel"},
-                    "date": int(datetime.now(UTC).timestamp()),
+                    "date": int((datetime.now(UTC) - timedelta(seconds=request_age_seconds)).timestamp()),
                     "user_chat_id": user_id + 1000000,
                 }
             },
@@ -530,3 +537,179 @@ async def test_expired_repeat_preserves_granted_history_without_recovering_empty
             select(func.count(FlowDelivery.id)).where(FlowDelivery.bot_id == bot_id)
         ) == (0 if empty else 1)
         assert (activation.status, activation.granted_at, activation.error) == ("granted", granted_at, error)
+
+
+async def returning_contact(
+    session: AsyncSession,
+    bot_id: int,
+    *,
+    historical: bool = False,
+    private: bool = False,
+    excluded: str | None = None,
+) -> Contact:
+    now = datetime.now(UTC)
+    status = excluded if excluded in {"blocked", "unsubscribed"} else "none" if historical else "active"
+    contact = Contact(
+        bot_id=bot_id,
+        telegram_id=900,
+        consent_status=status,
+        consented_at=now if status == "active" else None,
+        first_seen_at=now - timedelta(days=2) if historical else now,
+        delivery_status="dead" if excluded == "dead" else "live",
+        unsubscribed_at=now if excluded == "unsubscribed_at" else None,
+        bot_started=private,
+        personal_dialog_started_at=now if private else None,
+    )
+    session.add(contact)
+    await session.flush()
+    return contact
+
+
+@pytest.mark.parametrize("historical", [False, True])
+async def test_qualified_or_grandfathered_returner_gets_greeting_without_private_start(
+    audience_db: Fixture,
+    monkeypatch: pytest.MonkeyPatch,
+    historical: bool,
+) -> None:
+    sessions, _, _, _ = audience_db
+    bot_id, channel = await prepare(audience_db, monkeypatch)
+    async with sessions() as session, session.begin():
+        contact = await returning_contact(session, bot_id, historical=historical)
+        assert await visible(session, bot_id) == 1
+        await join(session, bot_id, channel)
+        request = await session.scalar(select(JoinRequest).where(JoinRequest.bot_id == bot_id))
+        assert request and request.welcome_delivery_id is not None
+        assert (
+            await session.scalar(
+                select(func.count(JoinRequestActivation.id)).where(JoinRequestActivation.bot_id == bot_id)
+            )
+            == 0
+        )
+        flow = await session.get(FlowDelivery, request.welcome_delivery_id)
+        assert flow and flow.target_chat_id == 1000900 and flow.target_expires_at is not None
+        assert not contact.bot_started and contact.personal_dialog_started_at is None
+    (await send_one(audience_db, monkeypatch)).assert_awaited_once()
+
+
+async def test_second_channel_after_first_captcha_gets_independent_greeting(
+    audience_db: Fixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sessions, _, _, _ = audience_db
+    bot_id, channel = await prepare(audience_db, monkeypatch)
+    async with sessions() as session, session.begin():
+        await join(session, bot_id, channel)
+        activation = await session.scalar(
+            select(JoinRequestActivation).where(JoinRequestActivation.bot_id == bot_id)
+        )
+        bot = await session.get(ManagedBot, bot_id)
+        assert activation and bot
+        token = build_activation_token(activation.public_id, bot.path_secret)
+        await callback(session, bot_id, token, update_id=2)
+        contact = await session.get(Contact, activation.contact_id)
+        assert contact and not contact.bot_started and contact.personal_dialog_started_at is None
+        assert await visible(session, bot_id) == 1
+        other = Channel(
+            bot_id=bot_id, telegram_id=channel - 1, title="Second", is_active=True, connection_enabled=True
+        )
+        session.add(other)
+        await session.flush()
+        await join(session, bot_id, other.telegram_id, update_id=3)
+        assert (
+            await session.scalar(select(func.count(FlowDelivery.id)).where(FlowDelivery.bot_id == bot_id))
+            == 2
+        )
+        assert (
+            await session.scalar(
+                select(func.count(JoinRequestActivation.id)).where(JoinRequestActivation.bot_id == bot_id)
+            )
+            == 1
+        )
+        assert (
+            len(
+                set(
+                    await session.scalars(
+                        select(FlowDelivery.channel_id).where(FlowDelivery.bot_id == bot_id)
+                    )
+                )
+            )
+            == 2
+        )
+        assert all(
+            await session.scalars(select(JoinRequest.welcome_delivery_id).where(JoinRequest.bot_id == bot_id))
+        )
+
+
+@pytest.mark.parametrize("excluded", ["dead", "blocked", "unsubscribed", "unsubscribed_at"])
+@pytest.mark.parametrize("private", [False, True])
+async def test_disabled_flag_captcha_greetings_preserve_excluded_contact_guards(
+    audience_db: Fixture,
+    monkeypatch: pytest.MonkeyPatch,
+    excluded: str,
+    private: bool,
+) -> None:
+    sessions, _, _, _ = audience_db
+    bot_id, channel = await prepare(audience_db, monkeypatch)
+    async with sessions() as session, session.begin():
+        await returning_contact(session, bot_id, excluded=excluded, private=private)
+        await join(session, bot_id, channel)
+        assert (
+            await session.scalar(select(func.count(FlowDelivery.id)).where(FlowDelivery.bot_id == bot_id))
+            == 0
+        )
+        assert (
+            await session.scalar(
+                select(func.count(JoinRequestActivation.id)).where(JoinRequestActivation.bot_id == bot_id)
+            )
+            == 0
+        )
+        assert await visible(session, bot_id) == 0
+
+
+@pytest.mark.parametrize("inactive", ["channel", "disconnected", "flow"])
+async def test_returning_contact_never_bypasses_inactive_channel_or_flow(
+    audience_db: Fixture,
+    monkeypatch: pytest.MonkeyPatch,
+    inactive: str,
+) -> None:
+    sessions, _, _, channel_id = audience_db
+    bot_id, channel = await prepare(audience_db, monkeypatch)
+    async with sessions() as session, session.begin():
+        await returning_contact(session, bot_id)
+        if inactive == "flow":
+            flow = await session.scalar(select(ContentFlow).where(ContentFlow.bot_id == bot_id))
+            assert flow
+            flow.is_active = False
+        else:
+            row = await session.get(Channel, channel_id)
+            assert row
+            row.is_active = False
+            if inactive == "disconnected":
+                row.connection_enabled = False
+        await session.flush()
+        await join(session, bot_id, channel)
+        assert (
+            await session.scalar(select(func.count(FlowDelivery.id)).where(FlowDelivery.bot_id == bot_id))
+            == 0
+        )
+
+
+async def test_expired_returning_contact_window_keeps_explicit_diagnostic(
+    audience_db: Fixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    sessions, _, _, _ = audience_db
+    bot_id, channel = await prepare(audience_db, monkeypatch)
+    async with sessions() as session, session.begin():
+        await returning_contact(session, bot_id)
+        await join(session, bot_id, channel, request_age_seconds=600)
+        assert (
+            await session.scalar(select(func.count(FlowDelivery.id)).where(FlowDelivery.bot_id == bot_id))
+            == 0
+        )
+        log = await session.scalar(
+            select(EventLog).where(
+                EventLog.bot_id == bot_id, EventLog.event_type == "join_request_greeting_skipped"
+            )
+        )
+        assert log and log.context["reason"] == "temporary_chat_expired"
