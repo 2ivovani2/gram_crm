@@ -283,48 +283,28 @@ test("individual employee flags preserve protected root and create with revision
   });
 });
 
-test("net Stars settings start empty, keep minimum10 and never enable gateways", async ({
-  page,
-}) => {
-  let saved,
-    settings = {
-      stars_usd_rate: null,
-      revision: 1,
-      minimum_payout_usd: "10.00",
-      payment_environment: "test",
-      stars_enabled: false,
-      crypto_pay_enabled: false,
-    };
+test("settlements show Crypto Pay read-only and ignore legacy Stars controls", async ({ page }) => {
+  const methods = [];
   await team(page, {
     permissions: ["pricing.manage"],
     handler: async (r, path) => {
       if (path !== "/settings") return false;
-      if (r.request().method() === "PATCH") {
-        saved = r.request().postDataJSON();
-        settings = {
-          ...settings,
-          stars_usd_rate: saved.stars_usd_rate,
-          revision: 2,
-        };
-      }
-      await r.fulfill({ json: settings });
+      methods.push(r.request().method());
+      await r.fulfill({ json: {
+        stars_usd_rate: "0.013", stars_enabled: true, revision: 1,
+        minimum_payout_usd: "10.00", payment_environment: "live", crypto_pay_enabled: true,
+      } });
       return true;
     },
   });
-  const rate = page.getByLabel("Нетто USD за 1 Star", { exact: true });
-  await expect(rate).toHaveValue("");
-  await expect(page.getByText(/10,00/)).toBeVisible();
-  await rate.fill("0.013");
-  await page.getByLabel("Причина", { exact: true }).fill("Учётная оценка");
-  await page
-    .getByRole("button", { name: "Сохранить курс", exact: true })
-    .click();
-  await expect(page.getByRole("status")).toContainText("Сохранено");
-  expect(saved).toEqual({
-    stars_usd_rate: "0.013",
-    revision: 1,
-    reason: "Учётная оценка",
-  });
+  await expect(page.locator(".partners-settings-summary")).toContainText("10,00");
+  await expect(page.locator(".partners-settings-summary")).toContainText("Crypto Pay");
+  await expect(page.locator(".partners-settings-summary")).toContainText("Включён");
+  await expect(page.getByLabel("Нетто USD за 1 Star", { exact: true })).toHaveCount(0);
+  await expect(page.getByRole("button", { name: "Сохранить курс", exact: true })).toHaveCount(0);
+  await expect(page.getByRole("main")).not.toContainText("Stars");
+  expect(methods.length).toBeGreaterThan(0);
+  expect(methods.every(method => method === "GET")).toBe(true);
 });
 
 test("analytics-only employee gets analytics without content APIs and sees unknown Stars fee", async ({
@@ -345,6 +325,7 @@ test("analytics-only employee gets analytics without content APIs and sees unkno
             sales_usd: "10.01",
             owner_income_usd: "7.51",
             platform_income_usd: "2.50",
+            stars_equivalent_usd: "0.00",
             pending_payouts: 0,
             queue_depth: 0,
           },
@@ -384,6 +365,7 @@ test("analytics-only employee gets analytics without content APIs and sees unkno
     page.getByText("Реальный учёт.", { exact: false }),
   ).toBeVisible();
   await expect(page.getByRole("status", { name: "Актуальность статистики" })).toHaveCount(0);
+  await expect(page.getByRole("main")).not.toContainText("Stars");
   await expect(
     nav(page).getByRole("button", { name: "Комплекты", exact: true }),
   ).not.toBeVisible();
@@ -394,7 +376,7 @@ test("analytics-only employee gets analytics without content APIs and sees unkno
   expect(seen.some((p) => p === "/catalog" || p === "/bots")).toBe(false);
 });
 
-test("live owner balances stay separate and minimum10 does not block an advance from Stars", async ({
+test("live owner balance preserves historical Stars valuation without offering advances", async ({
   page,
 }) => {
   let posted;
@@ -435,10 +417,12 @@ test("live owner balances stay separate and minimum10 does not block an advance 
   await expect(
     page.getByText("Доступный баланс", { exact: true }),
   ).toBeVisible();
-  await expect(page.getByText(/Учётный доход Stars: 100,00/)).toBeVisible();
+  await expect(page.getByText(/Архивная оценка Stars: 100,00/)).toBeVisible();
   await page
     .getByRole("button", { name: "Запросить вывод", exact: true })
     .click();
+  await expect(page.locator("#payout-help")).toContainText("Выплата в USDT.");
+  await expect(page.locator("#payout-help")).not.toContainText("Stars");
   await page.getByLabel("Сумма, USD", { exact: true }).fill("9.99");
   await expect(
     page.getByRole("button", { name: "Создать заявку на вывод", exact: true }),

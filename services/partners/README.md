@@ -1,11 +1,12 @@
 # GramlyPartners backend
 
 Isolated FastAPI service with explicit public registration. Task88 includes content
-bundles, durable allocation, SSO-only team administration, central Stars/Crypto Pay
+bundles, durable allocation, SSO-only team administration, Crypto Pay
 checkout and USDT payouts. Buyers can browse assigned bundles, purchase through
 configured providers and retrieve verified purchases. Inactivity reminders have
 persistent opt-out and are cancelled when stale or unavailable.
-Real payment flags default off; RUB remains a server-only mock. View-credit packs,
+Crypto Pay defaults off until configuration and release checks pass; RUB remains a server-only mock.
+New Stars checkout is removed; historical receipt/refund reconciliation is retained. View-credit packs,
 a buyer wallet and reward tasks from the reference are not implemented in this
 release; current prices buy complete bundles. Never label these missing flows ready.
 No Hello settings, database singleton or financial models are imported.
@@ -150,6 +151,6 @@ Client connections force custom PostgreSQL plans, preserving partial-index choic
 `ops/partners/check_queue_plans.py` is a guarded finite local rehearsal, not a
 production-capacity benchmark.
 
-Migrations0004–0006 add buyer access, reminder deduplication, maintenance indexes,
+Migrations0004–0007 add buyer access, reminder deduplication, maintenance indexes,
 report snapshots and conditional replacement of untouched test-only seed text.
 Rollback uses compatible images; financial/access history is never downgraded away.

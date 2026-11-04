@@ -311,11 +311,9 @@ export type TeamMember = {
   is_super_admin: boolean;
 };
 export type FinanceSettings = {
-  stars_usd_rate: string | null;
   revision: number;
   minimum_payout_usd: string;
   payment_environment: LedgerMode;
-  stars_enabled: boolean;
   crypto_pay_enabled: boolean;
 };
 export const valuationLabel = (kind: string) =>

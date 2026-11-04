@@ -72,6 +72,8 @@ async def test_upgrade_matches_models_and_preserves_notice_constraints(delivery_
         assert result.returncode == 0, result.stdout + result.stderr
     async with engine.connect() as connection:
         assert await connection.scalar(text("SELECT count(*) FROM partners_alembic_version")) == 1
+        answer = await connection.scalar(text("SELECT answer FROM partners_faq WHERE question='Настоящие ли платежи?'"))
+        assert answer and "Crypto Pay" in answer and "Stars" not in answer
         names = set((await connection.execute(text("SELECT conname FROM pg_constraint WHERE conrelid='partners_outbox'::regclass"))).scalars())
         assert {"partners_outbox_notice_generation", "partners_outbox_notice_pair", "partners_outbox_notice_state_fk"} <= names
     sessions = async_sessionmaker(engine)

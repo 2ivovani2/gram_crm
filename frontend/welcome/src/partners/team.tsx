@@ -33,7 +33,7 @@ export const permissions: Array<[string, string]> = [
   ["content.publish", "Публикация комплектов"],
   ["content.archive", "Архивирование комплектов"],
   ["content.delete", "Удаление комплектов"],
-  ["pricing.manage", "Цены и расчётный курс Stars"],
+  ["pricing.manage", "Изменение цен комплектов"],
   ["bots.manage", "Управление ботами"],
   ["analytics.view", "Просмотр аналитики"],
   ["payouts.manage", "Управление выплатами"],
@@ -973,15 +973,8 @@ function Members({ scope, onAccessRefresh }: PanelProps) {
     </>
   );
 }
-function Settings({ scope, onDirty }: PanelProps) {
-  const r = useResource<FinanceSettings>("/settings", scope),
-    m = useMutation(scope);
-  const [rate, setRate] = useState(""),
-    [reason, setReason] = useState("");
-  useEffect(() => {
-    if (r.data) setRate(r.data.stars_usd_rate || "");
-  }, [r.data]);
-  const valid = /^\d+(\.\d+)?$/.test(rate) && /[1-9]/.test(rate);
+function Settings({ scope }: PanelProps) {
+  const r = useResource<FinanceSettings>("/settings", scope);
   return (
     <>
       <h2>Расчёты</h2>
@@ -989,95 +982,24 @@ function Settings({ scope, onDirty }: PanelProps) {
         <Loading />
       ) : r.error ? (
         <ErrorNotice error={r.error} retry={r.reload} />
-      ) : (
-        r.data && (
-          <form
-            noValidate
-            className="partners-team-form"
-            onChange={() => onDirty?.(true)}
-            onSubmit={async (e) => {
-              e.preventDefault();
-              if (!valid || !reason.trim()) return;
-              const result = await m.run(
-                "/settings",
-                { stars_usd_rate: rate, revision: r.data!.revision, reason },
-                "PATCH",
-              );
-              if (result) {
-                onDirty?.(false);
-                setReason("");
-                r.reload();
-              }
-            }}
-          >
-            <dl className="partners-settings-summary">
-              <div>
-                <dt>Минимальная выплата</dt>
-                <dd>{usd(r.data.minimum_payout_usd)}</dd>
-              </div>
-              <div>
-                <dt>Среда платежей</dt>
-                <dd>
-                  {r.data.payment_environment === "live"
-                    ? "Реальная"
-                    : "Тестовая"}
-                </dd>
-              </div>
-              <div>
-                <dt>Telegram Stars</dt>
-                <dd>{r.data.stars_enabled ? "Включены" : "Выключены"}</dd>
-              </div>
-              <div>
-                <dt>Crypto Pay</dt>
-                <dd>{r.data.crypto_pay_enabled ? "Включён" : "Выключен"}</dd>
-              </div>
-            </dl>
-            <label>
-              Нетто USD за 1 Star
-              <input
-                required
-                aria-invalid={rate !== "" && !valid}
-                inputMode="decimal"
-                value={rate}
-                onChange={(e) => setRate(e.target.value.replace(",", "."))}
-                placeholder="Курс не настроен"
-                aria-describedby="partners-rate-help"
-              />
-            </label>
-            <p id="partners-rate-help">
-              Учётная оценка Stars после расходов, не подтверждённые доллары.
-              Цена в Stars — базовая цена USD, делённая на курс с округлением
-              вверх. Оценка доступна для авансовой выплаты в USDT; ожидание 21
-              дня не требуется.
-            </p>
-            <label>
-              Причина
-              <input
-                required
-                value={reason}
-                onChange={(e) => setReason(e.target.value)}
-              />
-            </label>
-            {m.error && (
-              <ConflictRefresh
-                error={m.error}
-                reload={() => {
-                  onDirty?.(false);
-                  r.reload();
-                }}
-              />
-            )}
-            <Button
-              type="submit"
-              loading={m.busy}
-              disabled={!valid || !reason.trim()}
-            >
-              Сохранить курс
-            </Button>
-            <p role="status">{m.success}</p>
-          </form>
-        )
-      )}
+      ) : r.data ? (
+        <Card className="partners-team-form">
+          <dl className="partners-settings-summary">
+            <div>
+              <dt>Минимальная выплата</dt>
+              <dd>{usd(r.data.minimum_payout_usd)}</dd>
+            </div>
+            <div>
+              <dt>Среда платежей</dt>
+              <dd>{r.data.payment_environment === "live" ? "Реальная" : "Тестовая"}</dd>
+            </div>
+            <div>
+              <dt>Crypto Pay</dt>
+              <dd>{r.data.crypto_pay_enabled ? "Включён" : "Выключен"}</dd>
+            </div>
+          </dl>
+        </Card>
+      ) : null}
     </>
   );
 }

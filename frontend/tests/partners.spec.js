@@ -119,7 +119,8 @@ for (const stale of [true, false])
     await setup(page, { theme: "light", session: { ledger_mode: "live" }, routeOverride: async (r, path) => {
       if (path !== "/dashboard") return false;
       await r.fulfill({ json: { ...dashboard, is_test: false, stale, collected_at: "2026-11-04T09:00:00Z",
-        balance: { available_usd: "17.25", reserved_usd: "0.00" } } });
+        totals: { ...dashboard.totals, stars_equivalent_usd: "0.00" },
+        balance: { available_usd: "17.25", reserved_usd: "0.00", stars_equivalent_usd: "0.00" } } });
       return true;
     } });
     const notice = page.getByRole("status", { name: "Актуальность статистики" });
@@ -127,6 +128,7 @@ for (const stale of [true, false])
     await expect(balance.getByRole("heading", { name: "Доступный баланс", exact: true })).toBeVisible();
     await expect(balance.locator("strong")).toContainText("17,25");
     await expect(balance).not.toContainText("устарела");
+    await expect(page.getByRole("main")).not.toContainText("Stars");
     await expect(notice).toHaveCount(stale ? 1 : 0);
     if (stale) {
       await expect(notice).toContainText("Статистика устарела");

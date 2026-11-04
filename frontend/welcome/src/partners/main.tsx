@@ -30,7 +30,7 @@ import {
   useMutation,
   useResource,
 } from "./shared";
-import {MoneySource} from "./money";
+import {hasHistoricalStars, MoneySource} from "./money";
 import "./partners.css";
 
 
@@ -212,7 +212,7 @@ function Stats({
           <strong>{usd(data.balance.available_usd)}</strong>
           <p>В резерве <b>{usd(data.balance.reserved_usd)}</b></p>
           {data.stale && <small>Баланс рассчитан при загрузке.</small>}
-          {data.balance.stars_equivalent_usd!==undefined&&<small>Учётный доход Stars: {usd(data.balance.stars_equivalent_usd)}. Это учётная оценка, не подтверждённые доллары.</small>}
+          {hasHistoricalStars(data.balance.stars_equivalent_usd)&&<small>Архивная оценка Stars: {usd(data.balance.stars_equivalent_usd)}. Это не подтверждённые доллары.</small>}
           <Button onClick={onPayout}>{data.is_test?"Тестовый вывод":"Запросить вывод"} <Icon name="Выплаты" /></Button>
           <small>{data.is_test?"Реальных переводов нет":"Минимальная заявка — 10 USD. Выплата в USDT."}</small>
         </Card>
@@ -233,8 +233,7 @@ function Stats({
           <div><dt>Ваш доход</dt><dd><strong>{usd(data.totals.owner_income_usd)}</strong></dd></div>
           <div><dt>Конверсия</dt><dd><strong>{data.totals.conversion_percent === null ? "Нет данных" : `${data.totals.conversion_percent}%`}</strong><small>{data.totals.buyers} покупателей / {data.totals.started_users} запусков</small></dd></div>
         </dl>
-        {data.totals.stars_equivalent_usd!==undefined&&<p className="partners-footnote">Учётный доход Stars за период: {usd(data.totals.stars_equivalent_usd)}.</p>}
-        {!data.is_test&&<small>Суммы USD могут включать учётную оценку Stars; это не подтверждённые доллары.</small>}
+        {hasHistoricalStars(data.totals.stars_equivalent_usd)&&<p className="partners-footnote">Архивная оценка Stars за период: {usd(data.totals.stars_equivalent_usd)}. Это не подтверждённые доллары.</p>}
         <p className="partners-footnote">{data.period.date_from} — {data.period.date_to} · Москва · {data.bots_count} ботов</p>
         </> : null}
       </section>
@@ -569,7 +568,7 @@ function Payouts({mode}:{mode:LedgerMode}) {
             </Button>
           </div>
           <small id="payout-help">
-            Не более двух знаков после точки и доступного баланса. {mode==="live"?"Минимум 10 USD. Доход Stars можно выводить авансом в USDT без ожидания 21 дня.":"Только тестовые средства."}
+            Не более двух знаков после точки и доступного баланса. {mode==="live"?"Минимум 10 USD. Выплата в USDT.":"Только тестовые средства."}
           </small>
         </form>
         {mutation.error && <ErrorNotice error={mutation.error} />}
@@ -690,7 +689,7 @@ function OwnerCabinet({ session }: { session: Session }) {
         </header>
         <div className="partners-page-title">
           <div><h1>{screen === "Главная" ? `Привет, ${session.owner.first_name}!` : screen}</h1>
-            <details className="partners-pilot"><summary>{mode==="test"?"Тестовые расчёты · USD":"Реальные расчёты · USD"}</summary><p>{mode==="test"?"Продажи, начисления и выводы этого контура тестовые, реальных переводов нет.":"Здесь учитываются подтверждённые платежи и учётный эквивалент Stars. Тестовые суммы в этот баланс не входят."}</p></details>
+            <details className="partners-pilot"><summary>{mode==="test"?"Тестовые расчёты · USD":"Реальные расчёты · USD"}</summary><p>{mode==="test"?"Продажи, начисления и выводы этого контура тестовые, реальных переводов нет.":"Здесь учитываются операции реального контура. Тестовые суммы в этот баланс не входят."}</p></details>
           </div>
           <img className="partners-brand-motif" src="/partners/cubigator-wave.png" width="72" height="72" alt="Cubigator — маскот Gramly" />
         </div>

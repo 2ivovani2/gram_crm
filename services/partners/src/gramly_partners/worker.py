@@ -379,10 +379,25 @@ async def work(settings: Settings) -> None:
                     except Exception:
                         logger.warning("partners_worker_dependency_unavailable")
                         await asyncio.sleep(1)
+                if not worked:
+                    await asyncio.sleep(settings.worker_poll_seconds)
+
+        async def financial() -> None:
+            from . import payments
+            while True:
                 try:
-                    from . import buyer, buyer_notifications, content, payments
-                    worked = await payments.tick(sessions, settings, telegram, keyring) or worked
-                    worked = await buyer.tick(sessions, settings, keyring) or worked
+                    await payments.tick(sessions, settings, telegram, keyring)
+                except Exception:
+                    logger.warning("partners_financial_work_unavailable")
+                # One bounded provider lane per process leaves shared Crypto Pay capacity for Hello.
+                await asyncio.sleep(max(1, settings.worker_poll_seconds))
+
+        async def domains() -> None:
+            from . import buyer, buyer_notifications, content
+            while True:
+                worked = False
+                try:
+                    worked = await buyer.tick(sessions, settings, keyring)
                     if not paused:
                         worked = await content.tick(sessions) or worked
                         worked = await buyer_notifications.tick(sessions, settings, keyring) or worked
@@ -425,6 +440,7 @@ async def work(settings: Settings) -> None:
 
         async def dedicated(lane: str) -> None:
             # Separate media I/O and pre-checkout capacity from interactive owner work.
+            cursors: dict[str, str] = {}
             while True:
                 if lane == "media" and paused:
                     await asyncio.sleep(settings.worker_poll_seconds)
@@ -435,7 +451,7 @@ async def work(settings: Settings) -> None:
                 for model, handler in handlers:
                     try:
                         item = await claim(sessions, model, settings.lease_seconds, lane=lane,
-                                           background_paused=paused)
+                                           background_paused=paused, cursors=cursors)
                         if item:
                             worked = True
                             try:
@@ -456,6 +472,8 @@ async def work(settings: Settings) -> None:
             async with asyncio.TaskGroup() as tasks:
                 tasks.create_task(diagnostics())
                 tasks.create_task(housekeeping())
+                tasks.create_task(financial())
+                tasks.create_task(domains())
                 tasks.create_task(dedicated("payment"))
                 tasks.create_task(dedicated("media"))
                 for _ in range(max(1, settings.worker_concurrency - 1)):

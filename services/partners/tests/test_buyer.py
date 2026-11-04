@@ -185,47 +185,73 @@ async def test_catalog_is_assigned_published_bounded_and_escaped(store):
     assert any(button["callback_data"] == "buyer:catalog:1" for row in rows for button in row)
     await interact(store, "buyer:catalog:1")
     assert "Author &amp; 8" not in (await messages(store))[-1][1]["text"]
-    for value in ("buyer:bundle:8", "buyer:bundle:9", "buyer:buy:telegram_stars:8", "buyer:buy:rub_mock:1"):
+    for value in ("buyer:bundle:8", "buyer:bundle:9", "buyer:buy:crypto_pay:8", "buyer:buy:rub_mock:1"):
         await interact(store, value)
     async with sessions() as session:
         assert await session.scalar(select(func.count()).select_from(PaymentOrder)) == 0
 
 
-async def test_missing_price_and_stars_rate_hide_unavailable_checkout(store):
+async def test_missing_price_or_crypto_provider_hide_checkout_despite_legacy_stars_flag(store):
     settings, _, sessions = store
     settings.crypto_pay_enabled = False
-    async with sessions() as session, session.begin():
-        (await session.get(FinanceSettings, 1)).stars_usd_rate = None
     await interact(store, "buyer:bundle:1")
     payload = (await messages(store))[-1][1]
     assert "Приём оплаты пока не настроен" in payload["text"]
     assert all(not button["callback_data"].startswith("buyer:buy:")
                for row in payload["reply_markup"]["inline_keyboard"] for button in row)
     async with sessions() as session, session.begin():
-        (await session.get(FinanceSettings, 1)).stars_usd_rate = "0.013"
+        settings.crypto_pay_enabled = True
         (await session.get(CatalogItem, 1)).price_cents = None
     await interact(store, "buyer:bundle:1")
     assert "покупка недоступна" in (await messages(store))[-1][1]["text"]
 
 
+async def test_buyer_checkout_excludes_stars_even_when_legacy_runtime_flag_and_rate_are_enabled(store):
+    settings, _, sessions = store
+    assert settings.stars_enabled and payments.enabled(settings, "telegram_stars")
+    await interact(store, "buyer:bundle:1")
+    payload = (await messages(store))[-1][1]
+    checkout = [button["callback_data"] for row in payload["reply_markup"]["inline_keyboard"] for button in row
+                if button["callback_data"].startswith("buyer:buy:")]
+    assert checkout == ["buyer:buy:crypto_pay:1"]
+    await interact(store, "buyer:buy:telegram_stars:1")
+    assert "Способ оплаты недоступен" in (await messages(store))[-1][1]["text"]
+    async with sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(PaymentOrder)) == 0
+
+
 async def test_buyer_checkout_reuses_inbound_order_and_waits_for_verified_payment(store):
     settings, keys, sessions = store
     for _ in range(2):
-        await interact(store, "buyer:buy:telegram_stars:1", number=90)
+        await interact(store, "buyer:buy:crypto_pay:1", number=90)
     async with sessions() as session:
         orders = list(await session.scalars(select(PaymentOrder)))
         assert len(orders) == 1 and orders[0].buyer_telegram_id == 303 and orders[0].instance_id == 1
-        assert orders[0].status == "queued" and not orders[0].is_test
+        assert orders[0].status == "queued" and orders[0].provider == "crypto_pay" and not orders[0].is_test
         assert await session.scalar(select(func.count()).select_from(Sale)) == 0
         assert await session.scalar(select(func.count()).select_from(BuyerGrant)) == 0
     payload = (await messages(store))[-1][1]
     assert "Счёт готовится" in payload["text"]
     assert payload["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == f"pay:{orders[0].id}"
+    class Gateway:
+        async def create_invoice(self, amount, payload, title, ttl):
+            assert amount == "10.00" and payload == payments.CRYPTO_PAY_PAYLOAD_PREFIX + orders[0].id
+            return {"invoice_id": 818, "status": "active", "bot_invoice_url": "https://t.me/$fake"}
+
+        async def invoices(self, **kwargs):
+            assert kwargs["invoice_id"] == "818"
+            return [{"invoice_id": 818, "payload": payments.CRYPTO_PAY_PAYLOAD_PREFIX + orders[0].id,
+                "status": "paid", "currency_type": "fiat", "fiat": "USD", "amount": "10.00",
+                "paid_asset": "USDT", "paid_amount": "10", "paid_usd_rate": "1",
+                "fee_asset": "USDT", "fee_amount": "0.30"}]
+    gateway = Gateway()
+    assert await payments._invoice_step(sessions, settings, None, gateway, keys)
     async with sessions() as session, session.begin():
-        await payments.process_update(session, settings, keys, {"message": {"from": {"id": 303},
-            "successful_payment": {"invoice_payload": orders[0].id, "currency": "XTR",
-                "total_amount": int(orders[0].expected_amount), "telegram_payment_charge_id": "buyer-checkout"}}},
-            ingress_is_test=False)
+        assert await session.scalar(select(func.count()).select_from(Sale)) == 0
+        row = await session.get(PaymentOrder, orders[0].id)
+        assert row.status == "pending"
+        row.due_at = utcnow()
+    assert await payments._invoice_step(sessions, settings, None, gateway, keys)
     assert await buyer.tick(sessions, settings, keys)
     async with sessions() as session:
         assert (await session.scalar(select(BuyerGrant))).order_id == orders[0].id

@@ -180,10 +180,12 @@ async def test_wrong_charge_amount_retained_without_credit(finance):
         assert await session.scalar(select(func.count(Sale.id))) == 0
 
 
-async def test_crypto_verified_fee_rate_split_and_repeated_receipt(finance):
+@pytest.mark.parametrize("prefixed", [False, True])
+async def test_crypto_verified_fee_rate_split_and_repeated_receipt(finance, prefixed):
     _, keyring, sessions = finance
     order = await order_for(finance, "crypto_pay")
-    raw = {"invoice_id": 71, "payload": order.id, "status": "paid", "currency_type": "fiat", "fiat": "USD",
+    raw = {"invoice_id": 71, "payload": (payments.CRYPTO_PAY_PAYLOAD_PREFIX if prefixed else "") + order.id,
+           "status": "paid", "currency_type": "fiat", "fiat": "USD",
            "amount": "10.00", "paid_asset": "TON", "paid_amount": "2", "paid_usd_rate": "5.00",
            "fee_asset": "TON", "fee_amount": "0.06"}
     for _ in range(2):
@@ -496,17 +498,21 @@ async def test_concurrent_payout_requests_cannot_overreserve(finance):
         assert (await balance(session, 1, False))["reserved_usd"] == "20.00"
 
 
-async def test_crypto_unknown_creation_reconciles_without_second_invoice(finance):
+@pytest.mark.parametrize("prefixed", [False, True])
+async def test_crypto_unknown_creation_reconciles_without_second_invoice(finance, prefixed):
     settings, keyring, sessions = finance
     order = await order_for(finance, "crypto_pay")
     calls = []
     class Gateway:
         async def create_invoice(self, *args):
             calls.append("create")
+            assert args[1] == payments.CRYPTO_PAY_PAYLOAD_PREFIX + order.id
             raise CryptoPayError()
         async def invoices(self, **kwargs):
             calls.append("lookup")
-            return [{"invoice_id": 900, "payload": order.id, "status": "active", "bot_invoice_url": "https://t.me/$fake"}]
+            return [{"invoice_id": 899, "payload": "wallet:101:00000000-0000-0000-0000-000000000003", "status": "paid"},
+                    {"invoice_id": 900, "payload": (payments.CRYPTO_PAY_PAYLOAD_PREFIX if prefixed else "") + order.id,
+                     "status": "active", "bot_invoice_url": "https://t.me/$fake"}]
     assert await payments._invoice_step(sessions, settings, None, Gateway(), keyring)
     async with sessions() as session:
         row = await session.get(PaymentOrder, order.id)
@@ -517,6 +523,56 @@ async def test_crypto_unknown_creation_reconciles_without_second_invoice(finance
         row = await session.get(PaymentOrder, order.id)
         assert row.status == "pending" and row.provider_invoice_id == "900"
     assert calls == ["create", "lookup"]
+
+
+@pytest.mark.parametrize("prefixed", [False, True])
+async def test_shared_crypto_app_polls_and_settles_only_its_own_prefixed_or_legacy_invoice(finance, prefixed):
+    settings, keyring, sessions = finance
+    order = await order_for(finance, "crypto_pay")
+    async with sessions() as session, session.begin():
+        row = await session.get(PaymentOrder, order.id)
+        row.status = "pending"
+        row.provider_invoice_id = "901"
+    class Gateway:
+        async def invoices(self, **kwargs):
+            assert kwargs["invoice_id"] == "901"
+            return [{"invoice_id": 900, "payload": "wallet:101:00000000-0000-0000-0000-000000000003", "status": "paid"},
+                    {"invoice_id": 901, "payload": (payments.CRYPTO_PAY_PAYLOAD_PREFIX if prefixed else "") + order.id,
+                     "status": "paid", "currency_type": "fiat", "fiat": "USD", "amount": "10",
+                     "paid_asset": "USDT", "paid_amount": "10", "paid_usd_rate": "1",
+                     "fee_asset": "USDT", "fee_amount": "0.30"}]
+    assert await payments._invoice_step(sessions, settings, None, Gateway(), keyring)
+    async with sessions() as session:
+        sale = await session.scalar(select(Sale))
+        assert sale.order_id == order.id and sale.provider_reference == "crypto_pay:live:901"
+        assert (await session.get(PaymentOrder, order.id)).status == "paid"
+        assert await session.scalar(select(func.count()).select_from(Sale)) == 1
+
+
+@pytest.mark.parametrize("payload", ["wallet:101:00000000-0000-0000-0000-000000000003", "00000000-0000-0000-0000-000000000099",
+                                    "gramlypartners:00000000-0000-0000-0000-000000000099", {"foreign": "payload"}])
+async def test_shared_crypto_app_foreign_invoice_never_credits_partners(finance, payload):
+    _, keyring, sessions = finance
+    await order_for(finance, "crypto_pay")
+    raw = {"invoice_id": 999, "payload": payload, "status": "paid", "currency_type": "fiat", "fiat": "USD",
+           "amount": "10", "paid_asset": "USDT", "paid_amount": "10", "paid_usd_rate": "1",
+           "fee_asset": "USDT", "fee_amount": "0.30"}
+    async with sessions() as session, session.begin():
+        await payments.verify_crypto(session, keyring, raw, is_test=False)
+    async with sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(Sale)) == 0
+        assert await session.scalar(select(func.count()).select_from(LedgerEntry)) == 0
+        assert (await session.scalar(select(PaymentReceipt))).status == "unmatched"
+
+
+def test_crypto_checkout_requires_support_but_does_not_require_stars_terms():
+    settings = Settings(payment_environment="live", crypto_pay_enabled=True, stars_enabled=True,
+        interface_bot_token="fake-central", crypto_pay_api_token="fake-crypto",
+        crypto_pay_api_base_url="https://pay.crypt.bot", payment_support_username="gramlymanager")
+    assert settings.payment_terms_url == ""
+    assert payments.enabled(settings, "crypto_pay")
+    assert not payments.enabled(settings, "telegram_stars")
+    assert not payments.enabled(settings.model_copy(update={"payment_support_username": ""}), "crypto_pay")
 
 
 async def test_environment_gates_fail_closed_even_with_unvalidated_model_copy(finance):

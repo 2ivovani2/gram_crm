@@ -153,6 +153,57 @@ async def test_worker_startup_accepts_public_registration_with_empty_allowlist(m
         await worker.work(settings)
 
 
+async def test_blocked_payment_tick_does_not_delay_fresh_owner_reply(runtime, monkeypatch):
+    from gramly_partners import payments, worker
+
+    provider_started, provider_release, provider_exited = asyncio.Event(), asyncio.Event(), asyncio.Event()
+    reply_sent = asyncio.Event()
+
+    async def blocked_payment(*_args):
+        provider_started.set()
+        try:
+            await provider_release.wait()
+        finally:
+            provider_exited.set()
+        return False
+
+    class FakeTelegram:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        async def call(self, _token, method, payload=None, **_kwargs):
+            if method == "sendPhoto" and payload.get("chat_id") == 101:
+                reply_sent.set()
+            return {"message_id": 1}
+
+    monkeypatch.setattr(payments, "tick", blocked_payment)
+    monkeypatch.setattr(worker, "Telegram", FakeTelegram)
+    settings = runtime.state.settings.model_copy(update={"worker_concurrency": 2, "worker_poll_seconds": 0.1})
+    task = asyncio.create_task(worker.work(settings))
+    try:
+        await asyncio.wait_for(provider_started.wait(), timeout=3)
+        # Admission happens after the provider blocks, so no pre-existing reply can satisfy this check.
+        assert (await post_update(runtime, message())).status_code == 200
+
+        async def committed_reply():
+            await reply_sent.wait()
+            while True:
+                async with runtime.state.sessions() as session:
+                    sent = await session.scalar(select(Outbox.id).where(
+                        Outbox.chat_id == 101, Outbox.method == "sendPhoto", Outbox.status == "sent"))
+                if sent is not None:
+                    return
+                await asyncio.sleep(0.01)
+
+        await asyncio.wait_for(committed_reply(), timeout=3)
+        assert not provider_release.is_set() and not provider_exited.is_set()
+        assert not task.done()
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+    assert provider_exited.is_set()
+
+
 async def test_readiness_accepts_public_registration_with_empty_allowlist(runtime):
     from gramly_partners.main import create_app
 
@@ -714,3 +765,19 @@ async def test_webhook_http_metrics_separate_committed_admission_and_rejection(r
                 assert await session.scalar(select(func.count(InboxEvent.id))) == 1
     finally:
         await app.state.sessions.kw["bind"].dispose()
+
+
+async def test_media_lane_rotates_sources_while_first_chat_keeps_a_backlog(runtime):
+    sessions = runtime.state.sessions
+    keys = TokenKeyring.parse(runtime.state.settings.token_encryption_keys)
+    async with sessions() as session, session.begin():
+        rows = [Outbox(chat_id=chat, method="sendVideoNote", payload_ciphertext=keys.encrypt("{}"))
+                for chat in (101, 202, 101)]
+        session.add_all(rows)
+    cursors = {}
+    for expected in (rows[0].id, rows[1].id, rows[2].id):
+        claimed = await claim(sessions, Outbox, 60, lane="media", cursors=cursors)
+        assert claimed and claimed[0] == expected
+        async with sessions() as session, session.begin():
+            row = await session.get(Outbox, expected)
+            row.status, row.lease_token, row.lease_until = "sent", None, None

@@ -18,7 +18,7 @@ import {
   statusText,
   usd,
 } from "./api";
-import { MoneySource } from "./money";
+import { hasHistoricalStars, MoneySource } from "./money";
 import {
   Confirm,
   Empty,
@@ -108,13 +108,13 @@ function Overview({ scope, mode }: ManagementProps) {
           ))}
         </dl>
       </AdminSectionPanel>
-      {r.data.stars_equivalent_usd !== undefined && (
-        <p>Учётный доход Stars: {usd(r.data.stars_equivalent_usd)}</p>
+      {hasHistoricalStars(r.data.stars_equivalent_usd) && (
+        <p>Архивная оценка Stars: {usd(r.data.stars_equivalent_usd)}. Это не подтверждённые доллары.</p>
       )}
       <p className="partners-admin-note">
         {r.data.is_test
           ? "Все денежные показатели этого раздела тестовые и не входят в выручку Hello."
-          : "Реальный учёт. Тестовые суммы сюда не входят; эквивалент Stars — учётная оценка."}
+          : "Реальный учёт. Тестовые суммы сюда не входят."}
       </p>
     </>
   ) : null;

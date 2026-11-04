@@ -1,12 +1,16 @@
 from __future__ import annotations
 
 import importlib.util
+import io
+import json
 import os
 import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest.mock import Mock, patch
 
+import httpx
 import yaml
 
 ROOT = Path(__file__).resolve().parents[3]
@@ -30,6 +34,77 @@ RECOVERY_ENV = {"BACKUP_SOURCE_URL": "s3://partners-backup-read/cnpg/gramly-part
                 "S3_ENDPOINT_URL": "https://gramly-partners-s3.gramly-partners.svc.cluster.local:8443",
                 "BACKUP_ID": "20261102T120000",
                 "TARGET_LSN": "0/7000000", "TARGET_TIMELINE": "1"}
+
+
+class DependencyStubHTTPTests(unittest.TestCase):
+    def setUp(self):
+        with stub.LOCK:
+            stub.STATE.update(mode="normal", calls=0, message_id=0, webhooks={})
+
+    def handle(self, path, body, content_type="application/json", content_length=None):
+        wire = (f"POST {path} HTTP/1.0\r\nContent-Type: {content_type}\r\n"
+                f"Content-Length: {len(body) if content_length is None else content_length}\r\n\r\n").encode() + body
+        request, response, logs = Mock(), io.BytesIO(), io.StringIO()
+        request.makefile.return_value = io.BytesIO(wire)
+        request.sendall.side_effect = response.write
+        with redirect_stdout(logs), redirect_stderr(logs):
+            stub.Handler(request, ("127.0.0.1", 1), Mock())
+        headers, result = response.getvalue().split(b"\r\n\r\n", 1)
+        self.assertNotIn("synthetic-token", logs.getvalue())
+        self.assertNotIn("SYNTHETIC_VIDEO_PRIVATE", logs.getvalue())
+        return int(headers.split()[1]), json.loads(result)
+
+    def multipart(self, *, data=None, content_type="video/mp4"):
+        request = httpx.Request("POST", "http://staging.invalid/", data=data or {"chat_id": "88", "protect_content": "true"},
+                                files={"video_note": ("circle.mp4", b"\x00\xffSYNTHETIC_VIDEO_PRIVATE", content_type)})
+        return request.read(), request.headers["Content-Type"]
+
+    def test_real_handler_accepts_client_multipart_and_serializes_video_message_without_retaining_video(self):
+        body, content_type = self.multipart()
+        payload = stub.parse_payload(content_type, body)
+        self.assertEqual(payload, {"chat_id": 88, "protect_content": True, "video_note": "staging-upload"})
+        status, reply = self.handle("/telegram/bot123:synthetic-token/sendVideoNote", body, content_type)
+        self.assertEqual(status, 200)
+        self.assertTrue(reply["ok"])
+        self.assertEqual(reply["result"]["message_id"], 1)
+        self.assertEqual(reply["result"]["chat"], {"id": 88, "type": "private"})
+        self.assertEqual(reply["result"]["video_note"]["file_id"], "staging-video-note")
+        self.assertIsInstance(reply["result"]["date"], int)
+        self.assertNotIn("SYNTHETIC_VIDEO_PRIVATE", json.dumps(stub.STATE))
+
+    def test_stars_test_path_returns_only_a_synthetic_invoice_link(self):
+        status, reply = self.handle("/control", b'{"mode":"normal"}', "application/x-www-form-urlencoded")
+        self.assertEqual((status, reply["mode"]), (200, "normal"))
+        body = json.dumps({"title": "Synthetic", "currency": "XTR", "provider_token": "",
+                           "prices": [{"label": "Synthetic", "amount": 1}]}).encode()
+        status, reply = self.handle("/telegram/bot123:synthetic-token/test/createInvoiceLink", body)
+        self.assertEqual(status, 200)
+        self.assertEqual(reply, {"ok": True, "result": "https://t.me/$gramly_partners_staging_invoice"})
+
+    def test_rejects_oversized_requests_video_and_form_overhead(self):
+        path = "/telegram/bot123:synthetic-token/sendVideoNote"
+        body, content_type = self.multipart()
+        self.assertEqual(self.handle(path, b"unread", content_type, stub.MAX_MULTIPART_BYTES + 1)[0], 413)
+        self.assertEqual(self.handle(path, b"unread", content_length=stub.MAX_FORM_BYTES + 1)[0], 413)
+        with patch.object(stub, "MAX_VIDEO_BYTES", 1):
+            self.assertEqual(self.handle(path, body, content_type)[0], 413)
+        body, content_type = self.multipart(data={"chat_id": "88", "padding": "x" * stub.MAX_FORM_BYTES})
+        self.assertEqual(self.handle(path, body, content_type)[0], 413)
+        self.assertEqual(stub.STATE["calls"], 0)
+
+    def test_rejects_malformed_missing_or_excessive_parts_before_telegram_effects(self):
+        path = "/telegram/bot123:synthetic-token/sendVideoNote"
+        body, content_type = self.multipart()
+        invalid_media, invalid_content_type = self.multipart(content_type="text/plain")
+        many_parts, many_content_type = self.multipart(data={str(index): "x" for index in range(17)})
+        cases = [(body, "multipart/form-data", path), (body[:-4], content_type, path),
+                 (invalid_media, invalid_content_type, path), (many_parts, many_content_type, path),
+                 (body, content_type, "/control"), (b"[]", "application/json", path)]
+        for data, header, target in cases:
+            with self.subTest(header=header, target=target):
+                self.assertEqual(self.handle(target, data, header)[0], 400)
+        self.assertEqual(self.handle(path, body, content_type, len(body) + 1)[0], 400)
+        self.assertEqual(stub.STATE["calls"], 0)
 
 
 class ReleaseTests(unittest.TestCase):

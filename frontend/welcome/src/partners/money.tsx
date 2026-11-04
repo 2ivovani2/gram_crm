@@ -1,5 +1,6 @@
 import React from "react";
 import { Payout, Sale, valuationLabel } from "./api";
+export const hasHistoricalStars = (amount?: string): amount is string => amount !== undefined && /[1-9]/.test(amount);
 export function MoneySource({ value }: { value: Sale | Payout }) {
   const rates: Array<[string, string]> = [
     ["net_usd_per_star", "Нетто USD за Star"],

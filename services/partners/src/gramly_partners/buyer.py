@@ -11,7 +11,7 @@ from . import content, payments
 from .buyer_models import BuyerGrant
 from .content_models import BundleAssignment, BundleMedia
 from .models import CatalogItem, Faq, ManagedBot, Media, ProgramAssignment, Sale, utcnow
-from .payment_models import FinanceSettings, PaymentDomainEvent, PaymentOrder
+from .payment_models import PaymentDomainEvent, PaymentOrder
 
 PAGE_SIZE = 5
 MEDIA_PAGE_SIZE = 5
@@ -218,22 +218,18 @@ async def handle(session, settings, keyring, event, update) -> bool:
         if not bundle:
             _send(session, keyring, bot.id, buyer, "Комплект недоступен.", _menu())
         else:
-            finance = await session.get(FinanceSettings, 1)
-            methods = [provider for provider in ("telegram_stars", "crypto_pay")
-                       if payments.enabled(settings, provider)
-                       and (provider != "telegram_stars" or finance and finance.stars_usd_rate)]
-            buttons = [[_button("Telegram Stars" if provider == "telegram_stars" else "Crypto Pay",
-                                f"buyer:buy:{provider}:{bundle.id}")] for provider in methods if bundle.price_cents]
+            can_pay = payments.enabled(settings, "crypto_pay")
+            buttons = [[_button("Crypto Pay", f"buyer:buy:crypto_pay:{bundle.id}")]] if can_pay and bundle.price_cents else []
             value = f"<b>{html.escape(bundle.title[:100])}</b>\n\n{html.escape(bundle.description[:400])}\n\n"
             value += (f"Цена комплекта: {payments.usd(bundle.price_cents)} USD."
                       if bundle.price_cents else "Цена пока не задана; покупка недоступна.")
-            if not methods:
+            if not can_pay:
                 value += "\nПриём оплаты пока не настроен."
             buttons.append([_button("Каталог", "buyer:catalog")])
             _send(session, keyring, bot.id, buyer, value, {"inline_keyboard": buttons})
     elif action == "buy" and len(parts) == 4:
         bundle_id = _number(parts[3])
-        if parts[2] not in {"telegram_stars", "crypto_pay"} or not bundle_id:
+        if parts[2] != "crypto_pay" or not bundle_id:
             _send(session, keyring, bot.id, buyer, "Способ оплаты недоступен.", _menu())
         else:
             try:

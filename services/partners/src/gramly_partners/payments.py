@@ -44,6 +44,7 @@ from .telegram import Telegram, TelegramError
 
 router = APIRouter()
 Provider = Literal["telegram_stars", "crypto_pay", "rub_mock"]
+CRYPTO_PAY_PAYLOAD_PREFIX = "gramlypartners:"
 _LANES = cycle(range(4))
 
 
@@ -91,7 +92,7 @@ def enabled(settings: Settings, provider: str) -> bool:
     if provider == "telegram_stars":
         return configured and settings.stars_enabled and provider_ready(settings, provider)
     if provider == "crypto_pay":
-        return configured and settings.crypto_pay_enabled and provider_ready(settings, provider)
+        return bool(settings.payment_support_username) and settings.crypto_pay_enabled and provider_ready(settings, provider)
     return provider_ready(settings, provider)
 
 
@@ -414,7 +415,9 @@ async def crypto_webhook(request: Request) -> dict:
 
 async def verify_crypto(session, keyring, raw: dict, *, is_test: bool, fee_rate: Decimal | None = None) -> None:
     identifier = str(raw.get("invoice_id", ""))
-    order = await session.scalar(select(PaymentOrder).where(PaymentOrder.id == str(raw.get("payload", "")))
+    payload = raw.get("payload")
+    order_id = payload.removeprefix(CRYPTO_PAY_PAYLOAD_PREFIX) if isinstance(payload, str) else ""
+    order = await session.scalar(select(PaymentOrder).where(PaymentOrder.id == order_id)
                                  .with_for_update())
     receipt, fresh = await _receipt(session, keyring, provider="crypto_pay", reference=identifier,
         kind="payment", order=order, bot_id=order.bot_id if order else None,
@@ -542,7 +545,7 @@ async def _invoice_step(sessions, settings, telegram, crypto, keyring) -> bool:
                     raise CryptoPayError("telegram_invoice_invalid")
                 raw = None
             else:
-                raw = await crypto.create_invoice(usd(order.price_cents), order.id, order.bundle_title,
+                raw = await crypto.create_invoice(usd(order.price_cents), CRYPTO_PAY_PAYLOAD_PREFIX + order.id, order.bundle_title,
                                                   settings.payment_invoice_ttl_seconds)
                 url = raw.get("bot_invoice_url")
                 if not isinstance(url, str) or not url.startswith("https://t.me/"):
@@ -561,7 +564,7 @@ async def _invoice_step(sessions, settings, telegram, crypto, keyring) -> bool:
                     await session.commit()
         elif order.provider == "crypto_pay":
             invoices = await crypto.invoices(invoice_id=order.provider_invoice_id, offset=order.reconcile_offset)
-            match = next((x for x in invoices if x.get("payload") == order.id), None)
+            match = next((x for x in invoices if x.get("payload") in (order.id, CRYPTO_PAY_PAYLOAD_PREFIX + order.id)), None)
             fee_rate = (await crypto.rate(str(match["fee_asset"])) if match and match.get("status") == "paid"
                 and match.get("fee_asset") in {"USDT", "TON"} and match.get("fee_asset") != match.get("paid_asset") else None)
             async with sessions() as session:
