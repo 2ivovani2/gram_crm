@@ -114,14 +114,14 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: Welcome catalog and editor browser tests
         run: |
-          npm run dev:welcome -- --host 127.0.0.1 --port 5187 > /tmp/welcome-vite.log 2>&1 &
+          npx vite preview --config vite.welcome.config.js --host 127.0.0.1 --port 5187 --strictPort > /tmp/welcome-vite.log 2>&1 &
           WELCOME_VITE_PID=$!
           trap 'kill "$WELCOME_VITE_PID"' EXIT
           for attempt in $(seq 1 30); do
             if curl --silent --fail http://127.0.0.1:5187/app.html > /dev/null; then break; fi
             sleep 1
           done
-          WELCOME_CATALOG_TEST_URL=http://127.0.0.1:5187 npx playwright test frontend/tests/welcome-catalog.spec.js frontend/tests/welcome-editor.spec.js frontend/tests/welcome-content-workspaces.spec.js frontend/tests/welcome-csrf.spec.js frontend/tests/welcome-admin-catalog.spec.js frontend/tests/channel-approval.spec.js frontend/tests/welcome-admin-incidents.spec.js frontend/tests/welcome-audience.spec.js frontend/tests/welcome-admin-advertising.spec.js frontend/tests/welcome-admin-dashboard.spec.js frontend/tests/welcome-subscriptions.spec.js frontend/tests/welcome-sdk.spec.js frontend/tests/partners.spec.js frontend/tests/partners-team.spec.js --project=chromium --workers=2
+          WELCOME_CATALOG_TEST_URL=http://127.0.0.1:5187 npx playwright test frontend/tests/welcome-catalog.spec.js frontend/tests/welcome-editor.spec.js frontend/tests/welcome-content-workspaces.spec.js frontend/tests/welcome-csrf.spec.js frontend/tests/welcome-admin-catalog.spec.js frontend/tests/channel-approval.spec.js frontend/tests/welcome-admin-incidents.spec.js frontend/tests/welcome-audience.spec.js frontend/tests/welcome-admin-advertising.spec.js frontend/tests/welcome-admin-dashboard.spec.js frontend/tests/welcome-subscriptions.spec.js frontend/tests/welcome-sdk.spec.js frontend/tests/partners.spec.js frontend/tests/partners-team.spec.js --project=chromium --workers=1
       - run: npm audit --audit-level=high
 
   manifests:
