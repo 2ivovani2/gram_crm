@@ -7,19 +7,21 @@ import ssl
 import tempfile
 from collections.abc import AsyncIterator
 from urllib.parse import quote
-from uuid import uuid4
+from uuid import NAMESPACE_URL, uuid5
 
 import boto3
 import httpx
+from anyio import CancelScope
 from botocore.auth import S3SigV4Auth
 from botocore.awsrequest import AWSRequest
 from botocore.config import Config
 from botocore.credentials import Credentials
 from fastapi import APIRouter, HTTPException, Request, UploadFile
 from fastapi.responses import StreamingResponse
+from starlette.background import BackgroundTask
 
 from .auth import AdminDep, MutationAdminDep, SessionDep, SettingsDep
-from .models import Media
+from .models import IdempotencyRecord, Media
 from .services import mutate
 from .telegram import TelegramError
 
@@ -69,6 +71,20 @@ def storage(settings):
                         config=Config(connect_timeout=2, read_timeout=10, retries={"max_attempts": 2},
                                       request_checksum_calculation="when_required",
                                       s3={"addressing_style": settings.s3_addressing_style}))
+
+
+async def _drain_s3(task: asyncio.Task) -> None:
+    # ASGI disconnects use level cancellation; draining must survive that scope too.
+    with CancelScope(shield=True):
+        while not task.done():
+            try:
+                await asyncio.shield(task)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if not task.cancelled():
+            task.exception()
 
 
 async def validate_video(path: str) -> None:
@@ -148,32 +164,47 @@ async def _upload(request, admin, session, settings) -> dict:
                 raise HTTPException(422, "Пустой файл")
             await validate_video(handle.name)
             content_hash = digest.hexdigest()
-            async def operation() -> dict:
-                media_id = str(uuid4())
-                key = f"partners/catalog/{media_id}/{content_hash}.mp4"
+            scope, body = f"admin:{admin.username}", {"sha256": content_hash}
+            key = request.headers.get("Idempotency-Key", "")
+            if not 8 <= len(key) <= 128 or any(ord(c) < 32 for c in key):
+                raise HTTPException(422, "Требуется Idempotency-Key длиной 8–128 символов")
+            fingerprint = hashlib.sha256(json.dumps({"path": request.url.path, "body": body}, sort_keys=True,
+                                                    separators=(",", ":")).encode()).hexdigest()
+            try:
+                previous = await session.get(IdempotencyRecord, (scope, key))
+                receipt = (previous.request_hash, previous.response or {}) if previous else None
+                await session.close()
+                if receipt:
+                    if receipt[0] != fingerprint:
+                        raise HTTPException(409, "Этот ключ уже использован для другого действия")
+                    return receipt[1]
+                # A retry writes identical bytes; a conflicting payload cannot overwrite accepted media.
+                media_id = str(uuid5(NAMESPACE_URL, json.dumps([scope, key], separators=(",", ":"))))
+                storage_key = f"partners/catalog/{media_id}/{content_hash}.mp4"
+                async def operation() -> dict:
+                    session.add(Media(id=media_id, storage_key=storage_key, size_bytes=size,
+                                      content_type="video/mp4", uploaded_by=admin.username))
+                    prefix = "/api/admin/v1/partners"
+                    return {"id": media_id, "preview_url": f"{prefix}/media/{media_id}",
+                            "size_bytes": size, "content_type": "video/mp4"}
                 client = storage(settings)
                 handle.seek(0)
                 upload_task = asyncio.create_task(asyncio.to_thread(
-                    client.upload_fileobj, handle, settings.s3_bucket_name, key,
+                    client.upload_fileobj, handle, settings.s3_bucket_name, storage_key,
                     ExtraArgs={"ContentType": "video/mp4"}))
                 try:
                     await asyncio.shield(upload_task)
                 except BaseException:
-                    await asyncio.gather(upload_task, return_exceptions=True)
+                    await _drain_s3(upload_task)
                     raise
                 finally:
                     client.close()
-                session.add(Media(id=media_id, storage_key=key, size_bytes=size,
-                                  content_type="video/mp4", uploaded_by=admin.username))
-                prefix = "/api/admin/v1/partners"
-                return {"id": media_id, "preview_url": f"{prefix}/media/{media_id}",
-                        "size_bytes": size, "content_type": "video/mp4"}
-            try:
-                return await mutate(request, session, f"admin:{admin.username}", {"sha256": content_hash},
-                                    operation, actor=admin.username, resource="media")
+                return await mutate(request, session, scope, body, operation,
+                                    actor=admin.username, resource="media")
             except HTTPException:
                 raise
             except Exception:
+                # The commit can be unknown: keep the object and replay the same key.
                 raise HTTPException(503, "Не удалось сохранить файл. Повторите загрузку с тем же ключом") from None
 
 
@@ -182,18 +213,44 @@ async def preview(media_id: str, admin: AdminDep, session: SessionDep, settings:
     row = await session.get(Media, media_id)
     if not row:
         raise HTTPException(404, "Файл не найден")
+    storage_key = row.storage_key
+    await session.close()
     client = storage(settings)
+    get_task = asyncio.create_task(asyncio.to_thread(client.get_object, Bucket=settings.s3_bucket_name, Key=storage_key))
     try:
-        result = await asyncio.to_thread(client.get_object, Bucket=settings.s3_bucket_name, Key=row.storage_key)
-    except Exception:
-        client.close()
-        raise HTTPException(503, "Файл временно недоступен") from None
+        result = await asyncio.shield(get_task)
+    except BaseException as exc:
+        await _drain_s3(get_task)
+        try:
+            if not get_task.cancelled() and get_task.exception() is None:
+                get_task.result()["Body"].close()
+        finally:
+            client.close()
+        if isinstance(exc, Exception):
+            raise HTTPException(503, "Файл временно недоступен") from None
+        raise
+    closed = False
+    def close():
+        nonlocal closed
+        if not closed:
+            closed = True
+            try:
+                result["Body"].close()
+            finally:
+                client.close()
     async def chunks() -> AsyncIterator[bytes]:
         try:
-            while chunk := await asyncio.to_thread(result["Body"].read, 256 * 1024):
+            while True:
+                read_task = asyncio.create_task(asyncio.to_thread(result["Body"].read, 256 * 1024))
+                try:
+                    chunk = await asyncio.shield(read_task)
+                except BaseException:
+                    await _drain_s3(read_task)
+                    raise
+                if not chunk:
+                    break
                 yield chunk
         finally:
-            result["Body"].close()
-            client.close()
-    return StreamingResponse(chunks(), media_type="video/mp4", headers={"Cache-Control": "no-store",
-        "X-Content-Type-Options": "nosniff", "Content-Disposition": "inline"})
+            close()
+    return StreamingResponse(chunks(), media_type="video/mp4", background=BackgroundTask(close),
+        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Disposition": "inline"})
