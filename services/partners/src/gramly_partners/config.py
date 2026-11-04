@@ -23,6 +23,7 @@ class Settings(BaseSettings):
     token_encryption_keys: str = Field(default="", repr=False)
     pilot_owner_ids: list[int] = Field(default_factory=list)
     public_registration_enabled: bool = False
+    owner_ui_enabled: bool = True
     # Legacy configuration compatibility; Telegram identities never grant staff access.
     super_admin_telegram_id: int | None = Field(default=None, gt=0)
     super_admin_sso_username: str = ""

@@ -237,7 +237,8 @@ async def _owner_event(session: AsyncSession, settings: Settings, keyring: Token
                     session.add(Outbox(chat_id=actor, method=RENDER_METHOD,
                                        payload_ciphertext=keyring.encrypt(json.dumps(payload))))
                 return
-        elif command not in {"menu", "programs", "faq"} and not command.startswith(("category:", "program:")):
+        elif (command not in {"menu", "programs", "faq"} and not command.startswith(("category:", "program:"))
+              and not (not settings.owner_ui_enabled and not ui.get("revision") and command.startswith("connect:"))):
             # Legacy menus may navigate; old connection buttons can never change a form.
             enqueue(session, keyring, actor,
                     "Этот экран устарел. Выберите действие в актуальном меню.", main_buttons(settings))
@@ -319,6 +320,7 @@ async def _owner_event(session: AsyncSession, settings: Settings, keyring: Token
 async def owner_event(session: AsyncSession, settings: Settings, keyring: TokenKeyring,
                       telegram: Telegram, update: dict[str, Any], membership: dict[str, Any] | None = None) -> None:
     from .owner_ui import cleanup_input, save_ui, ui_data
+    session.info["owner_ui_enabled"] = settings.owner_ui_enabled
     try:
         await _owner_event(session, settings, keyring, telegram, update, membership)
         actor = actor_id(update)
@@ -329,7 +331,7 @@ async def owner_event(session: AsyncSession, settings: Settings, keyring: TokenK
         callback = update.get("callback_query") or {}
         state = session.info.get("owner_ui_state")
         old_id = (callback.get("message") or {}).get("message_id")
-        if actor and state and type(old_id) is int and old_id != ui_data(state).get("message_id"):
+        if actor and state and ui_data(state).get("revision") and type(old_id) is int and old_id != ui_data(state).get("message_id"):
             ui = ui_data(state)
             ui["retired_ids"] = list(dict.fromkeys([*ui.get("retired_ids", []), old_id]))
             save_ui(state, ui)

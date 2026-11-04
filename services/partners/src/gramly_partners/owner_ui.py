@@ -89,6 +89,16 @@ def screen_payload(state: OwnerState, chat_id: int, ui: dict[str, Any]) -> dict[
 def stage_screen(session, keyring, chat_id: int, message: str, markup: dict | None = None,
                  *, pages: list[str] | None = None) -> None:
     state = session.info.get("owner_ui_state")
+    modern = bool(ui_data(state)) if state is not None else chat_id in session.info.get("owner_ui_modern_notices", ())
+    if not session.info.get("owner_ui_enabled", True) and not modern:
+        for page in pages or [message]:
+            payload = {"chat_id": chat_id, "text": page, "parse_mode": "HTML",
+                       "link_preview_options": {"is_disabled": True}}
+            if markup is not None:
+                payload["reply_markup"] = markup
+            session.add(Outbox(chat_id=chat_id, method="sendMessage",
+                               payload_ciphertext=keyring.encrypt(json.dumps(payload))))
+        return
     if state is None:
         # Async lifecycle results are notices: delivery preserves a newer form and its controls.
         payload = {"chat_id": chat_id, "text": message, "parse_mode": "HTML",
@@ -127,3 +137,14 @@ def cleanup_input(session, keyring, chat_id: int, message_id: Any) -> None:
     if type(message_id) is int:
         session.add(Outbox(chat_id=chat_id, method="deleteMessage", payload_ciphertext=keyring.encrypt(
             json.dumps({"chat_id": chat_id, "message_id": message_id}))))
+
+
+async def prepare_owner_notice(session, settings, chat_id: int) -> None:
+    session.info["owner_ui_enabled"] = settings.owner_ui_enabled
+    if not settings.owner_ui_enabled:
+        state = await owner_state(session, chat_id)
+        modern = session.info.setdefault("owner_ui_modern_notices", set())
+        if state is not None and ui_data(state):
+            modern.add(chat_id)
+        else:
+            modern.discard(chat_id)
