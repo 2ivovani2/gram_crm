@@ -77,6 +77,7 @@ from .models import (
     Broadcast,
     BroadcastRecipient,
     Channel,
+    ChannelApprovalBatch,
     Contact,
     ContentAttachment,
     ContentFlow,
@@ -714,6 +715,7 @@ async def channel_approval(
             "approval_delay_seconds": channel.approval_delay_seconds,
             "revision": channel.approval_revision,
             "changed_requests": changed,
+            "backlog_processing": await session.get(ChannelApprovalBatch, channel.id) is not None,
         }
         await store_response(session, owner_id=user.auth.owner.id, key=idempotency_key, status=200, body=body)
         return body

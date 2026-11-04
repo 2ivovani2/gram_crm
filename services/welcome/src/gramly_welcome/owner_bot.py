@@ -110,6 +110,7 @@ from .learning import schedule_learning_notifications
 from .message_catalog import install_template
 from .models import (
     Channel,
+    ChannelApprovalBatch,
     ContentAttachment,
     ContentFlow,
     ContentFlowVersion,
@@ -3248,6 +3249,7 @@ async def send_channel_approval_screen(message: Message, owner: Owner, channel_i
         channel = await owned_channel(session, owner.id, channel_id)
         counts = (await channel_request_counts(session, channel.bot_id)).get(channel.id, (0, 0))
         enabled = await channel_approval_enabled(session)
+        backlog_processing = await session.get(ChannelApprovalBatch, channel.id) is not None
     if not enabled:
         await owner_answer(message, "Настройки по каналам появятся после завершения обновления.")
         return
@@ -3289,6 +3291,8 @@ async def send_channel_approval_screen(message: Message, owner: Owner, channel_i
     )
     if not channel.can_invite_users:
         text += "\nНужно право приглашать пользователей. Выдайте его боту и нажмите «Проверить права»."
+    if backlog_processing:
+        text += "\nПрименяем настройки к накопленным заявкам. Можно продолжать работу."
     await owner_answer(message, text, reply_markup=InlineKeyboardMarkup(inline_keyboard=rows))
 
 
@@ -3351,6 +3355,10 @@ async def channel_approval_set(callback: CallbackQuery, owner: Owner) -> None:
                 include_pending=raw_include == "all",
             )
             await session.commit()
+    except ApprovalConflict as exc:
+        await callback.answer(str(exc), show_alert=True)
+        await send_channel_approval_screen(_callback_message(callback), owner, channel_id)
+        return
     except (LookupError, ValueError) as exc:
         await callback.answer(str(exc), show_alert=True)
         return

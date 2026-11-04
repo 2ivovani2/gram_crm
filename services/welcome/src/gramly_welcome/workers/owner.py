@@ -14,6 +14,7 @@ from prometheus_client import start_http_server
 from sqlalchemy import BigInteger, and_, cast, exists, func, or_, select, text, update
 from sqlalchemy.orm import aliased
 
+from ..channel_approval import apply_next_channel_approval_batch
 from ..config import get_settings
 from ..db import owner_engine
 from ..db import owner_session as independent_session
@@ -25,7 +26,7 @@ from ..metrics import (
     QUEUE_DEPTH,
     RESPONSE_STAGE_DURATION,
 )
-from ..models import InboxEvent, InboxSource, OwnerReply
+from ..models import Channel, ChannelApprovalBatch, InboxEvent, InboxSource, ManagedBot, OwnerReply
 from ..owner_actions import run_owner_action
 from ..owner_bot import interface_bot
 from ..owner_reply import deliver_next_reply
@@ -69,6 +70,19 @@ async def refresh_metrics() -> None:
                     QUEUE_DEPTH.labels(name, status).set(0)
             QUEUE_DEPTH.labels(name, "actionable").set(count)
             OLDEST_PENDING_AGE.labels(name).set(age)
+        active = and_(ManagedBot.is_active.is_(True), Channel.is_active.is_(True))
+        size, actionable, oldest = (await session.execute(select(
+            func.count(), func.count().filter(active),
+            func.min(ChannelApprovalBatch.requested_at).filter(active),
+        ).select_from(ChannelApprovalBatch)
+            .join(Channel, Channel.id == ChannelApprovalBatch.channel_id)
+            .join(ManagedBot, ManagedBot.id == Channel.bot_id))).one()
+        QUEUE_DEPTH.labels("approval_updates", "pending").set(size)
+        QUEUE_DEPTH.labels("approval_updates", "actionable").set(actionable)
+        OLDEST_PENDING_AGE.labels("approval_updates").set(
+            max(0, (now - oldest).total_seconds()) if oldest else 0,
+        )
+
 
 
 async def claim_owner_event(worker_id: str) -> InboxEvent | None:
@@ -206,6 +220,7 @@ async def serve() -> None:
                 for i in range(get_settings().owner_concurrency)
             },
             **{f"reply:{i}": 150 for i in range(2)},
+            "approval": 30,
         }
     )
     server = health.start()
@@ -221,6 +236,24 @@ async def serve() -> None:
                 await asyncio.wait_for(stopping.wait(), timeout=10)
             except TimeoutError:
                 pass
+
+    async def approval_consumer() -> None:
+        while not stopping.is_set():
+            health.mark("approval")
+            try:
+                async with asyncio.timeout(5):
+                    async with independent_session() as session, session.begin():
+                        await session.execute(text("SET LOCAL statement_timeout = '2s'"))
+                        await session.execute(text("SET LOCAL lock_timeout = '1s'"))
+                        worked = await apply_next_channel_approval_batch(session)
+                # Each batch has committed: trigger advisory locks are released.
+                health.mark("approval", healthy=True)
+                if not worked:
+                    await asyncio.sleep(0.25)
+            except Exception as exc:
+                health.mark("approval", healthy=False)
+                logger.warning("Owner approval batch deferred class=%s", type(exc).__name__)
+                await asyncio.sleep(2)
 
     async def consumer(index: int, *, replies: bool = False) -> None:
         worker_id = f"{socket.gethostname()}:{os.getpid()}:{index}"
@@ -251,6 +284,7 @@ async def serve() -> None:
             *(consumer(i) for i in range(get_settings().owner_concurrency)),
             *(consumer(i, replies=True) for i in range(2)),
             metrics_loop(),
+            approval_consumer(),
         )
     finally:
         server.shutdown()
