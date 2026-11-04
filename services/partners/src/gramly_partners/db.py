@@ -4,15 +4,18 @@ from fastapi import Request
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker, create_async_engine
 
 from .config import Settings
+from .metrics import instrument_engine
 
 
 def build_engine(settings: Settings) -> AsyncEngine:
-    return create_async_engine(
+    engine = create_async_engine(
         settings.database_url, pool_pre_ping=True, hide_parameters=True,
         pool_size=settings.database_pool_size, max_overflow=0, pool_timeout=5, pool_recycle=1800,
         connect_args={"timeout": 5, "command_timeout": 5, "prepared_statement_cache_size": 0,
                       "server_settings": {"plan_cache_mode": "force_custom_plan"}},
     )
+    instrument_engine(engine.sync_engine)
+    return engine
 
 
 def build_session_factory(settings: Settings) -> async_sessionmaker[AsyncSession]:

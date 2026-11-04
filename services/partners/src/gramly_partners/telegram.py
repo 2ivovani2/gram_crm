@@ -1,11 +1,15 @@
 """Bounded Telegram transport. Errors deliberately exclude response text and URLs."""
 from __future__ import annotations
 
+import asyncio
 import json
 import re
+import time
 from typing import Any, BinaryIO
 
 import httpx
+
+from .metrics import observe_operation
 
 
 class TelegramError(Exception):
@@ -36,6 +40,28 @@ class Telegram:
 
     async def call(self, token: str, method: str, payload: dict[str, Any] | None = None, *,
                    video: BinaryIO | None = None) -> Any:
+        started, status = time.perf_counter(), "success"
+        try:
+            return await self._call(token, method, payload, video=video)
+        except TelegramError as exc:
+            if isinstance(exc.__cause__, httpx.TimeoutException):
+                status = "timeout_unknown" if exc.ambiguous else "timeout"
+            elif exc.ambiguous:
+                status = "unknown"
+            else:
+                status = "rate_limited" if exc.code == "telegram_cooldown" else "error"
+            raise
+        except asyncio.CancelledError:
+            status = "cancelled_unknown" if method in {"sendMessage", "sendPhoto", "sendVideoNote"} else "cancelled"
+            raise
+        except Exception:
+            status = "error"
+            raise
+        finally:
+            observe_operation(f"telegram.{method}", time.perf_counter() - started, status)
+
+    async def _call(self, token: str, method: str, payload: dict[str, Any] | None = None, *,
+                    video: BinaryIO | None = None) -> Any:
         if not token:
             raise TelegramError("token_missing")
         request: dict[str, Any] = {"json": payload or {}}
@@ -89,9 +115,9 @@ class Telegram:
         if code == 400 and payload:
             plain = plain_payload(payload)
             if plain != payload and any(word in description for word in ("emoji", "parse entities", "button", "style")):
-                return await self.call(token, method, plain, video=video)
+                return await self._call(token, method, plain, video=video)
             if method == "sendPhoto" and any(word in description for word in ("photo", "file", "http url")):
-                return await self.call(token, "sendMessage", {
+                return await self._call(token, "sendMessage", {
                     key: value for key, value in {**plain, "text": plain.get("caption", "")}.items()
                     if key not in {"photo", "caption"}
                 })
