@@ -89,7 +89,7 @@ export function BotAudienceSettings({ bot, onSaved, onGuardChange }: {
         <Switch checked={enabled === true} disabled={busy || !server || Boolean(error)} aria-describedby={helpId}
           onChange={e => void update({ enabled: e.target.checked, revision: server?.audience_captcha_revision ?? 0 })}/>
       </label>
-      <p id={helpId}>{!server ? "Настройка пока недоступна." : enabled === true ? "Новые подписчики подтверждают добавление вашей кнопкой. Уже собранная база сохраняется."
+      <p id={helpId}>{!server ? "Настройка пока недоступна." : enabled === true ? "Новые подписчики подтверждают добавление вашей кнопкой. Приветствия отправляются независимо от капчи. Уже собранная база сохраняется."
         : "Заявители добавляются в базу без капчи. Уже собранная база сохраняется."}</p>
       <form noValidate className="bot-captcha-form" onSubmit={e => { e.preventDefault(); void save(); }}>
         <label htmlFor={messageId}>Текст капчи</label>
