@@ -10,7 +10,6 @@ import asyncio
 import logging
 import time
 from datetime import UTC, datetime, timedelta
-from typing import cast
 
 from sqlalchemy import delete, func, select
 from telethon import TelegramClient, functions, utils
@@ -158,7 +157,6 @@ async def collect() -> None:
         private_candidates = (
             select(
                 ViewPrivateChannel.channel_id,
-                func.min(ViewPrivateChannel.account_id).label("account_id"),
             )
             .where(ViewPrivateChannel.status == "active")
             .group_by(ViewPrivateChannel.channel_id)
@@ -166,7 +164,7 @@ async def collect() -> None:
         )
         private = (
             await session.execute(
-                select(private_candidates.c.channel_id, private_candidates.c.account_id, last_run.c.last_at)
+                select(private_candidates.c.channel_id, last_run.c.last_at)
                 .outerjoin(last_run, last_run.c.channel_id == private_candidates.c.channel_id)
                 .order_by(last_run.c.last_at.asc().nullsfirst(), private_candidates.c.channel_id)
                 .limit(MAX_CHANNELS_PER_RUN)
@@ -174,7 +172,7 @@ async def collect() -> None:
         ).all()
     scheduled = sorted(
         [("public", channel_id, username, last_at) for channel_id, username, last_at in rows]
-        + [("private", channel_id, account_id, last_at) for channel_id, account_id, last_at in private],
+        + [("private", channel_id, None, last_at) for channel_id, last_at in private],
         key=lambda item: item[3] or datetime.min.replace(tzinfo=UTC),
     )[:MAX_CHANNELS_PER_RUN]
     # Cron has an 840-second deadline; leave room for dispatch and cleanup.
@@ -187,7 +185,7 @@ async def collect() -> None:
             break
         try:
             async with asyncio.timeout(30):
-                async with lease_account(cast(int, target) if kind == "private" else None) as (_id, client):
+                async with lease_account(private_channel_id=channel_id if kind == "private" else None) as (_id, client):
                     entity = await client.get_entity(channel_id if kind == "private" else target)
                     if utils.get_peer_id(entity) != channel_id or not getattr(entity, "broadcast", False):
                         raise ValueError("channel_identity_changed")

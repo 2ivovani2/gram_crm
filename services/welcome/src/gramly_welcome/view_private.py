@@ -23,7 +23,7 @@ from .crypto import TokenKeyring
 from .db import session_factory
 from .models import EventLog, ViewChannelSnapshot, ViewMtprotoAccount, ViewPrivateChannel, ViewUserState
 from .view_collector import collect_one
-from .view_pool import ViewPoolError, lease_account
+from .view_pool import PrivateBindingUnavailable, ViewPoolError, healthy_account_conditions, lease_account
 
 INVITE_PATTERN = re.compile(
     r"(?<![\w/])(?:https?://)?(?:t\.me|telegram\.me)/(?:joinchat/|\+)([A-Za-z0-9_-]{8,128})(?![\w-])",
@@ -96,7 +96,7 @@ def _joined_channel(result: object) -> object | None:
     return next((chat for chat in getattr(updates, "chats", ()) if getattr(chat, "broadcast", False)), None)
 
 
-async def connect_private(owner_id: int, invite_hash: str) -> tuple[int, str, int | None, datetime]:
+async def connect_private(owner_id: int, invite_hash: str, *, expected_channel_id: int | None = None) -> tuple[int, str, int | None, datetime]:
     if not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", invite_hash):
         raise PrivateChannelError("Ссылка-приглашение не распознана")
     fingerprint = sha256(invite_hash.encode("ascii")).hexdigest()
@@ -108,8 +108,7 @@ async def connect_private(owner_id: int, invite_hash: str) -> tuple[int, str, in
         ).where(
             ViewPrivateChannel.invite_fingerprint == fingerprint,
             ViewPrivateChannel.status == "active",
-            ViewMtprotoAccount.status == "healthy",
-            ViewMtprotoAccount.disabled.is_(False),
+            *healthy_account_conditions(datetime.now(UTC)),
         ).limit(1))
     try:
         async with lease_account(assigned, for_private_join=assigned is None) as (account_id, client):
@@ -137,6 +136,8 @@ async def connect_private(owner_id: int, invite_hash: str) -> tuple[int, str, in
             if channel is None or not getattr(channel, "broadcast", False):
                 raise PrivateChannelError("Ссылка ведёт не на канал")
             channel_id = utils.get_peer_id(channel)
+            if expected_channel_id is not None and channel_id != expected_channel_id:
+                raise PrivateChannelError("Приглашение больше не подтверждает доступ к этому каналу")
             full = await client(functions.channels.GetFullChannelRequest(channel=channel))
             raw_members = getattr(full.full_chat, "participants_count", None)
             members = int(raw_members) if raw_members is not None else None
@@ -151,6 +152,9 @@ async def connect_private(owner_id: int, invite_hash: str) -> tuple[int, str, in
                         ViewPrivateChannel.channel_id == channel_id,
                     ).with_for_update()
                 )
+                if expected_channel_id is not None and (existing is None or existing.status != "active"
+                        or existing.invite_fingerprint != fingerprint):
+                    raise PrivateChannelError("Сохранённый доступ изменился. Отправьте новое приглашение")
                 if existing is None:
                     session.add(ViewPrivateChannel(
                         owner_id=owner_id,
@@ -185,9 +189,16 @@ async def connect_private(owner_id: int, invite_hash: str) -> tuple[int, str, in
         raise PrivateChannelError(str(exc)) from exc
 
 
-async def analyze_saved_private(account_id: int, channel_id: int) -> tuple[str, int | None, datetime]:
+async def analyze_saved_private(owner_id: int, channel_id: int) -> tuple[str, int | None, datetime]:
+    async with session_factory() as session:
+        linked = await session.scalar(select(ViewPrivateChannel).where(
+            ViewPrivateChannel.owner_id == owner_id, ViewPrivateChannel.channel_id == channel_id,
+            ViewPrivateChannel.status == "active"))
+    if linked is None:
+        raise PrivateChannelError("Нет сохранённого доступа к этому каналу")
+    account_id = None
     try:
-        async with lease_account(account_id) as (_id, client):
+        async with lease_account(private_channel_id=channel_id) as (account_id, client):
             entity = await client.get_entity(channel_id)
             if not getattr(entity, "broadcast", False) or utils.get_peer_id(entity) != channel_id:
                 raise PrivateChannelError("Нет доступа к каналу")
@@ -198,11 +209,29 @@ async def analyze_saved_private(account_id: int, channel_id: int) -> tuple[str, 
             await collect_one(client, entity, channel_id)
             observed = datetime.now(UTC)
             async with session_factory() as session, session.begin():
+                permitted = await session.scalar(select(ViewPrivateChannel.id).where(
+                    ViewPrivateChannel.owner_id == owner_id, ViewPrivateChannel.channel_id == channel_id,
+                    ViewPrivateChannel.status == "active"))
+                if permitted is None:
+                    raise PrivateChannelError("Сохранённый доступ изменился. Отправьте новое приглашение")
                 session.add(ViewChannelSnapshot(
                     channel_id=channel_id, username="", title=title,
                     subscriber_count=count, observed_at=observed,
                 ))
             return title, count, observed
+    except PrivateBindingUnavailable:
+        # Reconnect only this owner's requested channel; the background collector never joins.
+        try:
+            invite_hash = TokenKeyring.parse(get_settings().token_encryption_keys).decrypt(linked.invite_ciphertext)
+            if (not re.fullmatch(r"[A-Za-z0-9_-]{8,128}", invite_hash)
+                    or sha256(invite_hash.encode("ascii")).hexdigest() != linked.invite_fingerprint):
+                raise ValueError("invalid_stored_invite")
+        except ValueError:
+            raise PrivateChannelError("Нужно новое приглашение для восстановления доступа") from None
+        restored_id, title, count, observed = await connect_private(owner_id, invite_hash, expected_channel_id=channel_id)
+        if restored_id != channel_id:
+            raise PrivateChannelError("Приглашение больше не подтверждает доступ к этому каналу") from None
+        return title, count, observed
     except ViewPoolError as exc:
         raise PrivateChannelError(str(exc)) from exc
     except ChannelPrivateError as exc:
