@@ -151,6 +151,6 @@ Client connections force custom PostgreSQL plans, preserving partial-index choic
 `ops/partners/check_queue_plans.py` is a guarded finite local rehearsal, not a
 production-capacity benchmark.
 
-Migrations0004–0007 add buyer access, reminder deduplication, maintenance indexes,
+Migrations0004–0008 add buyer access, reminder deduplication, maintenance indexes,
 report snapshots and conditional replacement of untouched test-only seed text.
 Rollback uses compatible images; financial/access history is never downgraded away.

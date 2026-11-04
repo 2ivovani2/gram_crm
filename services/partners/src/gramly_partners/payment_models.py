@@ -39,6 +39,8 @@ class PaymentOrder(Base):
         CheckConstraint("valuation_kind IN ('actual_usd','stars_estimate','test')"),
         UniqueConstraint("provider", "is_test", "provider_invoice_id"),
         Index("partners_payment_order_claim", "status", "due_at"),
+        Index("partners_buyer_order_lookup", "instance_id", "buyer_telegram_id", "bundle_id",
+              "publication_version", "is_test", "created_at", "id"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     owner_id: Mapped[int] = mapped_column(ForeignKey("partners_owner.id", ondelete="RESTRICT"))
