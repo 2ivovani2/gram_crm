@@ -160,6 +160,11 @@ class ReleaseTests(unittest.TestCase):
                          "https://gramly-partners-s3.gramly-partners.svc.cluster.local:8443")
         fixtures = [d for d in docs if d["metadata"]["name"] == "partners-dependency-stub"]
         self.assertTrue(fixtures)
+        fixture_selector = {"matchLabels": {"app.kubernetes.io/name": "partners-dependency-stub"}}
+        fixture_policy = next(d for d in docs if d["metadata"]["name"] == "partners-fixture-only")
+        self.assertEqual(fixture_policy["spec"]["podSelector"], fixture_selector)
+        to_fixture = next(d for d in docs if d["metadata"]["name"] == "partners-to-fixture")
+        self.assertEqual(to_fixture["spec"]["egress"][0]["to"][0]["podSelector"], fixture_selector)
         self.assertFalse(any(d["metadata"]["name"] == "partners-dependency-stub"
                              for d in release.render("production", API, WEB)))
         database_policy = [d for d in docs if d["metadata"]["name"] == "partners-staging-to-pilot-db"]

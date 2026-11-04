@@ -86,21 +86,26 @@ partial allocations remain durable deficits. Paused instances retain their stock
 without receiving new allocations. Background allocation yields to Hello.
 
 `create_order` is a server-only integration helper with an idempotency key and a
-snapshot of the buyer, instance, bundle, price, rate and revenue shares. All Stars
-invoices use the central interface bot. Payment receipts are committed before
-processing and separated by the trusted provider realm. Verified payment records
-a sale, append-only ledger credit and durable purchase event in one transaction.
-The buyer-flow release will consume that event; this release does not send bought
-videos or expose an anonymous credit/checkout API.
+snapshot of the buyer, instance, bundle, price and revenue shares. New checkout is
+Crypto Pay only. Use the existing Hello application as requested: prefix invoices
+with `gramlypartners:<UUID>`, retain Hello's provider webhook and deploy its verified
+prefix ACK before enabling Partners invoices. Partners polls only its own invoice
+IDs; it must not take over the shared callback or copy provider credentials into web
+assets or staging.
 
-Configure an approved net USD-per-Star rate before new Stars orders. This is an
-accounting estimate, not received USD: Gramly advances the owner's share for payout.
+Payment receipts are committed before processing and separated by the trusted realm.
+Verified payment records a sale, append-only ledger credit and purchase event in one
+transaction. The buyer consumer grants access and queues the whole purchased bundle;
+S3 delivery revalidates the buyer, current instance and publication. Historical Stars
+receipts, valuation snapshots and refunds remain supported; no new Stars rate or
+checkout is offered.
+
 Net 75% goes to the owner; no second platform fee is taken on withdrawal. Minimum
 real payout is 10 USD, reserved under a lock and approved by an operator. Crypto Pay
-transfers must be explicitly enabled in the provider's own app. Unknown transfer
+transfers must be explicitly enabled in the provider's application. Unknown transfer
 results retain the reservation and reconcile by constant spend_id/getTransfers.
-Disabling checkout flags stops new orders, not pending receipts, refunds or
-reconciliation. Do not switch transport or provider credentials as a kill switch.
+Disabling checkout stops new orders, not pending receipts, refunds or reconciliation.
+Do not switch transport or credentials as a kill switch.
 
 RUB mock is super-admin-only and never funds live balance. Test and live history
 are displayed separately. Provider/receipt mismatches and excess payments remain

@@ -173,8 +173,11 @@ def test_landing_partners_has_configured_deep_link(client):
     assert "GramlyPartners" in content
     assert "Доступ открыт" in content
     assert "закрытый тест" not in content.lower()
-    assert "Реальных оплат и переводов нет" in content
-    assert "покупка и выдача контента появятся на следующем этапе" in content
+    assert "Оплата через Crypto Pay" in content
+    assert "комплекты кружков с оплатой через Crypto Pay" in content
+    assert "Пример кабинета" in content
+    assert "Реальных оплат и переводов нет" not in content
+    assert "покупка и выдача контента появятся на следующем этапе" not in content
     assert content.count("data-learning-lesson") == 14
     assert content.count("<video controls playsinline") == 1
 

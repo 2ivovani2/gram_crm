@@ -35,7 +35,7 @@ Readiness использует только boolean `public.partners_sync_ready(
 
 Публичный frontend — отдельные pod с тем же immutable web image и собственным nginx ConfigMap. Общий Hello nginx содержит только ленивое разрешение Partners upstream для защищённого admin prefix: отсутствие Partners не блокирует startup Hello. `traefik-public-values.yaml` расширен явным Partners namespace; этот scoped Helm update, новый Gateway/TLS и DNS должны пройти review, а не массовый перевыкат платформы.
 
-Telegram webhook paths не содержат секретов; проверяется `X-Telegram-Bot-Api-Secret-Token`. nginx webhook access log и uvicorn access log отключены. Telegram настроить только после проверки готовности API и ограниченного пилота. Нет автоматического setWebhook/deployment в renderer или CI.
+Telegram webhook paths не содержат секретов; проверяется `X-Telegram-Bot-Api-Secret-Token`. nginx webhook access log и uvicorn access log отключены. Telegram настроить только после проверки готовности API, staging и release gates; цель — публичный production, не закрытый пилот. Нет автоматического setWebhook/deployment в renderer или CI.
 
 ## Проверка и immutable promotion
 
@@ -103,8 +103,10 @@ Rollback — предыдущие совместимые immutable images, бе�
 
 ## №88: включение реальных платежей
 
-Настройки и protocol boundaries описаны в `services/partners/README.md` и контракте №88. По умолчанию новые Stars/Crypto Pay счета выключены; RUB mock не кредитует live ledger. До включения нужны отдельное приложение Crypto Pay, provider sandbox smoke, утверждённый нетто-курс Stars, support/terms и явные Telegram/SSO-привязки защищённого администратора. Секреты добавляются только в Partners Secret, не в web assets и не в Hello.
+Настройки и protocol boundaries описаны в `services/partners/README.md`. По последнему решению пользователя новые платежи — только Crypto Pay, существующее приложение и реквизиты Hello. Его provider webhook сохраняется. До включения счетов Partners развернуть совместимый фильтр подписанного `gramlypartners:<UUID>` в Hello и проверить все API-реплики. Partners сверяет свои invoice ID отдельно; новый webhook приложения не устанавливается. Ключ переносится только в runtime Secret Partners, без вывода и без копирования в web/staging. Support — как в Hello, @gramlymanager. Mainnet getMe проверен; это не подтверждённый платёж или перевод.
 
-Realm Stars фиксируется в durable inbox из фактического Telegram transport. Не менять transport/ключи ради остановки новых счетов: выключить provider flags, сохраняя сверку старых операций. Payment admission/pre-checkout/reconciliation продолжают работу при Hello pressure; content allocation останавливается. Проверить новые Stars-delay/content-deficit rules в реальном Prometheus.
+Новые Stars выключены и удалены из checkout/предложений/редактора курса; исторические receipts/refunds/оценки сохраняются. RUB mock не кредитует live ledger. Управление — только SSO через Hello-admin, Telegram team admin не включается; первый пользователь не получает административный доступ. Не менять transport/ключи ради остановки счетов: выключать provider flags, сохраняя сверку старых операций.
+
+Payment admission/reconciliation продолжают работу при Hello pressure, allocation и уведомления уступают Hello. Проверить фактическую загрузку правил очередей, stale diagnostics и content deficit в Prometheus. Настоящую оплату и выплату проверяет пользователь; новые Stars smoke/rate не являются prerequisite этого Crypto-only выпуска.
 
 После 0003 и реальных платежей откат допустим только на образ, понимающий новую финансовую схему; downgrade с удалением истории запрещён. Нельзя считать завершёнными transfer с неизвестным исходом или вручную освобождать их резерв без сверки getTransfers/spend_id. Общий restore/load и контролируемые платёж/выплата остаются обязательными release gates.

@@ -167,14 +167,14 @@ def staging_fixtures(api_image: str) -> list[dict]:
          "spec": {"selector": selector, "ports": [{"name": "http", "port": 8080, "targetPort": "http"}]}},
         {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
          "metadata": {"name": "partners-fixture-only", "namespace": namespace},
-         "spec": {"podSelector": selector, "policyTypes": ["Ingress", "Egress"], "egress": [],
+         "spec": {"podSelector": {"matchLabels": selector}, "policyTypes": ["Ingress", "Egress"], "egress": [],
                   "ingress": [{"from": [{"podSelector": {"matchLabels": {
                       "app.kubernetes.io/part-of": namespace,
                   }}}], "ports": [{"protocol": "TCP", "port": 8080}]}]}},
         {"apiVersion": "networking.k8s.io/v1", "kind": "NetworkPolicy",
          "metadata": {"name": "partners-to-fixture", "namespace": namespace},
          "spec": {"podSelector": {"matchLabels": {"app.kubernetes.io/part-of": namespace}},
-                  "policyTypes": ["Egress"], "egress": [{"to": [{"podSelector": selector}],
+                  "policyTypes": ["Egress"], "egress": [{"to": [{"podSelector": {"matchLabels": selector}}],
                                                         "ports": [{"protocol": "TCP", "port": 8080}]}]}},
     ]
 
