@@ -47,18 +47,29 @@ test.describe("Gramly public welcome experience", () => {
     await context.close();
   });
 
-  test("mascot stays static for reduced motion and an unavailable animation", async ({ page }) => {
+  test("Cubigator stays static when motion preference changes", async ({ page }) => {
+    const mascotRequests = [];
+    const errors = [];
+    page.on("request", request => { if (/cubigator|crocosaurus|lottie/i.test(request.url())) mascotRequests.push(request.url()); });
+    page.on("pageerror", error => errors.push(error.message));
+    page.on("requestfailed", request => { if (/cubigator|crocosaurus|lottie/i.test(request.url())) errors.push(request.url()); });
+    page.on("response", response => { if (/cubigator|crocosaurus|lottie/i.test(response.url()) && response.status() >= 400) errors.push(response.url()); });
     await page.emulateMedia({ reducedMotion: "reduce" });
     await page.goto("/", { waitUntil: "domcontentloaded" });
-    await expect(page.locator("[data-mascot-poster]").first()).toBeVisible();
-    await expect(page.locator("[data-mascot-animation]").first()).toBeHidden();
-    await page.route("**/brand/crocosaurus-wave.json", route => route.fulfill({ status: 404, body: "" }));
+    const posters = page.locator("[data-mascot-poster]");
+    await expect(posters).toHaveCount(2);
+    for (const poster of await posters.all()) {
+      await expect(poster).toHaveAttribute("src", /brand\/cubigator-wave\.png$/);
+      await expect(poster).toBeVisible();
+      await expect.poll(() => poster.evaluate(image => image.complete && image.naturalWidth === 1254)).toBe(true);
+    }
     await page.emulateMedia({ reducedMotion: "no-preference" });
-    const failed = page.waitForResponse(response => response.url().endsWith("/brand/crocosaurus-wave.json"));
-    await page.goto("/", { waitUntil: "domcontentloaded" });
-    await failed;
-    await expect(page.locator("[data-mascot-poster]").first()).toBeVisible();
-    await expect(page.locator("[data-mascot-animation]").first()).toBeHidden();
+    await page.locator("#choose").scrollIntoViewIfNeeded();
+    await expect(posters.last()).toBeVisible();
+    await expect(page.locator("[data-mascot-animation]")).toHaveCount(0);
+    expect(mascotRequests.length).toBeGreaterThan(0);
+    expect(mascotRequests.every(url => /brand\/cubigator-wave\.png$/.test(url))).toBe(true);
+    expect(errors).toEqual([]);
   });
 
   test("supported responsive widths have no horizontal overflow", async ({ page }) => {
@@ -109,31 +120,29 @@ test("landing sample steps are keyboard accessible and never navigate away", asy
   expect(new URL(page.url()).pathname).toBe("/");
 });
 
-test("both Telegram stickers animate, pause offscreen and keep their own reserved area", async ({ page }) => {
-  await page.emulateMedia({ reducedMotion: "no-preference" });
-  await page.goto("/");
-  const hero = page.locator(".m-ecosystem__mascot [data-mascot-animation]");
-  const final = page.locator(".m-mascot--final [data-mascot-animation]");
-  await expect(hero.locator("svg")).toBeVisible();
-  await expect(page.locator(".m-mascot--final [data-mascot-poster]")).toBeVisible();
-  const changingShape = '.m-ecosystem__mascot svg [transform]';
-  const frames = await page.evaluate(async (selector) => {
-    const frame = () => [...document.querySelectorAll(selector)].map(n => n.getAttribute("transform")).join("|");
-    const first = frame();
-    await new Promise(resolve => setTimeout(resolve, 160));
-    return [first, frame()];
-  }, changingShape);
-  expect(frames[0]).not.toBe(frames[1]);
-  await page.locator("#choose").scrollIntoViewIfNeeded();
-  await expect(final.locator("svg")).toBeVisible();
-  await expect.poll(async () => page.evaluate(async (selector) => {
-    const frame = () => [...document.querySelectorAll(selector)].map(n => n.getAttribute("transform")).join("|");
-    const first = frame(); await new Promise(resolve => setTimeout(resolve, 100));
-    return first === frame();
-  }, changingShape)).toBe(true);
+test("Cubigator keeps both reserved areas at mobile and desktop widths", async ({ page }, testInfo) => {
+  test.setTimeout(60_000);
   await page.emulateMedia({ reducedMotion: "reduce" });
-  await expect(final).toBeHidden();
-  await expect(page.locator(".m-mascot--final [data-mascot-poster]")).toBeVisible();
+  for (const width of [390, 1440]) {
+    await page.setViewportSize({ width, height: 900 });
+    await page.goto("/", { waitUntil: "domcontentloaded" });
+    await page.evaluate(() => document.fonts.ready);
+    await page.screenshot({ path: testInfo.outputPath(`cubigator-hero-${width}.png`) });
+    for (const selector of [".m-ecosystem__mascot", ".m-mascot--final"]) {
+      const art = page.locator(`${selector} [data-mascot-art]`);
+      const image = art.locator("img");
+      await image.scrollIntoViewIfNeeded();
+      await expect(image).toBeVisible();
+      const box = await art.boundingBox();
+      const picture = await image.boundingBox();
+      expect(Math.abs(box.width - box.height)).toBeLessThanOrEqual(1);
+      expect(picture.width).toBeLessThanOrEqual(box.width + 1);
+      expect(picture.height).toBeLessThanOrEqual(box.height + 1);
+      expect(await image.evaluate(node => node.naturalWidth === node.naturalHeight && node.complete)).toBe(true);
+    }
+    await page.locator(".m-final__card").screenshot({ path: testInfo.outputPath(`cubigator-final-${width}.png`) });
+    expect(await page.evaluate(() => document.documentElement.scrollWidth - innerWidth)).toBeLessThanOrEqual(1);
+  }
 });
 
 

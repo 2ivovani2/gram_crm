@@ -151,11 +151,13 @@ def test_landing_explains_wallet_funding_and_real_access_terms(client):
     assert "Открыть подписку" not in content
 
 
-def test_landing_keeps_two_animated_mascots_and_current_message_limits(client):
+def test_landing_keeps_two_cubigator_mascots_and_current_message_limits(client):
     content = client.get(reverse("landing")).content.decode()
     assert content.count("data-brand-stage") == 2
-    assert content.count("data-mascot-animation") == 2
-    assert content.count("brand/crocosaurus-wave.json") == 2
+    assert content.count("brand/cubigator-wave.png") == 2
+    assert content.count("Cubigator — маскот Gramly") == 2
+    assert "crocosaurus" not in content
+    assert "data-mascot-animation" not in content
     assert "Ваш канал." in content
     assert "до 20 на Business и Business+" in content
     assert "до 10 на Business" not in content
