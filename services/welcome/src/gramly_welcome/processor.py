@@ -492,6 +492,27 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
                              consent_source=f"step:{step_id}", unsubscribed_at=None))
                 return
             await ensure_audience_challenge(session, bot=bot, contact_id=contact_id)
+            # A fresh private message provides stable write access. Recover only
+            # this user's still-valid pre-release activations, never a background
+            # replay of old or expired join requests.
+            pending = list(await session.scalars(
+                select(JoinRequestActivation)
+                .join(JoinRequest, JoinRequest.id == JoinRequestActivation.join_request_id)
+                .where(
+                    JoinRequestActivation.bot_id == bot.id,
+                    JoinRequestActivation.contact_id == contact_id,
+                    JoinRequestActivation.expires_at > datetime.now(UTC),
+                ).distinct(JoinRequest.channel_id)
+                .order_by(JoinRequest.channel_id, JoinRequestActivation.id.desc())
+            ))
+            for pending_activation in pending:
+                if pending_activation.delivery_id is not None:
+                    continue
+                pending_context = await load_activation_context(
+                    session, public_id=pending_activation.public_id, for_update=True)
+                if pending_context is not None and pending_context.request.welcome_delivery_id is None:
+                    await grant_activation(session, context=pending_context,
+                        event_key=f"join-request-activated:{pending_context.request.telegram_update_id}")
             if len(parts) == 2 and parts[0].split("@", 1)[0] == "/start" and parts[1].startswith("gramly_"):
                 token = parts[1][len("gramly_") :]
                 public_hex = token.split("_", 1)[0]
@@ -572,25 +593,29 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
                 not_before_at=not_before if per_channel else due_at,
             )
         )
+        activation = None
         if needs_activation and join.get("user_chat_id") is not None:
-            await create_or_refresh_activation(
+            activation = await create_or_refresh_activation(
                 session,
                 request_id=int(request_id),
                 bot=bot,
                 contact_id=contact_id,
                 now=now,
             )
-        elif contact.bot_started and contact.personal_dialog_started_at is not None:
-            await schedule_content_flow(
+        # Captcha qualifies the audience; it must not gate greeting admission.
+        if contact.bot_started and contact.personal_dialog_started_at is not None:
+            delivery_id = await schedule_content_flow(
                 session,
                 bot=bot,
                 channel_id=channel_id,
                 contact_id=contact_id,
                 event_key=f"join-request-known:{event.update_id}",
             )
+            if activation is not None:
+                activation.delivery_id = delivery_id
         elif (
             join.get("user_chat_id") is not None
-            and greetings_enabled
+            and (greetings_enabled or needs_activation)
             and temporary_chat_available(message_window_expires_at, now=now)
         ):
             delivery_id = await schedule_content_flow(
@@ -603,6 +628,8 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
                 target_expires_at=approval_deadline,
                 max_timeline_seconds=JOIN_REQUEST_MAX_TIMELINE_SECONDS,
             )
+            if activation is not None:
+                activation.delivery_id = delivery_id
             if delivery_id is not None:
                 await session.execute(
                     update(JoinRequest)
@@ -620,7 +647,7 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
                         context={"join_request_id": int(request_id)},
                     )
                 )
-        elif greetings_enabled and not temporary_chat_available(message_window_expires_at, now=now):
+        elif (greetings_enabled or needs_activation) and not temporary_chat_available(message_window_expires_at, now=now):
             session.add(
                 EventLog(
                     bot_id=bot.id,
@@ -704,7 +731,7 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
             if activation is not None:
                 if activation.granted_at is None:
                     activation.status = "approved_without_activation"
-            elif not had_request_delivery:
+            if not had_request_delivery:
                 await _schedule_greeting(
                     session, bot, channel_id, contact_id, f"chat-member:{event.update_id}"
                 )

@@ -247,9 +247,11 @@ async def grant_activation(
 ) -> int | None:
     current = now or datetime.now(UTC)
     activation = context.activation
-    if activation.granted_at is not None:
-        return activation.delivery_id
+    if not context.bot.is_active or not context.channel.is_active or not context.channel.connection_enabled:
+        return None
     if activation.expires_at <= current:
+        if activation.granted_at is not None:
+            return activation.delivery_id
         activation.status = "expired"
         activation.error = "activation_expired"
         return None
@@ -259,7 +261,7 @@ async def grant_activation(
         context.contact.bot_started = True
         if context.contact.personal_dialog_started_at is None:
             context.contact.personal_dialog_started_at = current
-    elif context.bot.audience_captcha_enabled:
+    elif context.bot.audience_captcha_enabled and context.contact.consent_status != "active":
         context.contact.consent_status = "active"
         context.contact.consented_at = current
         context.contact.consent_version = CONSENT_VERSION
@@ -269,24 +271,29 @@ async def grant_activation(
     await session.flush()
     await ensure_audience_challenge(session, bot=context.bot, contact_id=context.contact.id,
                                     channel_id=context.channel.id)
-    delivery_id = await schedule_content_flow(
-        session,
-        bot=context.bot,
-        channel_id=context.channel.id,
-        contact_id=context.contact.id,
-        event_key=event_key,
-        target_chat_id=None if context.contact.bot_started else context.request.user_chat_id,
-        target_expires_at=(safe_approval_deadline(context.request.message_window_expires_at)
-                           if not context.contact.bot_started and context.request.message_window_expires_at
-                           else None),
-        max_timeline_seconds=None if context.contact.bot_started else JOIN_REQUEST_MAX_TIMELINE_SECONDS,
-    )
-    if not context.contact.bot_started:
+    has_private_dialog = context.contact.bot_started and context.contact.personal_dialog_started_at is not None
+    delivery_id = activation.delivery_id or context.request.welcome_delivery_id
+    if activation.granted_at is not None and (delivery_id is not None or not persistent_write):
+        return delivery_id
+    if delivery_id is None:
+        delivery_id = await schedule_content_flow(
+            session,
+            bot=context.bot,
+            channel_id=context.channel.id,
+            contact_id=context.contact.id,
+            event_key=event_key,
+            target_chat_id=None if has_private_dialog else context.request.user_chat_id,
+            target_expires_at=(safe_approval_deadline(context.request.message_window_expires_at)
+                               if not has_private_dialog and context.request.message_window_expires_at
+                               else None),
+            max_timeline_seconds=None if has_private_dialog else JOIN_REQUEST_MAX_TIMELINE_SECONDS,
+        )
+    if not has_private_dialog:
         context.request.welcome_delivery_id = delivery_id
     activation.status = "granted"
     activation.lease_owner = None
     activation.lease_expires_at = None
-    activation.granted_at = current
+    activation.granted_at = activation.granted_at or current
     activation.delivery_id = delivery_id
     activation.error = ""
     per_channel = await channel_approval_enabled(session)
