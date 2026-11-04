@@ -3,6 +3,7 @@ from __future__ import annotations
 import html
 import json
 import secrets
+from contextvars import ContextVar
 from datetime import UTC, datetime
 from typing import Any
 
@@ -11,7 +12,7 @@ from sqlalchemy import select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
-from .config import Settings
+from .config import DEFAULT_OWNER_ICONS, Settings
 from .crypto import TokenKeyring
 from .models import (
     Faq,
@@ -28,64 +29,63 @@ from .models import (
 from .telegram import Telegram, TelegramError
 from .webhooks import TOKEN_PATTERN, actor_id
 
-# Independent Partners registry; IDs originate from the already verified Gramly icon set.
-ICONS = {"program": "5974492756494519709", "cabinet": "5974047364090957805",
-         "faq": "6001517450930163276", "back": "5854967531793550989",
-         "success": "6008275560495582704", "warning": "5976801477509778431"}
+ICONS = DEFAULT_OWNER_ICONS
+
+# Each task carries its own verified semantic registry; no shared mutable theme.
+_icons: ContextVar[dict[str, str] | None] = ContextVar("partners_owner_icons", default=None)
 
 
-def button(label: str, icon: str, *, data: str | None = None, url: str | None = None) -> dict[str, Any]:
-    value: dict[str, Any] = {"text": label, "icon_custom_emoji_id": ICONS[icon]}
-    value.update({"web_app": {"url": url}} if url else {"callback_data": data})
+def button(label: str, icon: str, *, data: str | None = None, url: str | None = None,
+           web_app: str | None = None) -> dict[str, Any]:
+    value: dict[str, Any] = {"text": label}
+    if emoji_id := (_icons.get() or {}).get(icon):
+        value["icon_custom_emoji_id"] = emoji_id
+    value.update({"web_app": {"url": web_app}} if web_app else {"url": url} if url else {"callback_data": data})
     return value
 
 
 def main_buttons(settings: Settings) -> dict[str, Any]:
-    return {"inline_keyboard": [
-        [button("Выбрать ПП", "program", data="programs")],
-        [button("Личный кабинет", "cabinet", url=settings.mini_app_url)],
-        [button("FAQ", "faq", data="faq")],
-    ]}
+    _icons.set(settings.owner_premium_emoji)
+    rows = [[button("Выбрать программу", "program", data="programs")],
+            [button("Личный кабинет", "cabinet", web_app=settings.mini_app_url)],
+            [button("Помощь и FAQ", "faq", data="faq")]]
+    products = []
+    for label, username, icon in (("Gramly Hello", settings.hello_bot_username, "hello"),
+                                  ("Gramly View", settings.view_bot_username, "view")):
+        if username:
+            products.append(button(label, icon, url=f"https://t.me/{username.lstrip('@')}?start=from_partners"))
+    if products:
+        rows.append(products)
+    return {"inline_keyboard": rows}
 
 
 def heading(title: str, icon: str, fallback: str) -> str:
-    return f'<tg-emoji emoji-id="{ICONS[icon]}">{fallback}</tg-emoji> <b>{html.escape(title)}</b>'
+    prefix = f'<tg-emoji emoji-id="{emoji_id}">{fallback}</tg-emoji> ' if (emoji_id := (_icons.get() or {}).get(icon)) else ""
+    return f'{prefix}<b>{html.escape(title)}</b>'
 
 
 def enqueue(session: AsyncSession, keyring: TokenKeyring, chat_id: int, message: str,
             markup: dict[str, Any] | None = None, *, bot_id: int | None = None,
             banner: str | None = None) -> None:
-    payload: dict[str, Any] = {"chat_id": chat_id, "parse_mode": "HTML"}
-    if banner:
-        payload.update(photo=banner, caption=message)
-    else:
-        payload.update(text=message, link_preview_options={"is_disabled": True})
+    from .owner_ui import stage_screen
+    if bot_id is None:
+        stage_screen(session, keyring, chat_id, message, markup)
+        return
+    payload = {"chat_id": chat_id, "text": message, "parse_mode": "HTML",
+               "link_preview_options": {"is_disabled": True}}
     if markup:
         payload["reply_markup"] = markup
-    session.add(Outbox(bot_id=bot_id, chat_id=chat_id, method="sendPhoto" if banner else "sendMessage",
+    session.add(Outbox(bot_id=bot_id, chat_id=chat_id, method="sendMessage",
                        payload_ciphertext=keyring.encrypt(json.dumps(payload))))
 
 
 def section(session: AsyncSession, keyring: TokenKeyring, chat_id: int, title: str, body: str,
             markup: dict[str, Any], footer: str = "", *, icon: str = "program", fallback: str = "🔗") -> None:
-    title = title[:256]
-    budget = 3800 - len((title + " · продолжение").encode("utf-16-le")) // 2 - 5
-    plain = body + ("\n\n" + footer if footer else "")
-    chunks, chunk, units = [], [], 0
-    # Telegram counts text after entity parsing in UTF-16 units, not Python code points.
-    for character in plain:
-        cost = 2 if ord(character) > 0xFFFF else 1
-        if units + cost > budget:
-            chunks.append("".join(chunk))
-            chunk, units = [], 0
-        chunk.append(character)
-        units += cost
-    chunks.append("".join(chunk))
-    for index, chunk in enumerate(chunks):
-        last = index == len(chunks) - 1
-        content = heading(title if index == 0 else title + " · продолжение", icon, fallback)
-        content += "\n\n" + html.escape(chunk)
-        enqueue(session, keyring, chat_id, content, markup if last else None)
+    from .owner_ui import section_pages, stage_screen
+    pages = section_pages(title, body, footer)
+    pages = [page.replace(f"<b>{html.escape(title[:256])}</b>", heading(title[:256], icon, fallback), 1)
+             for page in pages]
+    stage_screen(session, keyring, chat_id, pages[0], markup, pages=pages)
 
 
 async def registry_free(client: httpx.AsyncClient, settings: Settings, telegram_id: int) -> bool:
@@ -103,13 +103,17 @@ async def registry_free(client: httpx.AsyncClient, settings: Settings, telegram_
 
 
 async def connect(session: AsyncSession, settings: Settings, keyring: TokenKeyring,
-                  telegram: Telegram, owner: Owner, state: OwnerState, token: str) -> None:
+                  telegram: Telegram, owner: Owner, state: OwnerState, token: str,
+                  probe: dict[str, Any] | None = None) -> None:
+    _icons.set(settings.owner_premium_emoji)
     program = await session.get(Program, state.program_id)
     if not program or not program.is_available or program.slug != "circles":
         enqueue(session, keyring, owner.telegram_id, "Выберите доступную программу заново.", main_buttons(settings))
         return
     try:
-        me = await telegram.call(token, "getMe")
+        if probe and probe.get("error"):
+            raise probe["error"]
+        me = probe["me"] if probe else await telegram.call(token, "getMe")
     except TelegramError as exc:
         if exc.retry_after is not None:
             raise
@@ -130,10 +134,10 @@ async def connect(session: AsyncSession, settings: Settings, keyring: TokenKeyri
     if bot and (bot.owner_id != owner.id or bot.status not in {"error", "detached"}):
         enqueue(session, keyring, owner.telegram_id, "Этот бот уже подключён. Управляйте им в личном кабинете.", main_buttons(settings))
         return
-    if not await registry_free(telegram.client, settings, bot_telegram_id):
+    if not (probe["registry_free"] if probe else await registry_free(telegram.client, settings, bot_telegram_id)):
         enqueue(session, keyring, owner.telegram_id, "Этот бот подключён к Gramly Hello. Создайте нового бота для GramlyPartners.")
         return
-    info = await telegram.call(token, "getWebhookInfo")
+    info = probe["webhook"] if probe else await telegram.call(token, "getWebhookInfo")
     expected = (f"{settings.public_webhook_base_url.rstrip('/')}/webhooks/clients/{bot.id}"
                 if bot and bot.webhook_secret else None)
     if info.get("url") and info["url"] != expected:
@@ -170,8 +174,9 @@ async def connect(session: AsyncSession, settings: Settings, keyring: TokenKeyri
             f"Проверяем подключение <b>{html.escape(bot.title)}</b>. Сообщим о результате здесь.")
 
 
-async def owner_event(session: AsyncSession, settings: Settings, keyring: TokenKeyring,
-                      telegram: Telegram, update: dict[str, Any]) -> None:
+async def _owner_event(session: AsyncSession, settings: Settings, keyring: TokenKeyring,
+                      telegram: Telegram, update: dict[str, Any], membership: dict[str, Any] | None = None) -> None:
+    _icons.set(settings.owner_premium_emoji)
     actor = actor_id(update)
     callback = update.get("callback_query") or {}
     message = update.get("message") or callback.get("message") or {}
@@ -183,6 +188,8 @@ async def owner_event(session: AsyncSession, settings: Settings, keyring: TokenK
             json.dumps({"callback_query_id": callback["id"]}))))
     command = str(message.get("text", "")).split(" ", 1)[0].split("@", 1)[0].lower()
     if command in {"/terms", "/paysupport", "/support"}:
+        from .owner_ui import owner_state
+        session.info["owner_ui_state"] = await owner_state(session, actor, lock=True)
         if command == "/terms" and settings.payment_terms_url:
             body = f'<b>Условия покупки</b>\n\n<a href="{html.escape(settings.payment_terms_url, quote=True)}">Открыть условия</a>'
         elif settings.payment_support_username:
@@ -204,11 +211,40 @@ async def owner_event(session: AsyncSession, settings: Settings, keyring: TokenK
     if state is None:
         state = OwnerState(owner_id=owner.id, step="menu", revision=1)
         session.add(state)
+    from .owner_ui import save_ui, screen_payload, ui_data
+    session.info["owner_ui_state"] = state
+    if membership is not None and not membership["allowed"]:
+        from .required_channel import gate_screen
+        body, markup = gate_screen(settings, membership)
+        enqueue(session, keyring, actor, body, markup)
+        return
     value = str(message.get("text") or message.get("caption") or "")
     command = str(callback.get("data") or "")
+    if callback:
+        ui = ui_data(state)
+        decoded = (ui.get("actions") or {}).get(command)
+        if decoded is not None and message.get("message_id") == ui.get("message_id"):
+            command = decoded
+            if command.startswith("page:"):
+                raw_page = command.partition(":")[2]
+                if raw_page.isdecimal():
+                    ui["page"] = min(int(raw_page), len(ui.get("pages") or [""]) - 1)
+                    ui["revision"] = secrets.token_hex(6)
+                    payload = screen_payload(state, actor, ui)
+                    from .owner_ui import RENDER_METHOD
+                    session.add(Outbox(chat_id=actor, method=RENDER_METHOD,
+                                       payload_ciphertext=keyring.encrypt(json.dumps(payload))))
+                return
+        elif command not in {"menu", "programs", "faq"} and not command.startswith(("category:", "program:")):
+            # Legacy menus may navigate; old connection buttons can never change a form.
+            enqueue(session, keyring, actor,
+                    "Этот экран устарел. Выберите действие в актуальном меню.", main_buttons(settings))
+            return
+    session.info["owner_ui_route"] = command or "menu"
     token_match = TOKEN_PATTERN.search(value)
     if token_match:
         if state.step == "token":
+            session.info["owner_ui_route"] = "connecting"
             session.add(InboxEvent(source_key=f"operation:onboard:{owner.id}", update_id=update["update_id"],
                                    actor_telegram_id=actor, payload_ciphertext=keyring.encrypt(json.dumps({
                                        "kind": "connect_token", "owner_id": owner.id,
@@ -219,14 +255,22 @@ async def owner_event(session: AsyncSession, settings: Settings, keyring: TokenK
         else:
             enqueue(session, keyring, actor, "Сначала выберите программу, затем отправьте токен нового бота.", main_buttons(settings))
         return
-    if value.startswith("/start") or command == "menu":
+    words = value.split(maxsplit=1)
+    is_start = bool(words and words[0].split("@", 1)[0].lower() == "/start")
+    if is_start or command in {"menu", "required-channel:check"}:
+        if is_start:
+            ui = ui_data(state)
+            if ui.get("message_id"):
+                # Keep the old control until Telegram confirms its replacement at the chat bottom.
+                ui["replace_anchor"] = ui["message_id"]
+                save_ui(state, ui)
         state.step, state.program_id = "menu", None
         enqueue(session, keyring, actor,
-                heading("GramlyPartners", "program", "🐊") + "\n\nПодключите собственного бота к партнёрской программе и управляйте им в кабинете."
+                heading("Gramly Partners", "program", "🐊") + "\n\n<blockquote>Подключите своего бота к партнёрской программе. Продажи, доход и управление — в личном кабинете.</blockquote>\n\nВыберите программу, чтобы начать."
                 + ("\n\n<b>Тестовый контур</b> · оплаты и выплаты без реальных денег."
                    if settings.payment_environment == "test" else
                    "\n\nСтатистика продаж и заявки на выплату — в личном кабинете."), main_buttons(settings),
-                banner=settings.public_webhook_base_url.rstrip("/") + "/partners/owner-banner-v1.png")
+                banner=None)
     elif command == "programs":
         programs = list(await session.scalars(select(Program).where(Program.is_available.is_(True)).order_by(Program.id)))
         categories = {program.category_slug: program.category_name for program in programs}
@@ -258,19 +302,42 @@ async def owner_event(session: AsyncSession, settings: Settings, keyring: TokenK
                     "\n\nСообщение с токеном удалим после получения.\n\n" + program.instructions,
                     {"inline_keyboard": [[button("Отмена", "back", data="menu")]]})
     elif command == "faq":
-        rows = list(await session.scalars(select(Faq).order_by(Faq.id).limit(10)))
-        content = "\n\n".join(f"{row.question[:160]}\n{row.answer[:650]}" for row in rows[:4])
+        rows = list(await session.scalars(select(Faq).order_by(Faq.id)))
+        content = "\n\n".join(f"{row.question}\n{row.answer}" for row in rows)
         section(session, keyring, actor, "FAQ · GramlyPartners", content or "Ответы появятся здесь.",
                 {"inline_keyboard": [[button("Меню", "back", data="menu")]]},
-                "Полные ответы доступны в личном кабинете." if len(rows) > 4 or any(
-                    len(row.question) > 160 or len(row.answer) > 650 for row in rows[:4]) else "",
+                "Полные ответы также доступны в личном кабинете.",
                 icon="faq", fallback="❔")
     else:
         enqueue(session, keyring, actor, "Выберите действие ниже.", main_buttons(settings))
 
 
+async def owner_event(session: AsyncSession, settings: Settings, keyring: TokenKeyring,
+                      telegram: Telegram, update: dict[str, Any], membership: dict[str, Any] | None = None) -> None:
+    from .owner_ui import cleanup_input, save_ui, ui_data
+    try:
+        await _owner_event(session, settings, keyring, telegram, update, membership)
+        actor = actor_id(update)
+        message = update.get("message") or {}
+        if actor and message.get("chat", {}).get("type") == "private":
+            if not TOKEN_PATTERN.search(str(message.get("text") or message.get("caption") or "")):
+                cleanup_input(session, keyring, actor, message.get("message_id"))
+        callback = update.get("callback_query") or {}
+        state = session.info.get("owner_ui_state")
+        old_id = (callback.get("message") or {}).get("message_id")
+        if actor and state and type(old_id) is int and old_id != ui_data(state).get("message_id"):
+            ui = ui_data(state)
+            ui["retired_ids"] = list(dict.fromkeys([*ui.get("retired_ids", []), old_id]))
+            save_ui(state, ui)
+    finally:
+        session.info.pop("owner_ui_state", None)
+        session.info.pop("owner_ui_route", None)
+
+
 async def bot_operation(session: AsyncSession, settings: Settings, keyring: TokenKeyring,
-                        telegram: Telegram, event: InboxEvent, payload: dict[str, Any]) -> None:
+                        telegram: Telegram, event: InboxEvent, payload: dict[str, Any],
+                        probe: dict[str, Any] | None = None) -> None:
+    _icons.set(settings.owner_premium_emoji)
     bot = await session.scalar(select(ManagedBot).where(ManagedBot.id == event.bot_id).with_for_update())
     if not bot or payload.get("revision") != bot.revision or not bot.token_ciphertext:
         return
@@ -279,14 +346,14 @@ async def bot_operation(session: AsyncSession, settings: Settings, keyring: Toke
     assert owner is not None
     expected = f"{settings.public_webhook_base_url.rstrip('/')}/webhooks/clients/{bot.id}"
     try:
-        info = await telegram.call(token, "getWebhookInfo")
+        info = probe["webhook"] if probe else await telegram.call(token, "getWebhookInfo")
     except TelegramError as exc:
         if payload.get("kind") != "detach" or exc.code != "token_revoked":
             raise
         # Revoked credentials cannot clear Telegram remotely, but must be removable locally.
         info = {"url": "", "cleanup_unconfirmed": True}
     if payload.get("kind") == "detach":
-        if info.get("url") == expected:
+        if info.get("url") == expected and probe is None:
             await telegram.call(token, "deleteWebhook", {"drop_pending_updates": False})
         bot.token_ciphertext, bot.webhook_secret, bot.status = None, None, "detached"
         bot.last_error_code = "remote_cleanup_unconfirmed" if info.get("cleanup_unconfirmed") else None
@@ -300,16 +367,17 @@ async def bot_operation(session: AsyncSession, settings: Settings, keyring: Toke
         return
     if bot.status not in {"connecting", "active", "paused"}:
         return
-    if not await registry_free(telegram.client, settings, bot.telegram_id):
-        raise TelegramError("hello_bot_conflict")
-    if info.get("url") and info["url"] != expected:
-        raise TelegramError("foreign_webhook")
-    await telegram.call(token, "setWebhook", {"url": expected, "secret_token": bot.webhook_secret,
-                                            "allowed_updates": ["message", "callback_query"], "max_connections": 10})
-    await telegram.call(token, "setMyCommands", {"commands": [{"command": "start", "description": "Начать"}]})
-    verified = await telegram.call(token, "getWebhookInfo")
-    if verified.get("url") != expected:
-        raise TelegramError("webhook_unconfirmed", retry_after=10)
+    if probe is None:
+        if not await registry_free(telegram.client, settings, bot.telegram_id):
+            raise TelegramError("hello_bot_conflict")
+        if info.get("url") and info["url"] != expected:
+            raise TelegramError("foreign_webhook")
+        await telegram.call(token, "setWebhook", {"url": expected, "secret_token": bot.webhook_secret,
+                                                "allowed_updates": ["message", "callback_query"], "max_connections": 10})
+        await telegram.call(token, "setMyCommands", {"commands": [{"command": "start", "description": "Начать"}]})
+        verified = await telegram.call(token, "getWebhookInfo")
+        if verified.get("url") != expected:
+            raise TelegramError("webhook_unconfirmed", retry_after=10)
     if bot.status == "connecting":
         bot.status = "active"
     bot.last_error_code = None

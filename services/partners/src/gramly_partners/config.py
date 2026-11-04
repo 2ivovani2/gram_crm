@@ -4,6 +4,12 @@ from typing import Literal
 from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+DEFAULT_OWNER_ICONS = {
+    "program": "5294292545239527664", "cabinet": "5294021945120010334",
+    "faq": "5294306091566379769", "back": "5294197175490717996",
+    "success": "5294535408460246701", "warning": "5294421050661024240",
+}
+
 
 class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_prefix="PARTNERS_", extra="ignore")
@@ -61,6 +67,13 @@ class Settings(BaseSettings):
     s3_secret_access_key: str = Field(default="", repr=False)
     s3_addressing_style: str = "path"
     require_synchronous_commit: bool = False
+    hello_bot_username: str = "gramlyHelloBot"
+    view_bot_username: str = ""
+    # Verified semantic IDs from AdaptiveIcons; missing icons remain plain text.
+    owner_premium_emoji: dict[str, str] = Field(default_factory=lambda: dict(DEFAULT_OWNER_ICONS))
+    required_channel_id: int = 0
+    required_channel_title: str = "GRAMLY | Новости"
+    required_channel_url: str = ""
     hello_pressure_url: str = ""
     hello_registry_url: str = ""
     hello_registry_secret: str = Field(default="", repr=False)
@@ -68,6 +81,13 @@ class Settings(BaseSettings):
     def owner_allowed(self, telegram_id: int | None) -> bool:
         return telegram_id is not None and telegram_id > 0 and (
             self.public_registration_enabled or telegram_id in self.pilot_owner_ids)
+
+    @field_validator("owner_premium_emoji")
+    @classmethod
+    def valid_owner_icons(cls, values: dict[str, str]) -> dict[str, str]:
+        if any(not value.isdecimal() or not 1 <= len(value) <= 32 for value in values.values()):
+            raise ValueError("owner icons must be verified custom emoji IDs")
+        return values
 
     @field_validator("pilot_owner_ids")
     @classmethod

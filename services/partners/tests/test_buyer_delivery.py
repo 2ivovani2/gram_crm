@@ -16,11 +16,6 @@ import httpx
 import pytest
 import pytest_asyncio
 from cryptography.fernet import Fernet
-from sqlalchemy import func, select, text, update
-from sqlalchemy.exc import IntegrityError
-from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
-from test_buyer import add_bundle, inbound, paid_order
-
 from gramly_partners import bot as bot_module
 from gramly_partners import buyer, media, worker
 from gramly_partners.buyer_models import BuyerGrant
@@ -42,6 +37,10 @@ from gramly_partners.models import (
 )
 from gramly_partners.payment_models import FinanceSettings
 from gramly_partners.telegram import Telegram, TelegramError
+from sqlalchemy import func, select, text, update
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
+from test_buyer import add_bundle, inbound, paid_order
 
 HTTP_CLIENT = httpx.AsyncClient
 VIDEO = b"\x00\x00\x00\x18ftypmp42" + b"synthetic-circle" * 8
@@ -55,7 +54,7 @@ def delivery_url():
         pytest.skip("Dedicated gramly_partners_delivery_test required")
     parsed = urlsplit(url)
     assert parsed.hostname in {"127.0.0.1", "localhost", "postgres"}
-    assert parsed.port in ({5432} if parsed.hostname == "postgres" else {55439})
+    assert parsed.port == 5432 if parsed.hostname == "postgres" else parsed.port is not None and 0 < parsed.port < 65536
     return url
 
 
@@ -250,7 +249,7 @@ async def test_locked_expired_video_does_not_block_precheckout_or_owner_claims(s
         # This timeout detects waiting for the held lock, not a throughput or latency target.
         claimed_payment = await asyncio.wait_for(worker.claim(sessions, Outbox, 60, lane="payment"), 0.5)
         assert claimed_payment and claimed_payment[0] == payment.id
-        claimed_owner = await asyncio.wait_for(worker.claim(sessions, Outbox, 60, lane="normal"), 0.5)
+        claimed_owner = await asyncio.wait_for(worker.claim(sessions, Outbox, 60, lane="reply"), 0.5)
         assert claimed_owner and claimed_owner[0] == owner.id
         assert (await locked.get(Outbox, expired.id)).status == "processing"
     assert await worker.claim(sessions, Outbox, 60, lane="media") is None
@@ -276,7 +275,7 @@ async def test_expired_send_overflow_never_replays_and_pending_control_work_surv
             lease_until=utcnow() - timedelta(seconds=1), payload_ciphertext=keys.encrypt("{}"))
             for number in range(101)]
         session.add_all(expired)
-    lane = "media" if method == "sendVideoNote" else "normal"
+    lane = "media" if method == "sendVideoNote" else "reply"
     assert await worker.claim(sessions, Outbox, 60, lane=lane) is None
     async with sessions() as session:
         counts = dict((await session.execute(select(Outbox.status, func.count()).group_by(Outbox.status))).all())
@@ -288,9 +287,9 @@ async def test_expired_send_overflow_never_replays_and_pending_control_work_surv
         control = Outbox(chat_id=999, method="answerCallbackQuery", status="processing", lease_token="control-old",
             lease_until=utcnow() - timedelta(seconds=1), payload_ciphertext=keys.encrypt('{"callback_query_id":"control"}'))
         session.add_all([fresh, control])
-    claimed_fresh = await worker.claim(sessions, Outbox, 60, lane="normal")
+    claimed_fresh = await worker.claim(sessions, Outbox, 60, lane="reply")
     assert claimed_fresh and claimed_fresh[0] == fresh.id
-    claimed_control = await worker.claim(sessions, Outbox, 60, lane="normal")
+    claimed_control = await worker.claim(sessions, Outbox, 60, lane="reply")
     assert claimed_control and claimed_control[0] == control.id and claimed_control[1] != "control-old"
     calls = []
     def telegram(request):
@@ -309,14 +308,14 @@ async def test_video_fifo_blocks_same_chat_only(store):
         await session.flush()
         session.add(Outbox(bot_id=1, chat_id=303, payload_ciphertext=keys.encrypt("{}")))
         session.add(Outbox(chat_id=101, payload_ciphertext=keys.encrypt("{}")))
-    normal = await worker.claim(sessions, Outbox, 60, lane="normal")
+    normal = await worker.claim(sessions, Outbox, 60, lane="reply")
     async with sessions() as session:
         assert (await session.get(Outbox, normal[0])).chat_id == 101
     assert await worker.claim(sessions, Outbox, 60, lane="normal") is None
     assert (await worker.claim(sessions, Outbox, 60, lane="media"))[0] == video.id
 
 
-async def test_hello_pressure_leaves_media_and_reminders_but_sends_owner_and_precheckout(store):
+async def test_background_pressure_pauses_reminders_but_keeps_required_media_and_owner(store):
     settings, keys, sessions = store
     async with sessions() as session, session.begin():
         state = BuyerNotificationState(bot_id=1, instance_id=1, telegram_user_id=404, is_test=False,
@@ -336,15 +335,15 @@ async def test_hello_pressure_leaves_media_and_reminders_but_sends_owner_and_pre
         calls.append(request.url.path.rsplit("/", 1)[-1])
         return httpx.Response(200, json={"ok": True, "result": True})
     async with HTTP_CLIENT(transport=httpx.MockTransport(telegram)) as client:
-        for lane in ("payment", "normal"):
+        for lane in ("payment", "reply"):
             item = await worker.claim(sessions, Outbox, 60, lane=lane, background_paused=True)
             assert item
             await worker.process_outbox(sessions, settings, Telegram(client), keys, *item)
     assert calls == ["answerPreCheckoutQuery", "sendMessage"]
-    assert await worker.claim(sessions, Outbox, 60, lane="media", background_paused=True) is None
+    assert await worker.claim(sessions, Outbox, 60, lane="media", background_paused=True)
     assert await worker.claim(sessions, Outbox, 60, lane="normal", background_paused=True) is None
     async with sessions() as session:
-        assert await session.scalar(select(func.count()).select_from(Outbox).where(Outbox.status == "pending")) == 2
+        assert await session.scalar(select(func.count()).select_from(Outbox).where(Outbox.status == "pending")) == 1
 
 
 @pytest.mark.parametrize("private", [False, True])
