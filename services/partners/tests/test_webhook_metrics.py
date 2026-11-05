@@ -4,10 +4,11 @@ from typing import cast
 
 import pytest
 from fastapi import Request
-from gramly_partners import main, metrics
-from gramly_partners.config import Settings
 from prometheus_client import REGISTRY
 from starlette.responses import Response
+
+from gramly_partners import main, metrics
+from gramly_partners.config import Settings
 
 Dispatch = Callable[[Request, Callable[[Request], Awaitable[Response]]], Awaitable[Response]]
 
