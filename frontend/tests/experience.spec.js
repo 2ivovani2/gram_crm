@@ -16,19 +16,29 @@ async function admin(page,handler=()=>false){
  });
 }
 for(const width of [390,430,1440]){
- test(`living ecosystem demonstrations and responsive frame ${width}`,async({page},info)=>{
+ test(`restored landing hierarchy and Partners preview ${width}`,async({page},info)=>{
   await page.setViewportSize({width,height:1000});await page.emulateMedia({reducedMotion:'reduce'});
-  await page.route('https://fonts.googleapis.com/**',r=>r.fulfill({contentType:'text/css',body:''}));
-  await page.goto(landing);
-  const launchers=page.getByLabel('Выберите продукт Gramly');await expect(launchers.getByRole('link')).toHaveCount(3);
-  await expect(launchers).toContainText('Hello');await expect(launchers).toContainText('Partners');await expect(launchers).toContainText('View');
-  await page.getByLabel('Имя читателя',{exact:true}).fill('Алексей');await expect(page.locator('[data-demo-reader]')).toHaveText('Алексей');
-  await page.getByRole('tab',{name:/Partners/}).click();await page.getByRole('button',{name:'Мои боты',exact:true}).click();await expect(page.getByText('Бот с контентом',{exact:true})).toBeVisible();
-  await page.getByRole('tab',{name:/View/}).click();await page.getByRole('button',{name:'72 часа',exact:true}).click();await expect(page.locator('[data-demo-view-value]')).toHaveText('10 920');
-  await page.getByRole('tab',{name:/View/}).focus();await page.keyboard.press('Home');await expect(page.getByRole('tab',{name:/Hello/})).toBeFocused();
+  const apiRequests=[];page.on('request',r=>{if(new URL(r.url()).pathname.startsWith('/api/'))apiRequests.push(r.url())});
+  await page.goto(landing);await page.evaluate(()=>document.fonts.ready);
+  await expect(page.getByRole('heading',{level:1})).toContainText('Встречайте');
+  await expect(page.locator('.m-hero__actions').getByRole('link')).toHaveCount(2);
+  await expect(page.locator('.m-hero').getByText('Ваши боты.')).toHaveCount(0);
+  await page.screenshot({path:info.outputPath(`landing-hero-${width}.png`)});
+  const preview=page.locator('[data-partners-preview]');const panel=preview.getByRole('tabpanel');
+  await preview.getByRole('tab',{name:'Обзор',exact:true}).focus();await page.keyboard.press('ArrowRight');
+  await expect(preview.getByRole('tab',{name:'Мои боты',exact:true})).toBeFocused();await expect(panel).toContainText('Не подключён');
+  const height=(await preview.boundingBox()).height;
+  await page.keyboard.press('End');await expect(preview.getByRole('tab',{name:'Выплаты',exact:true})).toBeFocused();await expect(panel).toContainText('Заявок пока нет');
+  expect(Math.abs((await preview.boundingBox()).height-height)).toBeLessThanOrEqual(1);
+  await page.keyboard.press('Home');await expect(panel).toContainText('Баланс · USD');
+  await page.locator('#partners').screenshot({path:info.outputPath(`landing-partners-${width}.png`)});
   expect(await page.locator('[data-learning-lesson]').count()).toBe(14);expect(await page.locator('video').count()).toBe(1);
+  expect(await page.locator('[data-mascot-poster]').count()).toBe(2);expect(apiRequests).toEqual([]);
+  const contrast=await page.locator('#partners .m-product-copy > p').first().evaluate(node=>{
+   const lum=color=>color.match(/[\d.]+/g).slice(0,3).map(Number).map(x=>{x/=255;return x<=.04045?x/12.92:((x+.055)/1.055)**2.4}).reduce((sum,x,i)=>sum+x*[.2126,.7152,.0722][i],0);
+   const a=lum(getComputedStyle(node).color),b=lum(getComputedStyle(node.closest('article')).backgroundColor);return(Math.max(a,b)+.05)/(Math.min(a,b)+.05);
+  });expect(contrast).toBeGreaterThanOrEqual(4.5);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
-  await page.screenshot({path:info.outputPath(`landing-${width}.png`),fullPage:false});
  });
  test(`admin navigation and all-page Partners filters ${width}`,async({page},info)=>{
   test.skip(!origin);await page.setViewportSize({width,height:1000});const queries=[];

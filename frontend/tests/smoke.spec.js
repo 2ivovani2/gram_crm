@@ -4,9 +4,9 @@ test.describe("Gramly public welcome experience", () => {
   test("landing explains the welcome product and has no CRM entry points", async ({ page }) => {
     await page.goto("/", { waitUntil: "domcontentloaded" });
 
-    await expect(page.getByRole("heading", { level: 1 })).toContainText("Ваш канал.");
-    await expect(page.getByRole("link", { name: /Встречать читателей/ })).toBeVisible();
-    await expect(page.locator(".ecosystem-message")).toContainText("Мария");
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("Встречайте");
+    await expect(page.getByRole("link", { name: /Настроить Hello/ })).toBeVisible();
+    await expect(page.locator(".m-scene-card--hello")).toContainText("Мария");
     await expect(page.getByRole("heading", { name: "Business", exact: true })).toBeVisible();
     await expect(page.getByRole("link", { name: /CRM/i })).toHaveCount(0);
     const overflow = await page.evaluate(
@@ -41,8 +41,8 @@ test.describe("Gramly public welcome experience", () => {
     const context = await browser.newContext({ javaScriptEnabled: false });
     const page = await context.newPage();
     await page.goto("/", { waitUntil: "domcontentloaded" });
-    await expect(page.getByRole("heading", { level: 1 })).toContainText("Ваш канал.");
-    await expect(page.locator(".m-ecosystem__mascot").first()).toBeVisible();
+    await expect(page.getByRole("heading", { level: 1 })).toContainText("Встречайте");
+    await expect(page.locator(".m-mascot--hero").first()).toBeVisible();
     await expect(page.getByText("Аналитика канала — $0.")).toBeVisible();
     await context.close();
   });
@@ -128,7 +128,7 @@ test("Cubigator keeps both reserved areas at mobile and desktop widths", async (
     await page.goto("/", { waitUntil: "domcontentloaded" });
     await page.evaluate(() => document.fonts.ready);
     await page.screenshot({ path: testInfo.outputPath(`cubigator-hero-${width}.png`) });
-    for (const selector of [".m-ecosystem__mascot", ".m-mascot--final"]) {
+    for (const selector of [".m-mascot--hero", ".m-mascot--final"]) {
       const art = page.locator(`${selector} [data-mascot-art]`);
       const image = art.locator("img");
       await image.scrollIntoViewIfNeeded();
@@ -160,4 +160,56 @@ test("@visual compare released and redesigned landing", async ({ page }, testInf
     await page.locator(".m-product-chapter--hello").screenshot({ path: testInfo.outputPath(`hello-${width}.png`) });
     await page.locator(".m-product-chapter--view").screenshot({ path: testInfo.outputPath(`view-${width}.png`) });
   }
+});
+
+test("landing motion and asset routes respect reduced motion", async ({ page }, info) => {
+  const errors = [];
+  page.on("pageerror", error => errors.push(error.name));
+  page.on("response", response => {
+    if (new URL(response.url()).origin === new URL(page.url()).origin && response.status() >= 400) errors.push(new URL(response.url()).pathname);
+  });
+  await page.setViewportSize({ width: 1440, height: 1000 });
+  await page.emulateMedia({ reducedMotion: "no-preference" });
+  await page.goto("/");
+  await page.evaluate(() => document.fonts.ready);
+  await expect.poll(() => page.locator(".m-hero-signal [data-beam-pulse]").getAttribute("d")).toMatch(/^M /);
+  await expect.poll(() => page.locator(".m-hero-signal [data-beam-pulse]").evaluate(node => getComputedStyle(node).animationPlayState)).toBe("running");
+  expect(await page.locator(".m-hero-signal [data-beam-pulse]").evaluate(node => getComputedStyle(node).animationIterationCount)).toBe("2");
+  const preview = page.locator("[data-partners-preview]");
+  await preview.getByRole("tab", { name: "Мои боты", exact: true }).click();
+  await expect(preview.getByRole("tabpanel")).toContainText("Не подключён");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  const selected = preview.getByRole("tab", { selected: true });
+  const target = await selected.boundingBox();
+  const indicator = await preview.locator("[data-demo-selection]").boundingBox();
+  expect(Math.abs(target.x - indicator.x)).toBeLessThanOrEqual(1);
+  expect(Math.abs(target.width - indicator.width)).toBeLessThanOrEqual(1);
+  await expect.poll(() => preview.getByRole("tabpanel").evaluate(node => getComputedStyle(node).transform)).toBe("none");
+  await page.locator(".m-hero").scrollIntoViewIfNeeded();
+  await page.screenshot({ path: info.outputPath("landing-motion-static-1440.png") });
+  expect(errors).toEqual([]);
+});
+
+
+test("persisted pagehide and browser Back keep Partners controls and mobile anchor usable", async ({ page }, info) => {
+  await page.setViewportSize({ width:390, height:1000 });
+  await page.emulateMedia({ reducedMotion:"reduce" });
+  await page.goto("/");
+  // Exercise the persisted lifecycle even on browsers that choose a full reload on Back.
+  await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent("pagehide", { persisted:true })));
+  await page.locator("[data-partners-preview]").getByRole("tab", { name:"Мои боты", exact:true }).click();
+  await expect(page.locator("[data-partners-preview]").getByRole("tabpanel")).toContainText("Не подключён");
+  await page.goto("/?preview-away=1");
+  await page.goBack();
+  await page.locator("[data-partners-preview]").getByRole("tab", { name:"Выплаты", exact:true }).click();
+  await expect(page.locator("[data-partners-preview]").getByRole("tabpanel")).toContainText("Заявок пока нет");
+  await page.getByRole("button", { name:"Открыть меню", exact:true }).click();
+  await page.getByLabel("Основная навигация").getByRole("link", { name:"Partners", exact:true }).click();
+  await expect(page.getByRole("button", { name:"Открыть меню", exact:true })).toHaveAttribute("aria-expanded","false");
+  await expect.poll(async () => {
+    const nav = await page.locator("[data-landing-nav]").boundingBox();
+    const badge = await page.locator("#partners .m-chip").boundingBox();
+    return badge.y >= nav.y + nav.height + 8 && badge.y < 350;
+  }).toBe(true);
+  await page.screenshot({ path:info.outputPath("partners-mobile-anchor-390.png") });
 });

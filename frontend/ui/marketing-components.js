@@ -9,6 +9,9 @@ import gsap from "gsap";
  * Interactive Hover Button — Copyright (c) Magic UI, MIT:
  * https://21st.dev/@dillionverma/components/interactive-hover-button
  * https://github.com/magicuidesign/magicui/blob/main/apps/www/registry/magicui/interactive-hover-button.tsx
+ * Arc Tabs — Copyright (c) 2026 Elia Kuratli, MIT:
+ * https://21st.dev/@kuratlielia/components/tabs
+ * https://github.com/kuratlielia/arc-library/blob/main/LICENSE
  * Accordion — Copyright (c) 2023 shadcn, MIT:
  * https://21st.dev/@shadcn/components/accordion
  * https://github.com/shadcn-ui/ui/blob/main/apps/v4/registry/new-york-v4/ui/accordion.tsx
@@ -30,42 +33,70 @@ import gsap from "gsap";
  * SOFTWARE.
  */
 
+/**
+ * Shared selection and directional panel feedback adapted from Arc Tabs,
+ * inspected through21st: https://21st.dev/@kuratlielia/components/tabs
+ * https://github.com/kuratlielia/arc-library/blob/main/registry/components/tabs/tabs.tsx
+ * MIT. Existing semantic Django/GSAP replaces React/Radix/Motion dependencies.
+ */
 export function initProductDemo(root = document) {
+  if (!root) return () => {};
   const tabs = [...root.querySelectorAll("[data-demo-tab]")];
   const panels = [...root.querySelectorAll("[data-demo-panel]")];
-  const motion = matchMedia("(prefers-reduced-motion: reduce)");
-  motion.addEventListener("change", () => {
-    if (!motion.matches) return;
-    const targets = panels.flatMap((panel) => [...panel.children, ...panel.querySelectorAll(".m-chart i")]);
-    gsap.killTweensOf(targets);
-    gsap.set(targets, { clearProps: "transform,opacity" });
-  });
+  const list = root.querySelector('[role="tablist"]');
+  const selection = root.querySelector("[data-demo-selection]");
+  const preference = matchMedia("(prefers-reduced-motion: reduce)");
+  const handlers = [];
+  let active = tabs.find(tab => tab.getAttribute("aria-selected") === "true") || tabs[0];
+  const moveSelection = (animate = true) => {
+    if (!selection || !active || !list) return;
+    const frame = list.getBoundingClientRect();
+    const box = active.getBoundingClientRect();
+    gsap.to(selection, { x:box.left - frame.left, width:box.width,
+      duration:animate && !preference.matches ? .24 : 0, ease:"power3.out", overwrite:true });
+  };
+  const stopPanels = () => {
+    gsap.killTweensOf(panels);
+    gsap.set(panels, { clearProps:"transform,opacity" });
+  };
   const select = (tab, focus = false) => {
-    tabs.forEach((item) => {
-      const active = item === tab;
-      item.setAttribute("aria-selected", String(active));
-      item.tabIndex = active ? 0 : -1;
+    const direction = tabs.indexOf(tab) >= tabs.indexOf(active) ? 1 : -1;
+    active = tab;
+    tabs.forEach(item => {
+      const selected = item === tab;
+      item.setAttribute("aria-selected", String(selected));
+      item.tabIndex = selected ? 0 : -1;
     });
-    panels.forEach((panel) => { panel.hidden = panel.dataset.demoPanel !== tab.dataset.demoTab; });
-    const panel = panels.find((item) => !item.hidden);
-    if (panel && !motion.matches) {
-      gsap.fromTo(panel.children, { y: 14, opacity: 0 }, { y: 0, opacity: 1, duration: .45,
-        stagger: .06, ease: "power3.out", clearProps: "transform,opacity", overwrite: true });
-      gsap.fromTo(panel.querySelectorAll(".m-chart i"), { scaleY: .08 }, { scaleY: 1,
-        duration: .75, stagger: .035, ease: "power3.out", clearProps: "transform", overwrite: true });
-    }
+    stopPanels();
+    panels.forEach(panel => { panel.hidden = panel.dataset.demoPanel !== tab.dataset.demoTab; });
+    const panel = panels.find(item => !item.hidden);
+    if (panel && !preference.matches) gsap.fromTo(panel, { x:direction * 8, opacity:.35 },
+      { x:0, opacity:1, duration:.24, ease:"power3.out", clearProps:"transform,opacity", overwrite:true });
+    moveSelection();
     if (focus) tab.focus();
   };
-  tabs.forEach((tab, index) => {
-    tab.addEventListener("click", () => { if (tab.getAttribute("aria-selected") !== "true") select(tab); });
-    tab.addEventListener("keydown", (event) => {
-      if (!["ArrowLeft", "ArrowRight", "Home", "End"].includes(event.key)) return;
+  tabs.forEach((tab,index) => {
+    const click = () => { if (tab !== active) select(tab); };
+    const key = event => {
+      if (!["ArrowLeft","ArrowRight","Home","End"].includes(event.key)) return;
       event.preventDefault();
       const next = event.key === "Home" ? 0 : event.key === "End" ? tabs.length - 1
         : (index + (event.key === "ArrowRight" ? 1 : -1) + tabs.length) % tabs.length;
-      select(tabs[next], true);
-    });
+      select(tabs[next],true);
+    };
+    tab.addEventListener("click",click); tab.addEventListener("keydown",key);
+    handlers.push(() => { tab.removeEventListener("click",click); tab.removeEventListener("keydown",key); });
   });
+  const preferenceChanged = () => { stopPanels(); moveSelection(false); };
+  preference.addEventListener("change",preferenceChanged);
+  const observer = new ResizeObserver(() => moveSelection(false));
+  if (list) { observer.observe(list); list.classList.add("is-enhanced"); }
+  tabs.forEach(tab => observer.observe(tab));
+  moveSelection(false);
+  return () => {
+    handlers.forEach(remove => remove()); observer.disconnect(); stopPanels();
+    gsap.killTweensOf(selection); preference.removeEventListener("change",preferenceChanged);
+  };
 }
 
 export function initMarketingAccordion(root = document) {

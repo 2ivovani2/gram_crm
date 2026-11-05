@@ -7,17 +7,17 @@
   <meta name="theme-color" content="#070908">
   <meta name="description" content="Gramly Hello встречает подписчиков, View измеряет каналы. GramlyPartners — партнёрские программы для Telegram-ботов.">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="Gramly — Hello, Partners и View для Telegram">
+  <meta property="og:title" content="Gramly — приветствия и аналитика Telegram-каналов">
   <meta property="og:description" content="Встречайте подписчиков с Hello. Понимайте канал с View. GramlyPartners — партнёрские программы для Telegram-ботов.">
   <meta property="og:url" content="https://gramly.tech/">
   <meta property="og:image" content="https://gramly.tech/static/brand/favicon-512.png">
-  <title>Gramly — Hello, Partners и View для Telegram</title>
+  <title>Gramly — приветствия и аналитика Telegram-каналов</title>
   {% include "ui/favicon.html" %}
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Manrope:wght@500;600;700;800&family=Onest:wght@400;500;600;700&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="{% static 'dist/assets/landing.css' %}">
-  <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Gramly","applicationCategory":"BusinessApplication","operatingSystem":"Telegram","url":"https://gramly.tech/","description":"Приветствия, партнёрские программы и аналитика Telegram-каналов. GramlyPartners — партнёрские программы для Telegram-ботов."}</script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Gramly","applicationCategory":"BusinessApplication","operatingSystem":"Telegram","url":"https://gramly.tech/","description":"Приветствия и аналитика Telegram-каналов через Gramly Hello и Gramly View. GramlyPartners — партнёрские программы для Telegram-ботов."}</script>
 </head>
 <body class="landing-page gramly-home">
 <a class="m-skip" href="#main-content">Перейти к содержимому</a>
@@ -26,9 +26,8 @@
 <a class="m-brand" href="#top" aria-label="Gramly, на главную">
 <span aria-hidden="true">G/</span>gramly</a>
 <div class="m-nav__links" id="landing-menu" data-nav-links>
-<a href="#hello">Hello</a>
+<a href="#hello">Продукты</a>
 <a href="#partners">Partners</a>
-<a href="#view">View</a>
 <a href="#how">Как работает</a>
 <a href="#prices">Цены</a>
 <a href="#learn">Обучение</a>
@@ -46,20 +45,42 @@
 <main id="top">
 <span id="main-content" tabindex="-1">
 </span>
-<section class="m-ecosystem" aria-labelledby="hero-title">
+<section class="m-hero" aria-labelledby="hero-title">
 <div class="m-wrap">
-<div class="m-ecosystem__intro"><div><p class="m-eyebrow">GRAMLY · ВНУТРИ TELEGRAM</p><h1 id="hero-title">Ваш канал.<br><em>Больше возможностей.</em></h1><p class="m-ecosystem__lead">Встречайте читателей с Hello. Развивайте ботов с Partners.<br>Понимайте результат с View.</p></div><div class="m-ecosystem__mascot" data-brand-stage>{% include 'landing/components/mascot.html' with priority='high' %}<span>Всё начинается<br>с контакта.</span></div></div>
-<div class="m-product-launchers" aria-label="Выберите продукт Gramly">
-<a class="m-product-launcher" href="{% if welcome_bot_username %}https://t.me/{{ welcome_bot_username }}{% else %}#hello{% endif %}"><span class="m-chip m-chip--lime">Hello</span><strong>Встречать читателей</strong><span>Приветствия от вашего бота <b aria-hidden="true">↗</b></span></a>
-<a class="m-product-launcher m-product-launcher--partners" href="{% if partners_bot_username %}https://t.me/{{ partners_bot_username }}?start=from_landing{% else %}#partners{% endif %}"><span class="m-chip m-chip--partners">Partners</span><strong>Развивать своих ботов</strong><span>Программы, продажи и выплаты <b aria-hidden="true">↗</b></span></a>
-<a class="m-product-launcher m-product-launcher--view" href="{% if view_bot_username %}https://t.me/{{ view_bot_username }}?start=from_landing{% else %}#view{% endif %}"><span class="m-chip m-chip--cyan">View</span><strong>Измерять результат</strong><span>Аналитика канала и сетки <b aria-hidden="true">↗</b></span></a>
+<div class="m-hero__layout">
+<div class="m-hero__intro">
+<p class="m-eyebrow"><span class="m-live" aria-hidden="true"></span>GRAMLY · HELLO + VIEW + PARTNERS</p>
+<h1 id="hero-title"><span data-hero-line>Встречайте <br>новых читателей. </span><span data-hero-line>Знайте, <br><em>что работает.</em></span></h1>
+<p class="m-hero__lead">Hello знакомит людей с вашим каналом.<br>View превращает охваты в понятную картину.<br>Ваши инструменты — прямо в Telegram.</p>
+<div class="m-hero__actions">{% include 'landing/components/action.html' with label='Настроить Hello' product='hello' tone='ink' %}{% include 'landing/components/action.html' with label='Анализировать канал' product='view' tone='paper' %}</div>
+<p class="m-hero__note">Начните бесплатно. Со своим ботом и своим каналом.</p>
 </div>
-{% include 'landing/components/ecosystem-demo.html' %}
-<p class="m-ecosystem__note">Три самостоятельных продукта. Ваш бот, ваши данные, понятный следующий шаг.</p>
-</div></section>
+<div class="m-brand-scene" aria-label="Hello и View помогают вашему каналу" data-component="hero-with-cards" data-beam-scene>
+<div class="m-scene-orbit" aria-hidden="true"></div>
+<svg class="m-hero-signal" data-beam-svg aria-hidden="true"><path class="m-hero-signal__track"/><path data-beam-pulse/></svg>
+<span class="m-scene-caption" aria-hidden="true">ЕСТЬ КОНТАКТ!</span>
+<div class="m-mascot m-mascot--hero" data-brand-stage>{% include 'landing/components/mascot.html' with priority='high' %}</div>
+<div class="m-scene-card m-scene-card--hello" data-hero-card>
+<div class="m-scene-card__label" data-beam-to><span class="m-product-dot"></span>HELLO · ЛИЧНОЕ ЗНАКОМСТВО</div>
+{% include 'landing/components/message.html' with message_class='m-message--hero' %}
+</div>
+<div class="m-scene-card m-scene-card--view" data-hero-card>
+<div class="m-scene-card__label"><span class="m-product-dot m-product-dot--cyan"></span>VIEW · ВАША КАРТИНА</div>
+<p class="m-scene-metric">10 920 <span>просмотров за 72 ч</span></p>
+<div class="m-mini-chart" aria-label="Пример максимального охвата поста"><div><span>24 ч</span><i style="--bar:47%"></i><b>5 840</b></div><div><span>48 ч</span><i style="--bar:68%"></i><b>8 460</b></div><div><span>72 ч</span><i style="--bar:88%"></i><b>10 920</b></div></div>
+<p class="m-scene-footnote">Пример отчёта · без выдуманных метрик</p>
+</div>
+<div class="m-scene-card m-scene-card--recipe" data-hero-card>
+<p class="m-label">ВАШ СЦЕНАРИЙ</p><div data-beam-from><span>↗</span><p><small>КОГДА</small><b>Заявка в канал</b></p></div><i aria-hidden="true">↓</i><div><span>G/</span><p><small>ТОГДА</small><b>Личное «привет»</b></p></div>
+</div>
+</div>
+</div>
+<div class="m-trust-strip"><span>Внутри Telegram</span><span>Настройка без кода</span><span>Ваш характер. Ваши данные.</span><a href="#hello">Познакомиться с продуктами <span aria-hidden="true">↓</span></a></div>
+</div>
+</section>
 <section class="m-products m-section" id="hello">
 <div class="m-wrap">
-<header class="m-section-head"><div><p class="m-eyebrow">ТРИ ИНСТРУМЕНТА. ВАШИ ЗАДАЧИ.</p><h2>Людям — внимание.<br>Вам — <em>ясность.</em></h2></div><p>Hello встречает. Partners развивает ботов.<br>View помогает увидеть результат.</p></header>
+<header class="m-section-head"><div><p class="m-eyebrow">HELLO + VIEW. ВАШ КАНАЛ.</p><h2>Людям — внимание.<br>Вам — <em>ясность.</em></h2></div><p>Hello отвечает за первое знакомство.<br>View помогает понять, что происходит дальше.</p></header>
 <article class="m-product-chapter m-product-chapter--hello">
 <div class="m-product-copy"><span class="m-chip m-chip--lime">GRAMLY HELLO</span><h3>Встречайте подписчиков.<br>По-своему.</h3><p>Первое сообщение — от вашего бота. Имя, медиа, кнопки и нужный момент. Соберите знакомство, которое хочется продолжить.</p><ul class="m-product-points"><li>Текст, альбомы и Premium-эмодзи</li><li>Общий стиль или отдельный цвет каждой кнопки</li><li>До 5 сообщений на Free, до 20 на Business и Business+</li></ul>{% include 'landing/components/action.html' with label='Открыть Hello' product='hello' tone='ink' %}</div>
 <div class="m-hello-demo" data-hello-demo>
@@ -68,35 +89,27 @@
 <p class="m-demo-caption" data-example-caption>Сразу после заявки · пример приветствия</p>
 </div>
 </article>
-
+<article class="m-product-chapter m-product-chapter--view" id="view">
+<div class="m-product-copy"><span class="m-chip m-chip--cyan">GRAMLY VIEW</span><h3>Понимайте канал.<br>Без догадок.</h3><p>Одна ссылка или целая сетка. Охваты, ER и сильные публикации — в отчёте, который удобно показать команде.</p><ul class="m-product-points"><li>До 20 каналов в одном запросе</li><li>Максимальные охваты за 24 / 48 / 72 часа</li><li>Покрытие данных и готовые PNG-отчёты</li></ul>{% include 'landing/components/action.html' with label='Проверить канал' product='view' tone='cyan' %}<p class="m-product-free">View — бесплатно.</p></div>
+<div class="m-product-report">{% include 'landing/components/report.html' %}</div>
+</article>
 </div>
 </section>
 <section class="m-partners m-section" id="partners" aria-labelledby="partners-title">
 <div class="m-wrap">
-<article class="m-product-chapter m-product-chapter--partners">
-<div class="m-product-copy"><span class="m-chip m-chip--partners">GRAMLYPARTNERS</span><h2 id="partners-title">Ваши боты.<br>Один кабинет.</h2><p>Подключайте собственных Telegram-ботов к партнёрским программам. Следите за продажами, начислениями и выплатами — там, где уже работаете.</p><ul class="m-product-points"><li>Независимое управление каждым ботом</li><li>Продажи, доход и конверсия за выбранный период</li><li>Баланс и история заявок на выплаты</li></ul>{% include 'landing/components/partners-action.html' %}<p class="m-partners-note"><strong>Доступ открыт.</strong><br>Оплата через Crypto Pay. Выплаты в USDT после проверки заявки.</p></div>
-<figure class="m-partners-console" aria-label="Пример кабинета GramlyPartners без пользовательских финансовых данных">
-<header><b>G/<span>GramlyPartners</span></b><span class="m-partners-console__badge">Пример кабинета</span></header>
-<div class="m-partners-console__layout">
-<div class="m-partners-console__nav" aria-hidden="true"><span class="is-active">Главная</span><span>Статистика</span><span>Мои боты</span><span>Продажи</span><span>Выплаты</span></div>
-<div class="m-partners-console__body"><div class="m-partners-console__balance"><span>Баланс · USD</span><strong>— <small>USD</small></strong><p>Доступно · —<br>В резерве · —</p></div>
-<div class="m-partners-console__period"><b>Динамика</b><span>Текущий месяц</span></div><div class="m-partners-console__empty"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V13M12 20V5M20 20V9"/></svg><p>Здесь появятся<br>ваши продажи и доход.</p></div>
-<div class="m-partners-console__strip"><span>Продажи</span><span>Доход</span><span>Конверсия</span></div></div></div>
-<figcaption>Пример интерфейса · первая программа «Кружки», Adult 18+</figcaption></figure>
+<article class="m-product-chapter m-product-chapter--partners" data-reveal>
+<div class="m-product-copy"><span class="m-chip m-chip--partners">GRAMLY PARTNERS</span><h2 id="partners-title">Ваши боты.<br>Один кабинет.</h2><p>Подключите бота к партнёрской программе. Продажи, начисления и выплаты — в одном месте.</p>{% include 'landing/components/partners-action.html' %}<p class="m-partners-note"><strong>Доступ открыт.</strong> Оплата через Crypto Pay.<br>Выплаты в USDT после проверки заявки.</p></div>
+{% include 'landing/components/ecosystem-demo.html' %}
 </article>
 </div>
 </section>
-<section class="m-products m-section"><div class="m-wrap"><article class="m-product-chapter m-product-chapter--view" id="view">
-<div class="m-product-copy"><span class="m-chip m-chip--cyan">GRAMLY VIEW</span><h3>Понимайте канал.<br>Без догадок.</h3><p>Одна ссылка или целая сетка. Охваты, ER и сильные публикации — в отчёте, который удобно показать команде.</p><ul class="m-product-points"><li>До 20 каналов в одном запросе</li><li>Максимальные охваты за 24 / 48 / 72 часа</li><li>Покрытие данных и готовые PNG-отчёты</li></ul>{% include 'landing/components/action.html' with label='Проверить канал' product='view' tone='cyan' %}<p class="m-product-free">View — бесплатно.</p></div>
-<div class="m-product-report">{% include 'landing/components/report.html' %}</div>
-</article></div></section>
 <section class="m-workflow m-section" id="how" data-workflow data-component="timeline">
 <div class="m-wrap m-workflow__layout">
 <div class="m-workflow__intro">
-<p class="m-eyebrow" data-reveal>ВАША ЗАДАЧА — ВАШ ПРОДУКТ.</p>
-<h2 data-reveal>Один Telegram.<br>Три точки <em>роста.</em>
+<p class="m-eyebrow" data-reveal>ПОДКЛЮЧИЛИ. НАСТРОИЛИ. ВЫДОХНУЛИ.</p>
+<h2 data-reveal>Хорошее знакомство<br>работает <em>само.</em>
 </h2>
-<p>Начните с нужного инструмента.<br>Каждый работает самостоятельно и решает свою задачу.</p>
+<p>Один раз соберите свой сценарий.<br>Дальше Hello встретит новичков за вас.</p>
 <div class="m-connection" data-beam-scene aria-label="Заявка приводит к личному сообщению">
 <div data-beam-from class="m-connection__node">
 <span>↗</span>
@@ -110,7 +123,7 @@
 <span>G/</span>
 <small>Личное «привет»</small>
 </div>
-</div>{% include 'landing/components/action.html' with label='Выбрать продукт' target='#choose' tone='lime' %}</div>
+</div>{% include 'landing/components/action.html' with label='Собрать своё приветствие' product='hello' tone='lime' %}</div>
 <div class="m-timeline-shell">
 <span class="m-timeline__rail" aria-hidden="true">
 <i data-timeline-progress>
@@ -121,7 +134,7 @@
 <span class="m-timeline__number">01</span>
 <div class="m-timeline__body">
 <p class="m-label">НА ВАШЕЙ СТОРОНЕ</p>
-<h3>Hello встречает читателей.</h3>
+<h3>Подключите своего бота.</h3>
 <p>Добавьте бота и канал в Hello. Всё нужное для начала — в одном месте.</p>
 <div class="m-connect-card">
 <span class="m-avatar m-avatar--lime">G/</span>
@@ -137,13 +150,13 @@
 <span class="m-timeline__number">02</span>
 <div class="m-timeline__body">
 <p class="m-label">ПО ВАШЕМУ СЦЕНАРИЮ</p>
-<h3>Partners развивает ботов.</h3>
-<p>Подключите отдельного бота к партнёрской программе. Управляйте контентом, смотрите продажи и начисления.</p>
+<h3>Соберите цепочку.</h3>
+<p>Возьмите готовый шаблон или начните с нуля. Меняйте текст, медиа, кнопки и задержки.</p>
 <div class="m-timeline-tags">
-<span>Ваши боты</span>
-<span>Программы</span>
-<span>Продажи</span>
-<span>Выплаты</span>
+<span>Текст и медиа</span>
+<span>Цветные кнопки</span>
+<span>Задержки</span>
+<span>Живое превью</span>
 </div>
 </div>
 </li>
@@ -151,13 +164,13 @@
 <span class="m-timeline__number">03</span>
 <div class="m-timeline__body">
 <p class="m-label">В НУЖНЫЙ МОМЕНТ</p>
-<h3>View показывает результат.</h3>
-<p>Отправьте ссылку на канал или сетку. Получите охваты, ER и сильные публикации вместе с покрытием данных.</p>
+<h3>Запустите и наблюдайте.</h3>
+<p>Hello знакомит новичков с каналом. View помогает увидеть охваты, ER и публикации, которые работают.</p>
 <div class="m-outcome">
 <i aria-hidden="true">✓✓</i>
 <span>
-<b>Отчёт готов</b>
-<small>Дальше — ваши решения.</small>
+<b>Приветствие доставлено</b>
+<small>Дальше — ваш контент.</small>
 </span>
 <span aria-hidden="true">✳</span>
 </div>
@@ -384,7 +397,7 @@
 <section class="m-final" id="choose">
 <div class="m-wrap">
 <div class="m-final__card">
-<div class="m-final__copy"><p class="m-eyebrow">У ВАШЕГО КАНАЛА ЕСТЬ ХАРАКТЕР</p><h2>Покажите его.<br><em>Остальное — Gramly.</em></h2><p>Встречайте читателей. Развивайте ботов.<br>Смотрите на данные и выбирайте следующий шаг.</p>
+<div class="m-final__copy"><p class="m-eyebrow">У ВАШЕГО КАНАЛА ЕСТЬ ХАРАКТЕР</p><h2>Покажите его.<br><em>Остальное — Gramly.</em></h2><p>Начните с первого «привет».<br>Или посмотрите на свой канал по-новому.</p>
 <div class="m-final__actions"><div>{% include 'landing/components/action.html' with label='Настроить приветствия' product='hello' tone='ink' %}<small>Hello · свой бот, ваши сообщения</small></div><div>{% include 'landing/components/action.html' with label='Посмотреть аналитику' product='view' tone='paper' %}<small>View · бесплатный отчёт в Telegram</small></div><div>{% include 'landing/components/partners-action.html' %}<small>GramlyPartners · партнёрские программы</small></div></div></div>
 <div class="m-final__art"><span class="m-final__hello" aria-hidden="true">ПРИВЕТ,<br>ЭТО GRAMLY.</span><div class="m-mascot m-mascot--final" data-brand-stage>{% include 'landing/components/mascot.html' with priority='low' %}</div></div>
 </div>

@@ -145,7 +145,26 @@
         "https://github.com/benjitaylor/skills/tree/main/stageshow"
       ],
       "implementation": "Existing project primitives, Lumen and semantic Django; no new dependencies or hosted generation",
-      "verification": "frontend/tests/experience.spec.js and existing Partners/admin suites"
+      "verification": "frontend/tests/experience.spec.js and existing Partners/admin suites",
+      "landingStatus": "Rejected by the user on 2026-11-05: the three-product hero displaced the preferred previous composition. Admin and SSO decisions remain unchanged."
+    },
+    {
+      "date": "2026-11-05",
+      "surface": "public landing only",
+      "selected": "Restore 34dd Hello/View hero, original product/workflow hierarchy and all 14 lessons; concise Partners benefit, real cabinet preview and Telegram CTA.",
+      "reason": "The user preferred the previous published composition and rejected the three-product ecosystem hero.",
+      "preserve": [
+        "Actual existing Cubigator in two reserved placements",
+        "Onest/Manrope and existing paper/ink/lime/cyan/violet roles",
+        "Existing prices, separate balances and all learning media",
+        "Hello/Partners/admin application behavior and backend source remain unchanged"
+      ],
+      "sources": [
+        "https://21st.dev/@kuratlielia/components/tabs",
+        "https://21st.dev/@klyv-ui/components/klyv-animated-beam"
+      ],
+      "implementation": "Inspected MIT Arc Tabs shared selection and directional feedback adapted to native Django tabs and existing GSAP. Existing 21st measured beam joins the original hero recipe to its Telegram greeting. No new kit, dependency or hosted generation.",
+      "provenance": "frontend/ui/marketing-components.js; frontend/motion/landing-motion.js; local retrieved-source hashes in output/landing-rebuild-20261105/21st/provenance.json"
     }
   ],
   "evidence": [
