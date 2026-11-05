@@ -5,18 +5,25 @@ No global Hello settings, provider errors, response bodies or tokens are logged.
 """
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
+import json
 from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import httpx
 
+_TOTAL_TIMEOUT_SECONDS = 8
+_MAX_RESPONSE_BYTES = 1_048_576
+_READ_METHODS = {"getInvoices", "getExchangeRates", "getBalance", "getTransfers"}
+
 
 class CryptoPayError(Exception):
-    def __init__(self, code: str = "crypto_pay_unavailable"):
+    def __init__(self, code: str = "crypto_pay_unavailable", *, ambiguous: bool = False):
         super().__init__(code)
         self.code = code
+        self.ambiguous = ambiguous
 
 
 def decimal_value(value: Any, *, zero: bool = False) -> Decimal:
@@ -44,18 +51,27 @@ class CryptoPay:
     async def call(self, method: str, payload: dict | None = None) -> Any:
         if not self.token:
             raise CryptoPayError("crypto_pay_not_configured")
+        # Unknown methods are conservatively treated as writes; this adapter never retries.
+        may_write = method not in _READ_METHODS
         try:
-            response = await self.client.post(f"{self.base_url}/api/{method}",
-                json=payload or {}, headers={"Crypto-Pay-API-Token": self.token}, timeout=8)
-            response.raise_for_status()
-            if len(response.content) > 1_048_576:
-                raise ValueError
-            body = response.json()
-            if not isinstance(body, dict) or body.get("ok") is not True:
-                raise ValueError
-            return body["result"]
-        except (httpx.HTTPError, ValueError, KeyError):
+            # HTTPX's inactivity timeout alone does not bound a continually dripping body.
+            async with asyncio.timeout(_TOTAL_TIMEOUT_SECONDS):
+                async with self.client.stream("POST", f"{self.base_url}/api/{method}",
+                        json=payload or {}, headers={"Crypto-Pay-API-Token": self.token}, timeout=8) as response:
+                    response.raise_for_status()
+                    content = bytearray()
+                    async for chunk in response.aiter_bytes(chunk_size=65_536):
+                        if len(content) + len(chunk) > _MAX_RESPONSE_BYTES:
+                            raise ValueError
+                        content.extend(chunk)
+                    body = json.loads(content)
+                    if not isinstance(body, dict) or body.get("ok") is not True:
+                        raise ValueError
+                    return body["result"]
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):
             raise CryptoPayError() from None
+        except (httpx.HTTPError, TimeoutError, ValueError, KeyError):
+            raise CryptoPayError(ambiguous=may_write) from None
 
     async def create_invoice(self, amount: str, payload: str, title: str, ttl: int) -> dict:
         result = await self.call("createInvoice", {"currency_type": "fiat", "fiat": "USD",
@@ -63,7 +79,7 @@ class CryptoPay:
             "description": title[:1024], "allow_anonymous": False, "expires_in": ttl})
         if (not isinstance(result, dict) or type(result.get("invoice_id")) is not int
                 or result["invoice_id"] <= 0):
-            raise CryptoPayError("crypto_pay_invalid_invoice")
+            raise CryptoPayError("crypto_pay_invalid_invoice", ambiguous=True)
         return result
 
     async def invoices(self, *, invoice_id: str | None = None, offset: int = 0) -> list[dict]:
@@ -97,7 +113,7 @@ class CryptoPay:
         result = await self.call("transfer", {"user_id": user_id, "asset": "USDT", "amount": amount,
             "spend_id": spend_id, "comment": "GramlyPartners · выплата"})
         if not isinstance(result, dict):
-            raise CryptoPayError("crypto_pay_invalid_transfer")
+            raise CryptoPayError("crypto_pay_invalid_transfer", ambiguous=True)
         return result
 
     async def get_transfer(self, spend_id: str) -> dict | None:

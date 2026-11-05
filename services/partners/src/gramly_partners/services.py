@@ -88,12 +88,37 @@ def program_json(row: Program) -> dict:
             "is_available": row.is_available, "owner_share_bps": row.owner_share_bps, "revision": row.revision}
 
 
+async def bots_json(session: AsyncSession, rows: list[ManagedBot]) -> list[dict]:
+    from .content import current_assignment_conditions, next_boundary
+    from .content_models import BundleAssignment, ContentCycle
+    from .models import CatalogItem, ProgramAssignment
+
+    if not rows:
+        return []
+    programs = dict((await session.execute(select(Program.id, Program.name).where(
+        Program.id.in_({row.program_id for row in rows})))).all())
+    instances = dict((await session.execute(select(ProgramAssignment.bot_id, ProgramAssignment.id).where(
+        ProgramAssignment.bot_id.in_([row.id for row in rows]), ProgramAssignment.ended_at.is_(None)))).all())
+    assigned, pending = {}, {}
+    if instances:
+        assigned = dict((await session.execute(select(BundleAssignment.instance_id, func.count(BundleAssignment.id)).join(
+            CatalogItem, CatalogItem.id == BundleAssignment.bundle_id).where(
+                BundleAssignment.instance_id.in_(instances.values()), *current_assignment_conditions())
+            .group_by(BundleAssignment.instance_id))).all())
+        pending = dict((await session.execute(select(ContentCycle.instance_id, func.sum(ContentCycle.target - ContentCycle.assigned))
+            .where(ContentCycle.instance_id.in_(instances.values()), ContentCycle.status == "pending")
+            .group_by(ContentCycle.instance_id))).all())
+    boundary = next_boundary(datetime.now(UTC)).isoformat()
+    return [{"instance_id": instances.get(row.id), "assigned_bundles": int(assigned.get(instances.get(row.id), 0)),
+             "pending_bundles": int(pending.get(instances.get(row.id), 0)),
+             "next_cycle_at": boundary if row.id in instances and row.status == "active" else None,
+             "id": row.id, "telegram_id": row.telegram_id, "username": row.username, "title": row.title,
+             "status": row.status, "program_id": row.program_id, "program_name": programs.get(row.program_id, ""),
+             "revision": row.revision, "last_error_code": row.last_error_code, "owner_id": row.owner_id} for row in rows]
+
+
 async def bot_json(session: AsyncSession, row: ManagedBot) -> dict:
-    from .content import instance_summary
-    program = await session.get(Program, row.program_id)
-    return {**await instance_summary(session, row.id), "id": row.id, "telegram_id": row.telegram_id, "username": row.username, "title": row.title,
-            "status": row.status, "program_id": row.program_id, "program_name": program.name if program else "",
-            "revision": row.revision, "last_error_code": row.last_error_code, "owner_id": row.owner_id}
+    return (await bots_json(session, [row]))[0]
 
 
 async def owner_bot(session: AsyncSession, owner_id: int, bot_id: int, *, lock: bool = False) -> ManagedBot:

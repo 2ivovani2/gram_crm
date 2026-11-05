@@ -34,16 +34,6 @@ spec:
           for: 30m
           labels: {severity: warning}
           annotations: {summary: "GramlyPartners allocation cycles are waiting for additional content"}
-        - alert: GramlyPartnersWebhookSlow
-          expr: histogram_quantile(0.99, sum by (le) (rate(partners_webhook_duration_seconds_bucket{namespace="gramly-partners",status="200"}[5m]))) > 0.25
-          for: 10m
-          labels: {severity: warning}
-          annotations: {summary: "GramlyPartners webhook p99 exceeds 250ms"}
-        - alert: GramlyPartnersDiagnosticsStale
-          expr: time() - min(partners_queue_metrics_updated_seconds{namespace="gramly-partners"}) > 600
-          for: 2m
-          labels: {severity: warning}
-          annotations: {summary: "GramlyPartners queue diagnostics are over ten minutes old"}
         - alert: GramlyPartnersHistoricalDiagnosticsStale
           expr: time() - min(partners_terminal_metrics_updated_seconds{namespace="gramly-partners"}) > 900
           for: 5m
@@ -60,7 +50,7 @@ spec:
           labels: {severity: warning}
           annotations: {summary: "GramlyPartners durable queue has waited over a minute"}
         - alert: GramlyPartnersWorkerMissing
-          expr: absent(partners_worker_heartbeat_timestamp_seconds{namespace="gramly-partners"}) or (time() - max(partners_worker_heartbeat_timestamp_seconds{namespace="gramly-partners"}) > 90)
+          expr: absent(partners_worker_heartbeat_timestamp_seconds{namespace="gramly-partners"}) or (time() - partners_worker_heartbeat_timestamp_seconds{namespace="gramly-partners"} > 90)
           for: 2m
           labels: {severity: critical}
           annotations: {summary: "GramlyPartners worker heartbeat is missing or stale"}

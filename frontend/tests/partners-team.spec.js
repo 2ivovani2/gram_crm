@@ -210,77 +210,13 @@ test("publication and pricing are separately gated and a409 preserves price inpu
   expect(calls[0].headers["x-csrf-token"]).toBeUndefined();
 });
 
-test("individual employee flags preserve protected root and create with revision0", async ({
-  page,
-}) => {
-  let saved;
-  await team(page, {
-    permissions: ["access.manage"],
-    handler: async (r, path) => {
-      if (path === "/members") {
-        await r.fulfill({
-          json: {
-            items: [
-              {
-                telegram_id: 101,
-                sso_username: "root",
-                permissions: [],
-                active: true,
-                revision: 0,
-                is_super_admin: true,
-              },
-            ],
-          },
-        });
-        return true;
-      }
-      if (path === "/members/202") {
-        saved = r.request().postDataJSON();
-        await r.fulfill({
-          json: {
-            telegram_id: 202,
-            ...saved,
-            revision: 1,
-            is_super_admin: false,
-          },
-        });
-        return true;
-      }
-      return false;
-    },
-  });
-  await expect(
-    page.getByText("Защищённый администратор", { exact: true }),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("button", { name: "Изменить права", exact: true }),
-  ).not.toBeVisible();
-  await page
-    .getByRole("button", { name: "Добавить сотрудника", exact: true })
-    .click();
-  const d = page.getByRole("dialog");
-  await d.getByLabel("Telegram ID", { exact: true }).fill("202");
-  await d
-    .getByLabel("Логин SSO, необязательно", { exact: true })
-    .fill("operator");
-  await d
-    .getByRole("checkbox", {
-      name: "Просмотр комплектов и назначений",
-      exact: true,
-    })
-    .check();
-  await d
-    .getByRole("checkbox", { name: "Публикация комплектов", exact: true })
-    .check();
-  await d.getByLabel("Причина", { exact: true }).fill("Новая задача");
-  await d.getByRole("button", { name: "Подтвердить", exact: true }).click();
-  await expect(d).not.toBeVisible();
-  expect(saved).toMatchObject({
-    revision: 0,
-    active: true,
-    sso_username: "operator",
-    permissions: ["content.view", "content.publish"],
-  });
+test("equal SSO business access exposes no individual staff editor", async ({page})=>{
+  await team(page,{superAdmin:true,permissions:[],handler:async(r,path)=>{if(path==="/summary"){await r.fulfill({json:{is_test:false,owners_count:0,bots_count:0,active_bots_count:0,sales_usd:"0.00",owner_income_usd:"0.00",platform_income_usd:"0.00",pending_payouts:0,queue_depth:0}});return true}return false}});
+  await expect(nav(page).getByRole("button",{name:"Комплекты",exact:true})).toBeVisible();
+  await expect(nav(page).getByRole("button",{name:"Сотрудники",exact:true})).toHaveCount(0);
+  await expect(page.getByText("Доступ по роли",{exact:true})).toHaveCount(0);
+  await nav(page).getByRole("button",{name:"Продажи",exact:true}).click();
+  await expect(page.getByRole("heading",{name:/Тестовое начисление/})).toHaveCount(0);
 });
 
 test("settlements show Crypto Pay read-only and ignore legacy Stars controls", async ({ page }) => {
@@ -440,49 +376,11 @@ test("live owner balance preserves historical Stars valuation without offering a
   expect(posted).toEqual({ query: "live", body: { amount_usd: "10.00" } });
 });
 
-test("revoked admin access clears protected content and SSO alone grants nothing", async ({
-  page,
-}) => {
-  let revoked = false;
-  await team(page, {
-    handler: async (r, path) => {
-      if (path === "/session" && revoked) {
-        await r.fulfill({ status: 403, json: { detail: "Доступ отозван" } });
-        return true;
-      }
-      return false;
-    },
-  });
-  await expect(
-    page.getByRole("heading", { name: bundle.title, exact: true }),
-  ).toBeVisible();
-  revoked = true;
-  await page
-    .getByRole("button", { name: "Проверить доступ", exact: true })
-    .click();
-  await expect(
-    page.getByText(
-      "Доступ GramlyPartners не назначен. Вход через SSO сам по себе не даёт прав в Partners.",
-      { exact: true },
-    ),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("heading", { name: bundle.title, exact: true }),
-  ).not.toBeVisible();
-  await page.route("**/api/admin/v1/**", (r) =>
-    r.fulfill({ status: 403, json: { detail: "No individual mapping" } }),
-  );
-  await page.goto(`${origin}/admin.html`);
-  await page.getByRole("button", { name: /^GramlyPartners/ }).click();
-  await expect(
-    page.getByText(
-      "Доступ GramlyPartners не назначен. Вход через SSO сам по себе не даёт прав в Partners.",
-      { exact: true },
-    ),
-  ).toBeVisible();
-  await expect(
-    page.getByRole("navigation", { name: "Разделы администрирования" }),
-  ).toBeVisible();
+test("expired SSO session leaves Hello navigation usable",async({page})=>{
+  await page.route("**/api/admin/v1/**",r=>r.fulfill({status:403,json:{detail:"SSO session expired"}}));
+  await page.goto(`${origin}/admin.html?section=GramlyPartners`);
+  await expect(page.getByText("Сеанс администратора недоступен. Войдите в Hello-admin заново.",{exact:true})).toBeVisible();
+  await expect(page.getByRole("navigation",{name:"Разделы администрирования"})).toBeVisible();
 });
 
 test("bots-only employee selects a program by name without unrelated APIs", async ({
@@ -600,7 +498,7 @@ test("analytics can read payout reconciliation without payout mutation controls"
     },
   });
   await nav(page).getByRole("button", { name: "Выплаты", exact: true }).click();
-  await expect(page.getByText(/Сверяем с провайдером/)).toBeVisible();
+  await expect(page.locator(".partners-admin-record").getByText(/Сверяем с провайдером/)).toBeVisible();
   await expect(
     page.getByText("Резерв сохраняется до проверки результата.", {
       exact: true,

@@ -10,6 +10,7 @@ spec:
   template:
     metadata: {labels: {app.kubernetes.io/name: gramly-welcome-admin-auth}}
     spec:
+      priorityClassName: gramly-business-critical
       automountServiceAccountToken: false
       terminationGracePeriodSeconds: 30
       topologySpreadConstraints:

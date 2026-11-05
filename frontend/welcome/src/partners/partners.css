@@ -286,3 +286,4 @@ html[data-partners-theme="light"] .partners-status.error {
 
 .partners-team-form > p { max-width:72ch; }
 form.partners-team-form > button { justify-self:start; min-width:160px; }
+.partners-access-gate{justify-content:flex-start;gap:32px;max-width:660px;padding-top:48px}.partners-access-gate h1{font-size:clamp(28px,5vw,40px);line-height:1.15}.partners-access-gate>section,.partners-access-gate>div:last-child{padding:28px}.partners-channel-link{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:10px 16px;border:1px solid var(--p-line);border-radius:12px;text-decoration:none;color:var(--p-text)}.partners-access-gate small{display:block;margin-top:20px;color:var(--p-muted);line-height:1.6}

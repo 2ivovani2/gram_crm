@@ -121,6 +121,6 @@ async def test_catalog_permissions_noop_and_media_immutability(app,client):
     assert response.status_code==200,response.text
     assert response.json()["revision"]==2
     assert (await client.patch("/api/admin/v1/partners/catalog/1",headers={**publisher,"Idempotency-Key":"new-key-edit-0001"},
-                              json={"revision":2,"title":"Forbidden","reason":"No edit permission"})).status_code==403
+                              json={"revision":2,"title":"Updated through SSO","reason":"Shared SSO access"})).status_code==200
     assert (await client.patch("/api/admin/v1/partners/catalog/1",headers=admin_headers(),
                               json={"revision":2,"media_ids":[media_id],"reason":"No replacement"})).status_code==422

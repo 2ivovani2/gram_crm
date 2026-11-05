@@ -20,6 +20,7 @@ from .channel_approval import approval_not_before, approval_settings, channel_ap
 from .config import get_settings
 from .flow_delivery import close_temporary_delivery, schedule_content_flow
 from .join_activation import (
+    ActivationContext,
     activation_token_valid,
     create_or_refresh_activation,
     grant_activation,
@@ -236,12 +237,58 @@ async def _upsert_channel(session: AsyncSession, bot_id: int, chat: dict[str, An
     channel = await session.scalar(select(Channel).where(
         Channel.bot_id == bot_id, Channel.telegram_id == int(chat["id"]),
         Channel.connection_enabled.is_(True), Channel.is_active.is_(True),
-    ))
+    ).with_for_update(key_share=True))
     if channel is None:
         return None
     channel.title = str(chat.get("title") or chat["id"])
     channel.username = str(chat.get("username") or "")
     return channel.id
+
+
+async def _private_activation_contexts(
+    session: AsyncSession, bot: ManagedBot, telegram_id: int, token: str | None,
+) -> tuple[list[ActivationContext], ActivationContext | None]:
+    # Snapshot this actor's intents before Contact writes; later joins see the new private-start evidence.
+    actor = select(Contact.id).where(Contact.bot_id == bot.id, Contact.telegram_id == telegram_id)
+    pending = list((await session.execute(
+        select(JoinRequestActivation, JoinRequest.channel_id, JoinRequest.welcome_delivery_id)
+        .join(JoinRequest, JoinRequest.id == JoinRequestActivation.join_request_id)
+        .where(JoinRequestActivation.bot_id == bot.id, JoinRequestActivation.contact_id.in_(actor),
+               JoinRequestActivation.expires_at > datetime.now(UTC))
+        .distinct(JoinRequest.channel_id).order_by(JoinRequest.channel_id, JoinRequestActivation.id.desc())
+    )).all())
+    wanted = {activation.public_id: channel_id for activation, channel_id, welcome_id in pending
+              if activation.delivery_id is None and welcome_id is None}
+    pending_ids = set(wanted)
+    token_id = None
+    if token is not None:
+        try:
+            public_id = uuid.UUID(hex=token.split("_", 1)[0])
+        except ValueError:
+            pass
+        else:
+            row = (await session.execute(
+                select(JoinRequestActivation, JoinRequest.channel_id)
+                .join(JoinRequest, JoinRequest.id == JoinRequestActivation.join_request_id)
+                .where(JoinRequestActivation.public_id == public_id, JoinRequestActivation.bot_id == bot.id,
+                       JoinRequestActivation.contact_id.in_(actor))
+            )).one_or_none()
+            if row is not None and activation_token_valid(row[0], bot, token):
+                token_id = public_id
+                wanted[public_id] = row[1]
+    if not wanted:
+        return [], None
+    # Lock every channel first: loading one context at a time would hold Contact while waiting on the next channel.
+    # NO KEY UPDATE fences channel writers while permitting Contact/challenge FK KEY SHARE.
+    await session.execute(select(Channel.id).where(Channel.bot_id == bot.id, Channel.id.in_(wanted.values()))
+                          .order_by(Channel.id).with_for_update(key_share=True))
+    contexts = {}
+    for public_id in sorted(wanted, key=lambda key: (wanted[key], str(key))):
+        context = await load_activation_context(session, public_id=public_id, for_update=True,
+                                                bot_id=bot.id, telegram_id=telegram_id)
+        if context is not None:
+            contexts[public_id] = context
+    return [context for public_id, context in contexts.items() if public_id in pending_ids], contexts.get(token_id) if token_id else None
 
 
 async def _schedule_greeting(
@@ -412,6 +459,14 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
     bot = await session.get(ManagedBot, event.bot_id)
     if bot is None or not bot.is_active:
         return
+    membership = payload.get("chat_member")
+    approver = membership.get("from") if isinstance(membership, dict) else None
+    diagnostics_write = (isinstance(approver, dict) and approver.get("is_bot")
+                         and isinstance(approver.get("id"), int) and approver["id"] != bot.telegram_id)
+    # Fence config/ownership before channel/contact writes. Only an actual bot-diagnostic writer needs exclusivity.
+    await session.refresh(bot, with_for_update={"key_share": True} if diagnostics_write else {"read": True})
+    if not bot.is_active:
+        return
     bot_membership = payload.get("my_chat_member")
     if isinstance(bot_membership, dict) and await _process_bot_membership(session, bot, bot_membership):
         return
@@ -421,7 +476,6 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
 
     callback = payload.get("callback_query")
     if isinstance(callback, dict):
-        contact_id = await _upsert_contact(session, bot.id, user)
         data = str(callback.get("data") or "")
         if data.startswith("join:"):
             token = data[len("join:"):]
@@ -429,12 +483,14 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
                 activation_public_id = uuid.UUID(hex=token.split("_", 1)[0])
             except ValueError:
                 return
-            context = await load_activation_context(session, public_id=activation_public_id, for_update=True)
-            if (context is not None and context.bot.id == bot.id and context.contact.id == contact_id
-                    and activation_token_valid(context.activation, context.bot, token)):
+            context = await load_activation_context(session, public_id=activation_public_id, for_update=True,
+                                                    bot_id=bot.id, telegram_id=int(user["id"]))
+            if (context is not None and activation_token_valid(context.activation, context.bot, token)):
+                await _upsert_contact(session, bot.id, user)
                 await grant_activation(session, context=context,
                     event_key=f"join-request-confirmed:{context.request.telegram_update_id}", persistent_write=False)
             return
+        contact_id = await _upsert_contact(session, bot.id, user)
         if data.startswith("consent:"):
             try:
                 _, public_token, answer = data.split(":", 2)
@@ -461,12 +517,16 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
     if isinstance(message, dict) and isinstance(message.get("chat"), dict):
         chat = message["chat"]
         if chat.get("type") == "private":
-            # A setting change and the first personal message share one cutover.
-            # Shared row locks allow different contacts to proceed concurrently.
-            await session.refresh(bot, with_for_update={"read": True})
-            contact_id = await _upsert_contact(session, bot.id, user, bot_started=True)
             text = str(message.get("text") or "").strip()
             parts = text.split(maxsplit=1)
+            start_payload = parts[1] if len(parts) == 2 and parts[0].split("@", 1)[0] == "/start" else ""
+            pending, token_context = await _private_activation_contexts(
+                session, bot, int(user["id"]), start_payload[len("gramly_"):] if start_payload.startswith("gramly_") else None,
+            ) if not start_payload.startswith("sub_") else ([], None)
+            contact_id = await _upsert_contact(session, bot.id, user, bot_started=True)
+            loaded_contact = pending[0].contact if pending else token_context.contact if token_context is not None else None
+            if loaded_contact is not None:
+                await session.refresh(loaded_contact)
             if len(parts) == 2 and parts[0].split("@", 1)[0] == "/start" and parts[1].startswith("sub_"):
                 subscribe_context = verify_subscribe_token(parts[1], bot.path_secret)
                 if subscribe_context is None:
@@ -492,30 +552,17 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
                              consent_source=f"step:{step_id}", unsubscribed_at=None))
                 return
             await ensure_audience_challenge(session, bot=bot, contact_id=contact_id)
-            if len(parts) == 2 and parts[0].split("@", 1)[0] == "/start" and parts[1].startswith("gramly_"):
-                token = parts[1][len("gramly_") :]
-                public_hex = token.split("_", 1)[0]
-                try:
-                    activation_public_id = uuid.UUID(hex=public_hex)
-                except ValueError:
-                    return
-                context = await load_activation_context(
-                    session, public_id=activation_public_id, for_update=True
-                )
-                if (
-                    context is not None
-                    and context.bot.id == bot.id
-                    and context.contact.id == contact_id
-                    and activation_token_valid(context.activation, context.bot, token)
-                ):
-                    was_granted = context.activation.granted_at is not None
-                    await grant_activation(
-                        session,
-                        context=context,
-                        event_key=f"join-request-activated:{context.request.telegram_update_id}",
-                    )
-                    if not was_granted:
-                        JOIN_REQUEST_ACTIVATIONS.labels("fallback_start").inc()
+            for pending_context in pending:
+                if (pending_context.activation.delivery_id is None
+                        and pending_context.request.welcome_delivery_id is None):
+                    await grant_activation(session, context=pending_context,
+                        event_key=f"join-request-activated:{pending_context.request.telegram_update_id}")
+            if token_context is not None:
+                was_granted = token_context.activation.granted_at is not None
+                await grant_activation(session, context=token_context,
+                    event_key=f"join-request-activated:{token_context.request.telegram_update_id}")
+                if not was_granted:
+                    JOIN_REQUEST_ACTIVATIONS.labels("fallback_start").inc()
             return
 
     join = payload.get("chat_join_request")
@@ -533,9 +580,10 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
         greetings_enabled = await _join_request_greetings_enabled(session, bot.id)
         contact = await session.get(Contact, contact_id)
         assert contact is not None
+        eligible_contact = (contact.delivery_status != "dead" and contact.unsubscribed_at is None
+                            and contact.consent_status not in {"unsubscribed", "blocked"})
         needs_activation = bool(bot.audience_captcha_enabled and captcha_required(bot, contact)
-            and contact.delivery_status != "dead" and contact.unsubscribed_at is None
-            and contact.consent_status not in {"unsubscribed", "blocked"})
+                                and eligible_contact)
         channel = await session.get(Channel, channel_id)
         assert channel is not None
         per_channel = await channel_approval_enabled(session)
@@ -572,25 +620,29 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
                 not_before_at=not_before if per_channel else due_at,
             )
         )
+        activation = None
         if needs_activation and join.get("user_chat_id") is not None:
-            await create_or_refresh_activation(
+            activation = await create_or_refresh_activation(
                 session,
                 request_id=int(request_id),
                 bot=bot,
                 contact_id=contact_id,
                 now=now,
             )
-        elif contact.bot_started and contact.personal_dialog_started_at is not None:
-            await schedule_content_flow(
+        # Captcha qualifies the audience; it must not gate greeting admission.
+        if eligible_contact and contact.bot_started and contact.personal_dialog_started_at is not None:
+            delivery_id = await schedule_content_flow(
                 session,
                 bot=bot,
                 channel_id=channel_id,
                 contact_id=contact_id,
                 event_key=f"join-request-known:{event.update_id}",
             )
+            if activation is not None:
+                activation.delivery_id = delivery_id
         elif (
-            join.get("user_chat_id") is not None
-            and greetings_enabled
+            eligible_contact and join.get("user_chat_id") is not None
+            and (greetings_enabled or bot.audience_captcha_enabled)
             and temporary_chat_available(message_window_expires_at, now=now)
         ):
             delivery_id = await schedule_content_flow(
@@ -603,6 +655,8 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
                 target_expires_at=approval_deadline,
                 max_timeline_seconds=JOIN_REQUEST_MAX_TIMELINE_SECONDS,
             )
+            if activation is not None:
+                activation.delivery_id = delivery_id
             if delivery_id is not None:
                 await session.execute(
                     update(JoinRequest)
@@ -620,7 +674,10 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
                         context={"join_request_id": int(request_id)},
                     )
                 )
-        elif greetings_enabled and not temporary_chat_available(message_window_expires_at, now=now):
+        elif (
+            eligible_contact and (greetings_enabled or bot.audience_captcha_enabled)
+            and not temporary_chat_available(message_window_expires_at, now=now)
+        ):
             session.add(
                 EventLog(
                     bot_id=bot.id,
@@ -704,7 +761,7 @@ async def process_event(session: AsyncSession, event: InboxEvent) -> None:
             if activation is not None:
                 if activation.granted_at is None:
                     activation.status = "approved_without_activation"
-            elif not had_request_delivery:
+            if not had_request_delivery:
                 await _schedule_greeting(
                     session, bot, channel_id, contact_id, f"chat-member:{event.update_id}"
                 )

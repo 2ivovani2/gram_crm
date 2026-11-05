@@ -6,6 +6,7 @@ import httpx
 import pytest
 import pytest_asyncio
 from sqlalchemy import func, select
+from test_owner_ui import ScreenTelegram, action, drain
 
 from gramly_partners.bot import bot_operation, connect, registry_free
 from gramly_partners.crypto import TokenKeyring
@@ -19,6 +20,7 @@ from gramly_partners.models import (
     StartEvent,
     utcnow,
 )
+from gramly_partners.owner_ui import RENDER_METHOD, ui_data
 from gramly_partners.payments import _invoice_markup
 from gramly_partners.telegram import Telegram, TelegramError
 from gramly_partners.webhooks import router
@@ -89,22 +91,22 @@ async def test_claim_concurrency_and_recover_committed_event(runtime):
     async with sessions() as session:
         row = await session.get(InboxEvent, item[0])
         assert row.status == "done" and keys.decrypt(row.payload_ciphertext) == "{}"
-        assert await session.scalar(select(func.count()).select_from(Outbox)) == 1
-        welcome = await session.scalar(select(Outbox))
+        assert await session.scalar(select(func.count()).select_from(Outbox)) == 2
+        welcome = await session.scalar(select(Outbox).where(Outbox.method == RENDER_METHOD))
         payload = json.loads(keys.decrypt(welcome.payload_ciphertext))
-        assert welcome.method == "sendPhoto"
-        assert payload["photo"] == settings.public_webhook_base_url.rstrip("/") + "/partners/owner-banner-v1.png"
-        assert len(payload["reply_markup"]["inline_keyboard"]) == 3
+        assert welcome.method == RENDER_METHOD
+        assert "<blockquote>" in payload["text"] and "photo" not in payload
+        assert len(payload["reply_markup"]["inline_keyboard"]) == 4
 
 
-async def test_background_pause_keeps_owner_work(runtime):
+async def test_background_pause_keeps_required_client_and_owner_work(runtime):
     settings, sessions = runtime.state.settings, runtime.state.sessions
     keys = TokenKeyring.parse(settings.token_encryption_keys)
     async with sessions() as session, session.begin():
         session.add(InboxEvent(source_key="client:123", update_id=1, payload_ciphertext=keys.encrypt("{}")))
-    assert await claim(sessions, InboxEvent, 60, background_paused=True) is None
+    assert await claim(sessions, InboxEvent, 60, background_paused=True, lane="client")
     await post_update(runtime, message())
-    assert await claim(sessions, InboxEvent, 60, background_paused=True)
+    assert await claim(sessions, InboxEvent, 60, background_paused=True, lane="owner")
 
 
 @pytest.mark.parametrize("public", [False, True])
@@ -130,7 +132,7 @@ async def test_outside_owner_start_and_failure_notice_require_public_registratio
     await retry(sessions, InboxEvent, identifier, "failed", TelegramError("invalid_token"), settings, keys)
     async with sessions() as session:
         rows = list(await session.scalars(select(Outbox).order_by(Outbox.id)))
-        assert len(rows) == (2 if public else 1)
+        assert len(rows) == (3 if public else 2)
         if public:
             assert "Не удалось завершить действие" in json.loads(keys.decrypt(rows[-1].payload_ciphertext))["text"]
 
@@ -172,7 +174,7 @@ async def test_blocked_payment_tick_does_not_delay_fresh_owner_reply(runtime, mo
             pass
 
         async def call(self, _token, method, payload=None, **_kwargs):
-            if method == "sendPhoto" and payload.get("chat_id") == 101:
+            if method == "sendMessage" and payload.get("chat_id") == 101:
                 reply_sent.set()
             return {"message_id": 1}
 
@@ -190,7 +192,7 @@ async def test_blocked_payment_tick_does_not_delay_fresh_owner_reply(runtime, mo
             while True:
                 async with runtime.state.sessions() as session:
                     sent = await session.scalar(select(Outbox.id).where(
-                        Outbox.chat_id == 101, Outbox.method == "sendPhoto", Outbox.status == "sent"))
+                        Outbox.chat_id == 101, Outbox.method == "sendMessage", Outbox.status == "sent"))
                 if sent is not None:
                     return
                 await asyncio.sleep(0.01)
@@ -446,7 +448,7 @@ async def test_outbox_deletion_priority_stays_within_fair_source_turn(runtime):
     assert item[0] == payment.id
     claimed = []
     for _ in range(4):
-        item = await claim(sessions, Outbox, 60, lane="normal", cursors=cursors)
+        item = await claim(sessions, Outbox, 60, lane="reply", cursors=cursors)
         claimed.append(item[0])
     assert claimed == [first_delete.id, other_reply.id, second_delete.id, own_reply.id]
 
@@ -602,11 +604,13 @@ async def test_long_program_description_is_escaped_and_keeps_connect_action(runt
     async with httpx.AsyncClient() as c:
         await process_inbox(sessions, settings, Telegram(c), keys, *item)
     async with sessions() as session:
-        messages = [json.loads(keys.decrypt(row.payload_ciphertext)) for row in await session.scalars(
-            select(Outbox).where(Outbox.method == "sendMessage").order_by(Outbox.id))]
-    assert len(messages) > 1 and all("<unsafe>" not in value["text"] for value in messages)
-    assert "&lt;unsafe&gt;" in messages[0]["text"]
-    assert messages[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "connect:1"
+        state = await session.get(OwnerState, 1)
+        ui = ui_data(state)
+        pages = ui["pages"]
+        assert len(pages) > 1 and all("<unsafe>" not in page for page in pages)
+        assert "&lt;unsafe&gt;" in pages[0]
+        assert "connect:1" in ui["actions"].values()
+        assert await session.scalar(select(func.count()).select_from(Outbox).where(Outbox.method == RENDER_METHOD)) == 1
 
 
 def rendered_text(value):
@@ -639,14 +643,15 @@ async def test_emoji_description_obeys_utf16_budget_without_losing_content(runti
     async with httpx.AsyncClient() as client:
         await process_inbox(sessions, settings, Telegram(client), keys, *item)
     async with sessions() as session:
-        messages = [json.loads(keys.decrypt(row.payload_ciphertext)) for row in await session.scalars(
-            select(Outbox).where(Outbox.method == "sendMessage").order_by(Outbox.id))]
-    assert len(messages) >= 3
-    assert all(len(rendered_text(item["text"]).encode("utf-16-le")) // 2 <= 4096 for item in messages)
-    reconstructed = "".join(rendered_text(item["text"]).partition("\n\n")[2] for item in messages)
-    assert reconstructed.startswith(description)
-    assert all("reply_markup" not in item for item in messages[:-1])
-    assert messages[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "connect:1"
+        ui = ui_data(await session.get(OwnerState, 1))
+    pages = ui["pages"]
+    assert len(pages) >= 3
+    assert all(len(rendered_text(page).encode("utf-16-le")) // 2 <= 4096 for page in pages)
+    import re
+    from html import unescape
+    reconstructed = "".join(unescape(re.search(r"<blockquote>(.*?)</blockquote>", page, re.S)[1]) for page in pages)
+    assert reconstructed == description
+    assert "connect:1" in ui["actions"].values() and "page:1" in ui["actions"].values()
 
 
 async def test_emoji_faq_is_bounded_and_keeps_menu_on_last_chunk(runtime):
@@ -663,12 +668,11 @@ async def test_emoji_faq_is_bounded_and_keeps_menu_on_last_chunk(runtime):
     async with httpx.AsyncClient() as client:
         await process_inbox(sessions, settings, Telegram(client), keys, *item)
     async with sessions() as session:
-        messages = [json.loads(keys.decrypt(row.payload_ciphertext)) for row in await session.scalars(
-            select(Outbox).where(Outbox.method == "sendMessage").order_by(Outbox.id))]
-    assert len(messages) >= 2
-    assert all(len(rendered_text(item["text"]).encode("utf-16-le")) // 2 <= 4096 for item in messages)
-    assert all("<faq>" not in item["text"] for item in messages)
-    assert messages[-1]["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "menu"
+        ui = ui_data(await session.get(OwnerState, 1))
+    assert len(ui["pages"]) >= 2
+    assert all(len(rendered_text(page).encode("utf-16-le")) // 2 <= 4096 for page in ui["pages"])
+    assert all("<faq>" not in page for page in ui["pages"])
+    assert "menu" in ui["actions"].values() and "page:1" in ui["actions"].values()
 
 
 async def test_invalid_token_has_explicit_retry_without_overwriting_newer_fsm(runtime):
@@ -702,12 +706,10 @@ async def test_invalid_token_has_explicit_retry_without_overwriting_newer_fsm(ru
         async with sessions() as session:
             state = await session.get(OwnerState, 1)
             assert (state.step, state.revision) == ("newer-choice", 99)
-            messages = [json.loads(keys.decrypt(row.payload_ciphertext)) for row in await session.scalars(
-                select(Outbox).where(Outbox.method == "sendMessage").order_by(Outbox.id))]
-            retry = messages[-1]["reply_markup"]["inline_keyboard"][0][0]
-            assert retry["callback_data"] == "connect:1"
+        await drain(runtime, keys, ScreenTelegram(sessions))
+        retry_token, anchor = await action(runtime, "connect:1")
         callback = {"update_id": 2, "callback_query": {"id": "retry", "from": {"id": 101},
-                    "data": retry["callback_data"], "message": {"message_id": 5,
+                    "data": retry_token, "message": {"message_id": anchor,
                     "chat": {"id": 101, "type": "private"}}}}
         await post_update(runtime, callback)
         item = await claim(sessions, InboxEvent, 60, lane="owner")
@@ -781,3 +783,63 @@ async def test_media_lane_rotates_sources_while_first_chat_keeps_a_backlog(runti
         async with sessions() as session, session.begin():
             row = await session.get(Outbox, expected)
             row.status, row.lease_token, row.lease_until = "sent", None, None
+
+
+async def test_blocked_onboarding_does_not_delay_owner_or_buyer(runtime, monkeypatch):
+    from gramly_partners import worker
+    sessions, settings = runtime.state.sessions, runtime.state.settings
+    keys = TokenKeyring.parse(settings.token_encryption_keys)
+    async with sessions() as session, session.begin():
+        session.add(ManagedBot(id=1, owner_id=1, telegram_id=111111, program_id=1, status='active',
+                              token_ciphertext=keys.encrypt('fake-client'), webhook_secret='c' * 32))
+        await session.flush()
+        session.add(ProgramAssignment(bot_id=1, program_id=1))
+        session.add(InboxEvent(source_key='operation:onboard:2', update_id=1, actor_telegram_id=202,
+                    payload_ciphertext=keys.encrypt(json.dumps({'kind': 'connect_token', 'owner_id': 2,
+                    'program_id': 1, 'token': TOKEN}))))
+    operation_started, blocked = asyncio.Event(), asyncio.Event()
+    owner_sent, buyer_sent = asyncio.Event(), asyncio.Event()
+    class FakeTelegram:
+        def __init__(self, client, *_args, **_kwargs):
+            self.client = client
+        async def call(self, token, method, payload=None, **kwargs):
+            if method == 'getMe':
+                operation_started.set()
+                await blocked.wait()
+            if method == 'sendMessage':
+                if payload['chat_id'] == 101:
+                    owner_sent.set()
+                if payload['chat_id'] == 303:
+                    buyer_sent.set()
+            return {'message_id': 1001}
+    monkeypatch.setattr(worker, 'Telegram', FakeTelegram)
+    task = asyncio.create_task(worker.work(settings.model_copy(update={'worker_poll_seconds': .1})))
+    try:
+        await asyncio.wait_for(operation_started.wait(), 3)
+        assert (await post_update(runtime, message())).status_code == 200
+        assert (await post_update(runtime, message(2, actor=303), path='/webhooks/clients/1', secret='c'*32)).status_code == 200
+        await asyncio.wait_for(asyncio.gather(owner_sent.wait(), buyer_sent.wait()), 3)
+        assert not blocked.is_set() and not task.done()
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize('value, expected', [('0', False), ('1', True), ('NaN', True), ('missing', True)])
+async def test_shared_pressure_protects_both_products_and_fails_closed(value, expected):
+    def prometheus(request):
+        query = request.url.params['query']
+        for metric in ('welcome_oldest_pending_age_seconds', 'partners_oldest_pending_age_seconds',
+                       'welcome_queue_metrics_updated_seconds', 'partners_queue_metrics_updated_seconds'):
+            assert metric in query
+        assert 'required_delivery' in query and 'owner_reply' in query
+        assert 'min(' in query and 'or vector(0)' not in query
+        result = [] if value == 'missing' else [{'value': [0, value]}]
+        return httpx.Response(200, json={'status': 'success', 'data': {'result': result}})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(prometheus)) as client:
+        assert await hello_busy(client, 'https://prometheus.test/api/v1/query') is expected
+
+
+async def test_malformed_shared_diagnostics_pause_optional_work_without_crashing():
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _request: httpx.Response(200, json=[]))) as client:
+        assert await hello_busy(client, 'https://prometheus.test/api/v1/query')

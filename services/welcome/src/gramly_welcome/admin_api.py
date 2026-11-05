@@ -1278,27 +1278,25 @@ async def owners(
         }
     private_rows = (await session.scalars(select(PrivateSubscription).where(PrivateSubscription.owner_id.in_(owner_ids)))).all() if owner_ids else []
     private_by_owner = {row.owner_id: row for row in private_rows}
+    bot_counts: dict[int, int] = {owner_id: count for owner_id, count in (await session.execute(select(ManagedBot.owner_id, func.count(ManagedBot.id))
+        .where(ManagedBot.owner_id.in_(owner_ids)).group_by(ManagedBot.owner_id))).all()} if owner_ids else {}
+    channel_counts: dict[int, int] = {owner_id: count for owner_id, count in (await session.execute(select(ManagedBot.owner_id, func.count(Channel.id))
+        .join(Channel, Channel.bot_id == ManagedBot.id).where(ManagedBot.owner_id.in_(owner_ids))
+        .group_by(ManagedBot.owner_id))).all()} if owner_ids else {}
+    contact_counts: dict[int, int] = {owner_id: count for owner_id, count in (await session.execute(select(ManagedBot.owner_id, func.count(Contact.id))
+        .join(Contact, Contact.bot_id == ManagedBot.id).where(ManagedBot.owner_id.in_(owner_ids))
+        .group_by(ManagedBot.owner_id))).all()} if owner_ids else {}
+    payments: dict[int, Decimal] = {owner_id: amount for owner_id, amount in (await session.execute(select(Payment.owner_id, func.sum(Payment.amount_rub))
+        .where(Payment.owner_id.in_(owner_ids), Payment.status == "paid").group_by(Payment.owner_id))).all()} if owner_ids else {}
     result = []
     for owner, subscription, subscription_plan in rows:
         private = private_by_owner.get(owner.id)
         private_active = private is not None and private.starts_at <= now < private.ends_at
         is_business = private_active or _subscription_is_business(subscription, subscription_plan)
-        bot_ids = select(ManagedBot.id).where(ManagedBot.owner_id == owner.id)
-        bots = int(
-            await session.scalar(select(func.count(ManagedBot.id)).where(ManagedBot.owner_id == owner.id))
-            or 0
-        )
-        channels = int(
-            await session.scalar(select(func.count(Channel.id)).where(Channel.bot_id.in_(bot_ids))) or 0
-        )
-        contacts = int(
-            await session.scalar(select(func.count(Contact.id)).where(Contact.bot_id.in_(bot_ids))) or 0
-        )
-        paid_rub = await session.scalar(
-            select(func.coalesce(func.sum(Payment.amount_rub), 0)).where(
-                Payment.owner_id == owner.id, Payment.status == "paid"
-            )
-        )
+        bots = int(bot_counts.get(owner.id, 0))
+        channels = int(channel_counts.get(owner.id, 0))
+        contacts = int(contact_counts.get(owner.id, 0))
+        paid_rub = payments.get(owner.id, Decimal("0.00"))
         result.append(
             {
                 "id": owner.id,

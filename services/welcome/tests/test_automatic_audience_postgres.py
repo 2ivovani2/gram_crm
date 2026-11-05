@@ -800,7 +800,8 @@ async def test_join_captcha_is_optional_and_confirmation_is_bound_and_idempotent
             assert direct.await_args is not None and direct.await_args.kwargs["target_chat_id"] == 2809
             return
         assert activation is not None and not contact_reachable(bot, contact)
-        direct.assert_not_awaited()
+        direct.assert_awaited_once()
+        assert direct.await_args is not None and direct.await_args.kwargs["target_chat_id"] == 2809
         token = build_activation_token(activation.public_id, bot.path_secret)
         for uid, supplied in [(810, token), (809, token[:-1] + "!")]:
             await process_event(session, InboxEvent(bot_id=bot_id, update_id=uid, payload={

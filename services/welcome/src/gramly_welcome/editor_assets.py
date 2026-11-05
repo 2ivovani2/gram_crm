@@ -67,7 +67,10 @@ async def upload_editor_media(request: Request, *, owner_id: int, session: Any, 
     return {**descriptor, "media_id": str(media_id), "preview_url": f"/api/v1/editor/media/{media_id}"}
 
 
-async def stream_asset(descriptor: Any, settings: Any) -> StreamingResponse:
+async def stream_asset(descriptor: Any, settings: Any, *, session: Any) -> StreamingResponse:
+    descriptor = {key: descriptor.get(key) for key in ("storage_key", "mime_type", "media_type")}
+    # Return the authenticated read connection before S3 opens or streams the body.
+    await session.rollback()
     storage = ObjectStorage(settings)
     try:
         obj = await asyncio.to_thread(
@@ -101,7 +104,7 @@ async def owner_asset(
     asset = await session.get(EditorMedia, media_id)
     if asset is None or asset.owner_id != user.auth.owner.id or asset.upload_status != "ready":
         raise HTTPException(404, "Файл недоступен")
-    return await stream_asset(asset.descriptor, settings)
+    return await stream_asset(asset.descriptor, settings, session=session)
 
 
 @router.get("/attachments/{attachment_id}")
@@ -119,7 +122,7 @@ async def owner_attachment(
     if attachment is None:
         raise HTTPException(404, "Файл недоступен")
     return await stream_asset(
-        {k: getattr(attachment, k) for k in ("storage_key", "mime_type", "media_type")}, settings
+        {k: getattr(attachment, k) for k in ("storage_key", "mime_type", "media_type")}, settings, session=session
     )
 
 

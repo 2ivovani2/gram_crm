@@ -2,15 +2,16 @@ from datetime import datetime
 from decimal import Decimal
 from typing import Literal
 
-from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi import APIRouter, HTTPException, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 from sqlalchemy import func, select
 
+from .admin_filters import RecordFiltersDep
 from .auth import AdminDep, MutationAdminDep, SessionDep, SettingsDep, require_permission
 from .content_models import BundleMedia
 from .models import CatalogItem, Faq, InboxEvent, ManagedBot, Media, Owner, PayoutRequest, Program, Sale
 from .services import (
-    bot_json,
+    bots_json,
     check_revision,
     create_mock_sale,
     mutate,
@@ -98,9 +99,11 @@ class MockSaleInput(BaseModel):
     paid_at: datetime | None = None
 
 
-async def catalog_json(session, request, row: CatalogItem) -> dict:
-    ids = list(await session.scalars(select(BundleMedia.media_id).where(BundleMedia.catalog_item_id == row.id)
-                                     .order_by(BundleMedia.position))) or [row.media_id]
+async def catalog_json(session, request, row: CatalogItem, media_ids=None) -> dict:
+    if media_ids is None:
+        media_ids = list(await session.scalars(select(BundleMedia.media_id).where(BundleMedia.catalog_item_id == row.id)
+                                               .order_by(BundleMedia.position)))
+    ids = media_ids or [row.media_id]
     prefix = "/api/admin/v1/partners"
     urls = [f"{prefix}/media/{value}" for value in ids]
     return {"id": row.id, "title": row.title, "description": row.description, "media_id": ids[0],
@@ -147,41 +150,47 @@ async def summary(admin: AdminDep, session: SessionDep, settings: SettingsDep,
 
 
 @router.get("/owners")
-async def owners(admin: AdminDep, session: SessionDep, page: int = Query(1, ge=1, le=100000)) -> dict:
+async def owners(admin: AdminDep, session: SessionDep, filters: RecordFiltersDep) -> dict:
+    where = filters.conditions(Owner.id, Owner.telegram_id, Owner.username, Owner.first_name, created_at=Owner.created_at)
     rows = (await session.execute(select(Owner, func.count(ManagedBot.id)).outerjoin(
-        ManagedBot, ManagedBot.owner_id == Owner.id).group_by(Owner.id).order_by(Owner.id)
-        .offset((page - 1) * 25).limit(25))).all()
+        ManagedBot, ManagedBot.owner_id == Owner.id).where(*where).group_by(Owner.id).order_by(Owner.id)
+        .offset((filters.page - 1) * 25).limit(25))).all()
     return {"items": [{"id": row.id, "telegram_id": row.telegram_id, "first_name": row.first_name,
                         "username": row.username, "bots_count": count} for row, count in rows],
-            "total": await session.scalar(select(func.count(Owner.id))), "page": page, "page_size": 25}
+            "total": await session.scalar(select(func.count(Owner.id)).where(*where)), "page": filters.page, "page_size": 25}
 
 
 @router.get("/bots")
-async def bots(admin: AdminDep, session: SessionDep, page: int = Query(1, ge=1, le=100000)) -> dict:
-    rows = (await session.scalars(select(ManagedBot).order_by(ManagedBot.id)
-                                  .offset((page - 1) * 25).limit(25))).all()
-    return {"items": [await bot_json(session, row) for row in rows],
-            "total": await session.scalar(select(func.count(ManagedBot.id))), "page": page, "page_size": 25}
+async def bots(admin: AdminDep, session: SessionDep, filters: RecordFiltersDep) -> dict:
+    where = filters.conditions(ManagedBot.id, ManagedBot.telegram_id, ManagedBot.owner_id, ManagedBot.username,
+                               ManagedBot.title, created_at=ManagedBot.created_at, state=ManagedBot.status)
+    rows = (await session.scalars(select(ManagedBot).where(*where).order_by(ManagedBot.id)
+                                  .offset((filters.page - 1) * 25).limit(25))).all()
+    return {"items": await bots_json(session, list(rows)),
+            "total": await session.scalar(select(func.count(ManagedBot.id)).where(*where)), "page": filters.page, "page_size": 25}
 
 
 @router.get("/sales")
-async def sales(admin: AdminDep, session: SessionDep, settings: SettingsDep,
-                 page: int = Query(1, ge=1, le=100000), mode: Literal["test", "live"] | None = None) -> dict:
-    predicate = Sale.is_test.is_((mode or settings.default_ledger_mode) == "test")
-    rows = (await session.execute(select(Sale, ManagedBot).join(ManagedBot, ManagedBot.id == Sale.bot_id)
-                                  .where(predicate).order_by(Sale.id.desc()).offset((page - 1) * 25).limit(25))).all()
+async def sales(admin: AdminDep, session: SessionDep, settings: SettingsDep, filters: RecordFiltersDep) -> dict:
+    where = [Sale.is_test.is_((filters.mode or settings.default_ledger_mode) == "test"),
+             *filters.conditions(Sale.id, Sale.buyer_telegram_id, Sale.buyer_username, Sale.provider_reference,
+                                  Sale.owner_id, ManagedBot.title, ManagedBot.username,
+                                  created_at=Sale.created_at, state=Sale.status)]
+    query = select(Sale, ManagedBot).join(ManagedBot, ManagedBot.id == Sale.bot_id).where(*where)
+    rows = (await session.execute(query.order_by(Sale.id.desc()).offset((filters.page - 1) * 25).limit(25))).all()
     return {"items": [sale_json(sale, bot) for sale, bot in rows],
-            "total": await session.scalar(select(func.count(Sale.id)).where(predicate)), "page": page, "page_size": 25}
+            "total": await session.scalar(select(func.count()).select_from(query.subquery())), "page": filters.page, "page_size": 25}
 
 
 @router.get("/payouts")
-async def payouts(admin: AdminDep, session: SessionDep, settings: SettingsDep,
-                   page: int = Query(1, ge=1, le=100000), mode: Literal["test", "live"] | None = None) -> dict:
-    predicate = PayoutRequest.is_test.is_((mode or settings.default_ledger_mode) == "test")
-    rows = (await session.scalars(select(PayoutRequest).where(predicate).order_by(PayoutRequest.id.desc())
-                                  .offset((page - 1) * 25).limit(25))).all()
+async def payouts(admin: AdminDep, session: SessionDep, settings: SettingsDep, filters: RecordFiltersDep) -> dict:
+    where = [PayoutRequest.is_test.is_((filters.mode or settings.default_ledger_mode) == "test"),
+             *filters.conditions(PayoutRequest.id, PayoutRequest.owner_id, PayoutRequest.recipient_telegram_id,
+                                  created_at=PayoutRequest.created_at, state=PayoutRequest.status)]
+    rows = (await session.scalars(select(PayoutRequest).where(*where).order_by(PayoutRequest.id.desc())
+                                  .offset((filters.page - 1) * 25).limit(25))).all()
     return {"items": [payout_json(row) for row in rows],
-            "total": await session.scalar(select(func.count(PayoutRequest.id)).where(predicate)), "page": page, "page_size": 25}
+            "total": await session.scalar(select(func.count(PayoutRequest.id)).where(*where)), "page": filters.page, "page_size": 25}
 
 
 @router.post("/payouts/{payout_id}/actions")
@@ -247,12 +256,18 @@ async def faq_edit(faq_id: int, body: FaqEdit, request: Request, admin: Mutation
 
 
 @router.get("/catalog")
-async def catalog(request: Request, admin: AdminDep, session: SessionDep,
-                   page: int = Query(1, ge=1, le=100000)) -> dict:
-    rows = (await session.scalars(select(CatalogItem).order_by(CatalogItem.sort_order, CatalogItem.id)
-                                  .offset((page - 1) * 25).limit(25))).all()
-    return {"items": [await catalog_json(session, request, row) for row in rows], "page": page, "page_size": 25,
-            "total": await session.scalar(select(func.count(CatalogItem.id)))}
+async def catalog(request: Request, admin: AdminDep, session: SessionDep, filters: RecordFiltersDep) -> dict:
+    where = filters.conditions(CatalogItem.id, CatalogItem.title, CatalogItem.description, state=CatalogItem.state)
+    rows = (await session.scalars(select(CatalogItem).where(*where).order_by(CatalogItem.sort_order, CatalogItem.id)
+                                  .offset((filters.page - 1) * 25).limit(25))).all()
+    media_by_item = {}
+    if rows:
+        for item_id, media_id in (await session.execute(select(BundleMedia.catalog_item_id, BundleMedia.media_id)
+                .where(BundleMedia.catalog_item_id.in_([row.id for row in rows]))
+                .order_by(BundleMedia.catalog_item_id, BundleMedia.position))).all():
+            media_by_item.setdefault(item_id, []).append(media_id)
+    return {"items": [await catalog_json(session, request, row, media_by_item.get(row.id, [])) for row in rows], "page": filters.page, "page_size": 25,
+            "total": await session.scalar(select(func.count(CatalogItem.id)).where(*where))}
 
 
 @router.post("/catalog")

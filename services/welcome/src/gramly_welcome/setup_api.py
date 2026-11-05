@@ -592,7 +592,7 @@ async def media(
         )
         if asset is None:
             raise LookupError("Файл не найден")
-        return await stream_asset(asset.descriptor, settings)
+        return await stream_asset(asset.descriptor, settings, session=session)
     except (ValueError, LookupError, PermissionError) as exc:
         raise failure(exc) from exc
 
@@ -612,7 +612,7 @@ async def attachment(
         )
         if asset is None:
             raise LookupError("Файл не найден")
-        return await stream_asset(asset.descriptor, settings)
+        return await stream_asset(asset.descriptor, settings, session=session)
     except (ValueError, LookupError, PermissionError) as exc:
         raise failure(exc) from exc
 

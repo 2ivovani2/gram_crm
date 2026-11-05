@@ -1,0 +1,57 @@
+rule_files: []
+evaluation_interval: 1m
+fuzzy_compare: true
+tests:
+  - interval: 1m
+    input_series:
+      - series: 'partners_worker_loop_heartbeat_seconds{namespace="gramly-partners",pod="healthy",role="owner"}'
+        values: '1+60x10'
+      - series: 'partners_worker_loop_heartbeat_seconds{namespace="gramly-partners",pod="stalled",role="owner"}'
+        values: '1+0x10'
+      - series: 'up{namespace="gramly-partners",job="gramly-partners-worker",pod="healthy"}'
+        values: '1+0x10'
+      - series: 'up{namespace="gramly-partners",job="gramly-partners-worker",pod="missing-loop"}'
+        values: '1+0x10'
+    promql_expr_test:
+      - expr: time() - partners_worker_loop_heartbeat_seconds{namespace="gramly-partners"} > 150
+        eval_time: 5m
+        exp_samples:
+          - labels: '{namespace="gramly-partners",pod="stalled",role="owner"}'
+            value: 299
+      - expr: up{namespace="gramly-partners",job="gramly-partners-worker"} == 1 unless on(namespace,pod) partners_worker_loop_heartbeat_seconds{namespace="gramly-partners",role="owner"}
+        eval_time: 5m
+        exp_samples:
+          - labels: 'up{namespace="gramly-partners",job="gramly-partners-worker",pod="missing-loop"}'
+            value: 1
+  - interval: 1m
+    input_series:
+      - series: 'gramly:response_bucket:rate5m{product="hello",role="owner",le="2"}'
+        values: '95+0x5'
+      - series: 'gramly:response_bucket:rate5m{product="hello",role="owner",le="5"}'
+        values: '100+0x5'
+      - series: 'gramly:response_bucket:rate5m{product="hello",role="owner",le="+Inf"}'
+        values: '100+0x5'
+      - series: 'gramly:response_bucket:rate5m{product="partners",role="owner",le="2"}'
+        values: '95+0x5'
+      - series: 'gramly:response_bucket:rate5m{product="partners",role="owner",le="5"}'
+        values: '100+0x5'
+      - series: 'gramly:response_bucket:rate5m{product="partners",role="owner",le="+Inf"}'
+        values: '100+0x5'
+    promql_expr_test:
+      - expr: histogram_quantile(0.95, gramly:response_bucket:rate5m)
+        eval_time: 5m
+        exp_samples:
+          - labels: '{product="hello",role="owner"}'
+            value: 2
+          - labels: '{product="partners",role="owner"}'
+            value: 2
+      - expr: histogram_quantile(0.99, gramly:response_bucket:rate5m)
+        eval_time: 5m
+        exp_samples:
+          - labels: '{product="hello",role="owner"}'
+            value: 4.4
+          - labels: '{product="partners",role="owner"}'
+            value: 4.4
+      - expr: histogram_quantile(0.99, gramly:response_bucket:rate5m{role="webhook"})
+        eval_time: 5m
+        exp_samples: []

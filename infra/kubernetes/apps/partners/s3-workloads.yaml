@@ -10,7 +10,7 @@ spec:
       labels: {app.kubernetes.io/name: gramly-partners-s3, app.kubernetes.io/part-of: gramly-partners, app.kubernetes.io/component: s3-broker}
     spec:
       automountServiceAccountToken: false
-      priorityClassName: gramly-partners-background
+      priorityClassName: gramly-business-critical
       nodeSelector: {gramly.tech/partners-capacity: approved, kubernetes.io/arch: amd64}
       terminationGracePeriodSeconds: 40
       securityContext: {runAsNonRoot: true, fsGroup: 10001, seccompProfile: {type: RuntimeDefault}}

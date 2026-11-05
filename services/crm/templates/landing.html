@@ -55,12 +55,13 @@
 <div class="m-hero__actions">{% include 'landing/components/action.html' with label='Настроить Hello' product='hello' tone='ink' %}{% include 'landing/components/action.html' with label='Анализировать канал' product='view' tone='paper' %}</div>
 <p class="m-hero__note">Начните бесплатно. Со своим ботом и своим каналом.</p>
 </div>
-<div class="m-brand-scene" aria-label="Hello и View помогают вашему каналу" data-component="hero-with-cards">
+<div class="m-brand-scene" aria-label="Hello и View помогают вашему каналу" data-component="hero-with-cards" data-beam-scene>
 <div class="m-scene-orbit" aria-hidden="true"></div>
+<svg class="m-hero-signal" data-beam-svg aria-hidden="true"><path class="m-hero-signal__track"/><path data-beam-pulse/></svg>
 <span class="m-scene-caption" aria-hidden="true">ЕСТЬ КОНТАКТ!</span>
 <div class="m-mascot m-mascot--hero" data-brand-stage>{% include 'landing/components/mascot.html' with priority='high' %}</div>
 <div class="m-scene-card m-scene-card--hello" data-hero-card>
-<div class="m-scene-card__label"><span class="m-product-dot"></span>HELLO · ЛИЧНОЕ ЗНАКОМСТВО</div>
+<div class="m-scene-card__label" data-beam-to><span class="m-product-dot"></span>HELLO · ЛИЧНОЕ ЗНАКОМСТВО</div>
 {% include 'landing/components/message.html' with message_class='m-message--hero' %}
 </div>
 <div class="m-scene-card m-scene-card--view" data-hero-card>
@@ -70,7 +71,7 @@
 <p class="m-scene-footnote">Пример отчёта · без выдуманных метрик</p>
 </div>
 <div class="m-scene-card m-scene-card--recipe" data-hero-card>
-<p class="m-label">ВАШ СЦЕНАРИЙ</p><div><span>↗</span><p><small>КОГДА</small><b>Заявка в канал</b></p></div><i aria-hidden="true">↓</i><div><span>G/</span><p><small>ТОГДА</small><b>Личное «привет»</b></p></div>
+<p class="m-label">ВАШ СЦЕНАРИЙ</p><div data-beam-from><span>↗</span><p><small>КОГДА</small><b>Заявка в канал</b></p></div><i aria-hidden="true">↓</i><div><span>G/</span><p><small>ТОГДА</small><b>Личное «привет»</b></p></div>
 </div>
 </div>
 </div>
@@ -96,16 +97,9 @@
 </section>
 <section class="m-partners m-section" id="partners" aria-labelledby="partners-title">
 <div class="m-wrap">
-<article class="m-product-chapter m-product-chapter--partners">
-<div class="m-product-copy"><span class="m-chip m-chip--partners">GRAMLYPARTNERS</span><h2 id="partners-title">Ваши боты.<br>Один кабинет.</h2><p>Подключайте собственных Telegram-ботов к партнёрским программам. Следите за продажами, начислениями и выплатами — там, где уже работаете.</p><ul class="m-product-points"><li>Независимое управление каждым ботом</li><li>Продажи, доход и конверсия за выбранный период</li><li>Баланс и история заявок на выплаты</li></ul>{% include 'landing/components/partners-action.html' %}<p class="m-partners-note"><strong>Доступ открыт.</strong><br>Оплата через Crypto Pay. Выплаты в USDT после проверки заявки.</p></div>
-<figure class="m-partners-console" aria-label="Пример кабинета GramlyPartners без пользовательских финансовых данных">
-<header><b>G/<span>GramlyPartners</span></b><span class="m-partners-console__badge">Пример кабинета</span></header>
-<div class="m-partners-console__layout">
-<div class="m-partners-console__nav" aria-hidden="true"><span class="is-active">Главная</span><span>Статистика</span><span>Мои боты</span><span>Продажи</span><span>Выплаты</span></div>
-<div class="m-partners-console__body"><div class="m-partners-console__balance"><span>Тестовый баланс</span><strong>— <small>USD</small></strong><p>Доступно · —<br>В резерве · —</p></div>
-<div class="m-partners-console__period"><b>Динамика</b><span>Текущий месяц</span></div><div class="m-partners-console__empty"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 20V13M12 20V5M20 20V9"/></svg><p>Здесь появятся<br>ваши продажи и доход.</p></div>
-<div class="m-partners-console__strip"><span>Продажи</span><span>Доход</span><span>Конверсия</span></div></div></div>
-<figcaption>Пример интерфейса · первая программа «Кружки», Adult 18+</figcaption></figure>
+<article class="m-product-chapter m-product-chapter--partners" data-reveal>
+<div class="m-product-copy"><span class="m-chip m-chip--partners">GRAMLY PARTNERS</span><h2 id="partners-title">Ваши боты.<br>Один кабинет.</h2><p>Подключите бота к партнёрской программе. Продажи, начисления и выплаты — в одном месте.</p>{% include 'landing/components/partners-action.html' %}<p class="m-partners-note"><strong>Доступ открыт.</strong> Оплата через Crypto Pay.<br>Выплаты в USDT после проверки заявки.</p></div>
+{% include 'landing/components/ecosystem-demo.html' %}
 </article>
 </div>
 </section>
@@ -197,7 +191,7 @@
 <div class="m-wallet-entry" data-reveal aria-labelledby="wallet-entry-title">
 <div class="m-wallet-entry__intro"><span class="m-chip m-chip--lime">БАЛАНС USDT</span><h3 id="wallet-entry-title">Пополните баланс.<br>Подключите нужный доступ.</h3><p>Минимальное пополнение — 3 USDT. В боте откройте «Баланс · USDT» и нажмите «Пополнить».</p>{% include 'landing/components/action.html' with label='Пополнить баланс' product='wallet' tone='ink' %}</div>
 <ol class="m-wallet-steps"><li><span>01</span><div><b>Пополните баланс USDT</b><p>Выберите сумму от 3 USDT и оплатите счёт в боте. Деньги появятся на балансе после подтверждения оплаты.</p></div></li><li><span>02</span><div><b>Выберите доступ</b><p>Business — на 30, 90, 180 или 360 дней. Business+ с настройкой менеджером — на 7 дней.</p></div></li><li><span>03</span><div><b>Подтвердите списание</b><p>Точную сумму списания в USDT и условия покажем до подтверждения. Пополнение само по себе не покупает доступ.</p></div></li></ol>
-<p class="m-wallet-entry__note">Баланс услуг в USDT и партнёрский баланс в RUB учитываются отдельно.</p>
+<p class="m-wallet-entry__note">Баланс услуг Hello, реферальные начисления Hello и баланс Partners учитываются отдельно.</p>
 </div>
 <div class="m-period-control" data-reveal>
 <span>Срок доступа Business</span>

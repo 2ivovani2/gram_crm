@@ -44,23 +44,39 @@ export function Empty({ children }: { children: React.ReactNode }) {
     </div>
   );
 }
-export function useResource<T>(path: string, admin: ApiScope = false) {
+export function useResource<T>(path: string, admin: ApiScope = false, transitional = false) {
   const [data, setData] = useState<T | null>(null),
     [error, setError] = useState(""),
     [status,setStatus]=useState<number|null>(null),
     [busy, setBusy] = useState(true),
     [version, setVersion] = useState(0);
+  const loadedPath=useRef(path),polls=useRef(0),lastRefresh=useRef(0);
+  useEffect(()=>{polls.current=0},[path]);
+  useEffect(()=>{
+    const refresh=(force=false)=>{if(document.hidden||path==="/session"||(!force&&Date.now()-lastRefresh.current<2000))return;lastRefresh.current=Date.now();setVersion(value=>value+1)};
+    const resumed=()=>refresh();
+    const mutated=(event:Event)=>{if((event as CustomEvent).detail?.admin===admin)refresh(true)};
+    window.addEventListener("focus",resumed);document.addEventListener("visibilitychange",resumed);window.addEventListener("gramly:partners-mutated",mutated);
+    return()=>{window.removeEventListener("focus",resumed);document.removeEventListener("visibilitychange",resumed);window.removeEventListener("gramly:partners-mutated",mutated)};
+  },[path,admin]);
+  useEffect(()=>{
+    if(!transitional||busy||!data||polls.current>=6)return;
+    const items=(data as {items?:Array<{status:string}>}).items||[];
+    if(!items.some(item=>["connecting","detaching","processing","pending"].includes(item.status)))return;
+    const timer=setTimeout(()=>{if(!document.hidden){polls.current++;setVersion(value=>value+1)}},15000);return()=>clearTimeout(timer);
+  },[data,busy,transitional]);
   useEffect(() => {
     const controller = new AbortController();
     setBusy(true);
     setError("");setStatus(null);
-    setData(null);
+    if(loadedPath.current!==path){setData(null);loadedPath.current=path;}
     partnersApi<T>(path, { signal: controller.signal }, admin)
       .then((value) => {
         if (!controller.signal.aborted) setData(value);
       })
       .catch((e) => {
         if (!controller.signal.aborted) {
+          if(e instanceof PartnersError&&[401,403].includes(e.status))setData(null);
           setStatus(e instanceof PartnersError?e.status:null);
           setError(
             e instanceof Error ? e.message : "Не удалось загрузить данные",
@@ -116,6 +132,7 @@ export function useMutation(admin: ApiScope = false) {
       );
       pending.current = null;
       setSuccess("Сохранено");
+      window.dispatchEvent(new CustomEvent("gramly:partners-mutated",{detail:{admin}}));
       return result;
     } catch (e) {
       setError(

@@ -17,7 +17,7 @@ def test_control_center_dashboard_links_to_filtered_owners_and_invoices() -> Non
     app = (REPO_ROOT / "frontend/welcome/src/admin.tsx").read_text(encoding="utf-8")
     dashboard = (REPO_ROOT / "frontend/welcome/src/admin-dashboard.tsx").read_text(encoding="utf-8")
 
-    assert 'segment=${segment}' in app
+    assert 'new URLSearchParams({q,plan,segment,service,page:String(page)})' in app
     assert 'initialSegment={ownerSegment}' in app
     assert 'openOwners("high_activity")' in dashboard
     assert 'openOwners("with_audience")' in dashboard

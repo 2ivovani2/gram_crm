@@ -178,7 +178,7 @@ Staging is not an active product contour. Its workloads default to zero, schedul
 
 - GramlyPartners has its own session, CSRF cookie, API, financial records and purple product scope. Hello referrals are a different product feature.
 - The owner cabinet contains Home, Statistics, My Bots, Sales, Payouts and FAQ. Mobile primary navigation is Home, Statistics, My Bots and More; desktop lists all six.
-- All financial operations in this release are visibly test-only. A failed request never displays a successful payment or a zero balance in place of missing data.
+- Real and test operations use separate ledgers and are labelled explicitly. Crypto Pay is available in the real product; Stars is unavailable for new purchases. A failed request never displays a successful payment or zero balance in place of missing data.
 - Native date and select controls deliberately use the operating system popup. The application does not promise custom calendar or select-popup geometry.
 - Conflicting edits retain input and offer loading of the current revision. Ambiguous mutation retries retain the same idempotency key for the unchanged payload.
 
@@ -197,3 +197,13 @@ Staging is not an active product contour. Its workloads default to zero, schedul
 - Owner-chat handoffs open the exact Telegram deep link and close the Mini App. Reopening reads the current bot list from the server. Existing unsaved captcha changes keep the shared exit guard.
 - Catalog, channel and setup handoffs preserve their `catalog_<id>`, `connect_<bot_id>` and `setup_create` continuation payloads. Tokens stay in the existing owner-bot connection flow.
 - Setup bot selection uses a persistent text label, an explicit selected count and a separate Continue action; its meaning never depends on a decorative emoji surviving formatting. A stale or unavailable bot cannot silently enter a new selection.
+
+
+## Partners access and navigation · 4 November 2026
+
+- Hello-admin SSO admission grants all ordinary Partners business actions, including previously unmapped staff. Individual staff grants and the permission matrix are retired; the existing trusted proxy, identity/group validation and mutation origin checks remain authoritative. Old staff rows and audits are preserved. Public `/api/v1/team/*` and retired member-management endpoints stay unavailable.
+- Telegram Mini App sessions never grant administrative access. The news-channel check gates owner resources, with an explicit channel link, retry/recheck, and a recoverable temporarily-unavailable state. A structured required-channel response immediately returns the owner to the check screen. It does not block SSO administrators or accepted payment processing.
+- Admin section, Partners panel/ledger, primary list filters/pages and owner/invoice detail IDs are URL state. Back and reload restore the selection. Dirty editors retain the existing leave confirmation. Financial mode changes reset affected list pagination, never merge ledgers, and retain action audit and idempotency.
+- Search is server-side across the complete filtered dataset. Optional empty dates are omitted, dates are inclusive in Europe/Moscow for Partners, and applying filters resets the page. Late reads cannot overwrite a newer query. Loading, failed, empty and previous data remain distinct.
+- Returning focus/visibility and completed mutations refresh mounted Partners resources. Only connecting/detaching/processing/pending lists use bounded polling: at most six 15-second attempts, paused while hidden. No permanent polling or synthetic traffic is introduced.
+- Demonstrations on the public landing are local examples. They never contact Telegram or financial APIs. Every product retains a real configured entry link; missing configuration has a readable fallback.

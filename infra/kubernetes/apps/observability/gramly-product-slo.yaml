@@ -1,0 +1,117 @@
+apiVersion: monitoring.coreos.com/v1
+kind: PrometheusRule
+metadata:
+  name: gramly-product-slo
+  namespace: observability
+  labels: {release: kube-prometheus-stack, app.kubernetes.io/part-of: gramly-platform}
+spec:
+  groups:
+    - name: gramly.products.slo
+      rules:
+        - record: gramly:response_bucket:rate5m
+          expr: sum by(le)(rate(welcome_webhook_duration_seconds_bucket{namespace="gramly-welcome"}[5m]))
+          labels: {product: hello, role: webhook}
+        - record: gramly:response_bucket:rate5m
+          expr: sum by(le)(rate(partners_webhook_duration_seconds_bucket{namespace="gramly-partners"}[5m]))
+          labels: {product: partners, role: webhook}
+        - record: gramly:response_bucket:rate5m
+          expr: sum by(le)(rate(welcome_owner_response_latency_seconds_bucket{namespace="gramly-welcome"}[5m]))
+          labels: {product: hello, role: owner}
+        - record: gramly:response_bucket:rate5m
+          expr: sum by(le)(rate(partners_owner_response_latency_seconds_bucket{namespace="gramly-partners"}[5m]))
+          labels: {product: partners, role: owner}
+        - record: gramly:response_bucket:rate5m
+          expr: sum by(le)(rate(welcome_urgent_schedule_lag_seconds_bucket{namespace="gramly-welcome"}[5m]))
+          labels: {product: hello, role: urgent}
+        - record: gramly:response_bucket:rate5m
+          expr: sum by(le)(rate(partners_delivery_schedule_lag_seconds_bucket{namespace="gramly-partners"}[5m]))
+          labels: {product: partners, role: urgent}
+        - record: gramly:response_samples:increase5m
+          expr: sum(increase(welcome_webhook_duration_seconds_count{namespace="gramly-welcome"}[5m]))
+          labels: {product: hello, role: webhook}
+        - record: gramly:response_samples:increase5m
+          expr: sum(increase(partners_webhook_duration_seconds_count{namespace="gramly-partners"}[5m]))
+          labels: {product: partners, role: webhook}
+        - record: gramly:response_samples:increase5m
+          expr: sum(increase(welcome_owner_response_latency_seconds_count{namespace="gramly-welcome"}[5m]))
+          labels: {product: hello, role: owner}
+        - record: gramly:response_samples:increase5m
+          expr: sum(increase(partners_owner_response_latency_seconds_count{namespace="gramly-partners"}[5m]))
+          labels: {product: partners, role: owner}
+        - record: gramly:response_samples:increase5m
+          expr: sum(increase(welcome_urgent_schedule_lag_seconds_count{namespace="gramly-welcome"}[5m]))
+          labels: {product: hello, role: urgent}
+        - record: gramly:response_samples:increase5m
+          expr: sum(increase(partners_delivery_schedule_lag_seconds_count{namespace="gramly-partners"}[5m]))
+          labels: {product: partners, role: urgent}
+        - record: gramly:response_latency_seconds:p95
+          expr: histogram_quantile(0.95, gramly:response_bucket:rate5m)
+        - record: gramly:response_latency_seconds:p99
+          expr: histogram_quantile(0.99, gramly:response_bucket:rate5m)
+        - record: gramly:diagnostics_age_seconds
+          expr: time() - min(welcome_queue_metrics_updated_seconds{namespace="gramly-welcome",kind="active"})
+          labels: {product: hello}
+        - record: gramly:diagnostics_age_seconds
+          expr: time() - min(partners_queue_metrics_updated_seconds{namespace="gramly-partners"})
+          labels: {product: partners}
+        - record: gramly:queue_age_seconds
+          expr: max by(queue)(welcome_oldest_pending_age_seconds{namespace="gramly-welcome"})
+          labels: {product: hello}
+        - record: gramly:queue_age_seconds
+          expr: max by(queue)(partners_oldest_pending_age_seconds{namespace="gramly-partners"})
+          labels: {product: partners}
+        - alert: GramlyProductWebhookP95Slow
+          expr: gramly:response_latency_seconds:p95{role="webhook"} > 0.1
+          for: 10m
+          labels: {severity: warning}
+          annotations: {summary: "{{ $labels.product }} webhook p95 exceeds 100ms"}
+        - alert: GramlyProductWebhookP99Slow
+          expr: gramly:response_latency_seconds:p99{role="webhook"} >= 0.25
+          for: 10m
+          labels: {severity: critical}
+          annotations: {summary: "{{ $labels.product }} webhook p99 is not below 250ms"}
+        - alert: GramlyProductOwnerP95Slow
+          expr: gramly:response_latency_seconds:p95{role="owner"} > 2
+          for: 5m
+          labels: {severity: critical}
+          annotations: {summary: "{{ $labels.product }} owner p95 exceeds two seconds"}
+        - alert: GramlyProductOwnerP99Slow
+          expr: gramly:response_latency_seconds:p99{role="owner"} > 5
+          for: 5m
+          labels: {severity: critical}
+          annotations: {summary: "{{ $labels.product }} owner p99 exceeds five seconds"}
+        - alert: GramlyProductUrgentP95Slow
+          expr: gramly:response_latency_seconds:p95{role="urgent"} > 5
+          for: 5m
+          labels: {severity: critical}
+          annotations: {summary: "{{ $labels.product }} urgent p95 exceeds five seconds"}
+        - alert: GramlyProductUrgentP99Slow
+          expr: gramly:response_latency_seconds:p99{role="urgent"} > 15
+          for: 5m
+          labels: {severity: critical}
+          annotations: {summary: "{{ $labels.product }} urgent p99 exceeds fifteen seconds"}
+        - alert: GramlyProductDiagnosticsStale
+          expr: gramly:diagnostics_age_seconds > 600
+          for: 1m
+          labels: {severity: warning}
+          annotations: {summary: "{{ $labels.product }} active diagnostics are stale"}
+        - alert: GramlyPartnersLoopStalled
+          expr: time() - partners_worker_loop_heartbeat_seconds{namespace="gramly-partners"} > 150
+          for: 1m
+          labels: {severity: critical, product: partners}
+          annotations: {summary: "Partners {{ $labels.role }} loop on {{ $labels.pod }} stopped progressing"}
+        - alert: GramlyPartnersOwnerLoopMissing
+          expr: up{namespace="gramly-partners",job="gramly-partners-worker"} == 1 unless on(namespace,pod) partners_worker_loop_heartbeat_seconds{namespace="gramly-partners",role="owner"}
+          for: 5m
+          labels: {severity: critical, product: partners, role: owner}
+          annotations: {summary: "A Partners worker has no owner loop heartbeat"}
+        - alert: GramlyHelloOwnerLoopMissing
+          expr: up{namespace="gramly-welcome",job=~".*worker-owner.*"} == 1 unless on(namespace,pod) welcome_owner_loop_heartbeat_seconds{namespace="gramly-welcome"}
+          for: 5m
+          labels: {severity: critical, product: hello, role: owner}
+          annotations: {summary: "A Hello worker has no owner loop heartbeat"}
+        - alert: GramlyProductWorkerScrapeMissing
+          expr: up{namespace=~"gramly-welcome|gramly-partners",job=~".*worker.*"} == 0
+          for: 2m
+          labels: {severity: critical}
+          annotations: {summary: "Worker metrics are unavailable on {{ $labels.pod }}"}

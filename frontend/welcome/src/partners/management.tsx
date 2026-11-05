@@ -1,3 +1,5 @@
+import {RecordFilters} from "./record-filters";
+import {useUrlState,updateUrl} from "../url-state";
 import React, { useState } from "react";
 import { Button, Card } from "@santi020k/lumen-react";
 import { AdminMetricCard, AdminSectionPanel } from "../admin-ui";
@@ -57,7 +59,7 @@ export const managementPanels: Array<[ManagementPanelName, string | string[]]> =
   ];
 function Overview({ scope, mode }: ManagementProps) {
   const r = useResource<Summary>(`/summary?mode=${mode}`, scope);
-  return r.busy ? (
+  return r.busy&&!r.data ? (
     <Loading />
   ) : r.error ? (
     <ErrorNotice error={r.error} retry={r.reload} />
@@ -134,14 +136,19 @@ function Records({
     Продажи: "sales",
     Выплаты: "payouts",
   }[panel];
-  const [page, setPage] = useState(1),
+  const [page, setPage] = useUrlState<number>(`partners_${path}_page`,1),
+    [q] = useUrlState<string>(`partners_${path}_q`,""),
+    [status] = useUrlState<string>(`partners_${path}_status`,"all"),
+    [from] = useUrlState<string>(`partners_${path}_from`,""),
+    [to] = useUrlState<string>(`partners_${path}_to`,""),
     [payout, setPayout] = useState<Payout | null>(null),
     [action, setAction] = useState("approve"),
     [reason, setReason] = useState("");
   const mutation = useMutation(scope);
   const r = useResource<Page<Owner | Bot | Sale | Payout>>(
-    `/${path}?page=${page}&mode=${mode}`,
+    `/${path}?${new URLSearchParams({page:String(page),mode,q,status,...(from?{date_from:from}:{}),...(to?{date_to:to}:{})})}`,
     scope,
+    path==="bots"||path==="payouts",
   );
   return (
     <>
@@ -151,8 +158,10 @@ function Records({
           Обновить
         </Button>
       </div>
+      <RecordFilters key={path+q+status+from+to} path={path} selection={{q,status,from,to}} />
+      {r.data&&<p className="partners-record-count" role="status">Найдено: {r.data.total}{r.busy?" · обновляем…":""}</p>}
       {r.error && <ErrorNotice error={r.error} retry={r.reload} />}{" "}
-      {r.busy ? (
+      {r.busy&&!r.data ? (
         <Loading />
       ) : (
         r.data && (
@@ -528,7 +537,7 @@ function FAQEditor({
       >
         Добавить вопрос
       </Button>
-      {r.busy ? (
+      {r.busy&&!r.data ? (
         <Loading />
       ) : r.error ? (
         <ErrorNotice error={r.error} retry={r.reload} />
@@ -629,65 +638,6 @@ function FAQEditor({
         </form>
       )}
     </>
-  );
-}
-
-function MockSale({ scope }: ManagementProps) {
-  const mutation = useMutation(scope),
-    [form, setForm] = useState({
-      bot_id: "",
-      buyer_telegram_id: "",
-      gross_usd: "",
-      gateway_fee_usd: "0.00",
-    });
-  return (
-    <details className="partners-faq">
-      <summary>Создать тестовую продажу</summary>
-      <form
-        noValidate
-        className="partners-admin-form"
-        onSubmit={async (e) => {
-          e.preventDefault();
-          if (
-            !Number(form.bot_id) ||
-            !Number(form.buyer_telegram_id) ||
-            !/^\d+(\.\d{1,2})?$/.test(form.gross_usd) ||
-            !/^\d+(\.\d{1,2})?$/.test(form.gateway_fee_usd)
-          )
-            return;
-          await mutation.run("/mock/sales", {
-            ...form,
-            bot_id: Number(form.bot_id),
-            buyer_telegram_id: Number(form.buyer_telegram_id),
-          });
-        }}
-      >
-        <p>
-          Синтетические запуск и оплата. Не подтверждает реальный платёж и не
-          создаёт реального заработка.
-        </p>
-        {Object.entries({
-          bot_id: "ID подключённого бота",
-          buyer_telegram_id: "Telegram ID тестового покупателя",
-          gross_usd: "Сумма покупки, USD",
-          gateway_fee_usd: "Комиссия, USD",
-        }).map(([key, label]) => (
-          <label key={key}>
-            {label}
-            <input
-              inputMode="decimal"
-              value={form[key as keyof typeof form]}
-              onChange={(e) => setForm({ ...form, [key]: e.target.value })}
-            />
-          </label>
-        ))}
-        {mutation.error && <ErrorNotice error={mutation.error} />}
-        <p role="status">{mutation.success}</p>
-        <Button type="submit" loading={mutation.busy}>
-          Создать тестовую продажу
-        </Button>
-      </form>
-    </details>
   );
 }
 
@@ -833,9 +783,7 @@ export function ManagementPanel({
   ) : (
     <>
       <Records key={`${props.scope}:${panel}:${props.mode}`} {...props} panel={panel} />
-      {panel === "Продажи" &&
-        props.mode === "test" &&
-        props.access.is_super_admin && <MockSale {...props} />}
+
     </>
   );
 }

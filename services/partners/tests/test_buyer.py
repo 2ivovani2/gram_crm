@@ -43,7 +43,7 @@ async def store():
     if parts.path != "/gramly_partners_buyer_test":
         pytest.skip("Buyer destructive fixture requires gramly_partners_buyer_test")
     assert parts.hostname in {"127.0.0.1", "localhost", "postgres"}
-    assert parts.port in ({5432} if parts.hostname == "postgres" else {55439})
+    assert parts.port == 5432 if parts.hostname == "postgres" else parts.port is not None and 0 < parts.port < 65536
     settings = Settings(database_url=url, interface_bot_token="fake-central-merchant",
         token_encryption_keys=json.dumps({"1": Fernet.generate_key().decode()}),
         payment_environment="live", stars_enabled=True, crypto_pay_enabled=True,

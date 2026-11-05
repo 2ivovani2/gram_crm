@@ -74,5 +74,23 @@ jobs:
       - name: Verify standalone runtime image builds without publishing
         env: {DOCKER_HOST: "tcp://172.17.0.1:2377", DOCKER_BUILDKIT: "0"}
         run: |
-          docker build --memory=768m --file services/partners/Dockerfile .
-          docker build --memory=512m --file ops/partners/recovery/Dockerfile ops/partners/recovery
+          python - <<'PYTHON'
+          from pathlib import Path
+          lines = Path("services/partners/Dockerfile").read_text().splitlines()
+          arg = "ARG PARTNERS_OWNER_UI_ENABLED=true"
+          env = "ENV PARTNERS_OWNER_UI_ENABLED=${PARTNERS_OWNER_UI_ENABLED}"
+          assert lines.count(arg) == lines.count(env) == 1 and lines.index(arg) < lines.index(env)
+          PYTHON
+          cp services/partners/Dockerfile services/partners/Dockerfile.ci-standard
+          cp services/partners/Dockerfile services/partners/Dockerfile.ci-bridge
+          trap 'rm -f services/partners/Dockerfile.ci-standard services/partners/Dockerfile.ci-bridge' EXIT
+          cat >> services/partners/Dockerfile.ci-standard <<'DOCKERFILE'
+          RUN python -c "import os; assert os.environ['PARTNERS_OWNER_UI_ENABLED'] == 'true'"
+          DOCKERFILE
+          cat >> services/partners/Dockerfile.ci-bridge <<'DOCKERFILE'
+          ENV PARTNERS_OWNER_UI_ENABLED=false
+          RUN python -c "import os; assert os.environ['PARTNERS_OWNER_UI_ENABLED'] == 'false'"
+          DOCKERFILE
+          docker build --memory=768m --cpu-period=100000 --cpu-quota=100000 --file services/partners/Dockerfile.ci-standard .
+          docker build --memory=768m --cpu-period=100000 --cpu-quota=100000 --file services/partners/Dockerfile.ci-bridge .
+          docker build --memory=512m --cpu-period=100000 --cpu-quota=100000 --file ops/partners/recovery/Dockerfile ops/partners/recovery

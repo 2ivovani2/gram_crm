@@ -201,22 +201,24 @@ async def compile_preview_operations(
 
 async def _legacy_welcome_flow(session: AsyncSession, bot: ManagedBot) -> tuple[ContentFlow, ContentFlowVersion] | None:
     """New legacy-only greetings enter the same operation queue; old jobs stay untouched."""
+    await session.execute(select(ManagedBot.id).where(ManagedBot.id == bot.id).with_for_update(read=True))
+    # Serialize lazy adoption without upgrading the shared ownership fence.
+    await session.execute(text("SELECT pg_advisory_xact_lock(hashtextextended(:key,0))"),
+                          {"key": f"legacy-welcome:{bot.id}"})
+    existing = (await session.execute(select(ContentFlow, ContentFlowVersion)
+        .join(ContentFlowVersion, ContentFlowVersion.flow_id == ContentFlow.id)
+        .where(ContentFlow.bot_id == bot.id, ContentFlow.kind == "welcome",
+               ContentFlow.is_active.is_(True), ContentFlow.assignment_mode == "all",
+               ContentFlow.setup_request_id.is_(None), ContentFlowVersion.legacy_version_id.is_not(None),
+               ContentFlowVersion.status == "published").limit(1))).one_or_none()
+    if existing is not None:
+        return existing[0], existing[1]
     if await session.scalar(select(ContentFlow.id).where(ContentFlow.bot_id == bot.id,
             ContentFlow.kind == "welcome", ContentFlow.setup_request_id.is_(None)).limit(1)) is not None:
         return None
     legacy = await session.scalar(select(WelcomeMessageVersion).where(
         WelcomeMessageVersion.bot_id == bot.id, WelcomeMessageVersion.is_active.is_(True)))
     if legacy is None:
-        return None
-    await session.execute(select(ManagedBot.id).where(ManagedBot.id == bot.id).with_for_update(key_share=True))
-    existing = (await session.execute(select(ContentFlow, ContentFlowVersion)
-        .join(ContentFlowVersion, ContentFlowVersion.flow_id == ContentFlow.id)
-        .where(ContentFlow.bot_id == bot.id, ContentFlow.kind == "welcome",
-               ContentFlow.is_active.is_(True), ContentFlowVersion.status == "published").limit(1))).one_or_none()
-    if existing is not None:
-        return existing[0], existing[1]
-    if await session.scalar(select(ContentFlow.id).where(ContentFlow.bot_id == bot.id,
-            ContentFlow.kind == "welcome", ContentFlow.setup_request_id.is_(None)).limit(1)) is not None:
         return None
     flow = ContentFlow(bot_id=bot.id, name="Приветствие", kind="welcome", assignment_mode="all", is_active=True)
     session.add(flow)

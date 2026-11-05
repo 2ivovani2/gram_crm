@@ -54,7 +54,7 @@ const pageOf = (items) => ({
   page: 1,
   page_size: 25,
 });
-async function setup(page, { theme = "dark", routeOverride, session } = {}) {
+async function setup(page, { theme = "dark", routeOverride, session, expectGate = false } = {}) {
   await page.route("https://fonts.googleapis.com/**", (r) =>
     r.fulfill({ contentType: "text/css", body: "" }),
   );
@@ -96,6 +96,7 @@ async function setup(page, { theme = "dark", routeOverride, session } = {}) {
         ledger_mode: "test",
         ...session,
       };
+    else if (path === "/required-channel" || path === "/required-channel/check") json = {allowed:true,title:"Gramly",url:"https://t.me/gramly_news",temporarily_unavailable:false};
     else if (path === "/bots") json = { items: [bot] };
     else if (path === "/dashboard") json = dashboard;
     else if (path === "/programs")
@@ -153,7 +154,7 @@ async function setup(page, { theme = "dark", routeOverride, session } = {}) {
   await page.goto(`${origin}/partners.html`);
   await expect(
     page.getByRole("heading", {
-      name: "Привет, Александр!",
+      name: expectGate ? "Подпишитесь на новости Gramly" : "Привет, Александр!",
       exact: true,
     }),
   ).toBeVisible();

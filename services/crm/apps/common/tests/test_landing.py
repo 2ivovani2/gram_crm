@@ -141,7 +141,7 @@ def test_landing_explains_wallet_funding_and_real_access_terms(client):
     assert "Выберите доступ" in content and "Подтвердите списание" in content
     assert "30, 90, 180 или 360 дней" in content
     assert "Точную сумму списания в USDT" in content
-    assert "партнёрский баланс в RUB" in content
+    assert "Баланс услуг Hello, реферальные начисления Hello и баланс Partners учитываются отдельно." in content
     assert "оплаченный срок доступа сохранится" in content
     assert "раз в час, не дольше 72 часов" in content
     assert "Пополнение само по себе не покупает доступ" in content
@@ -151,16 +151,21 @@ def test_landing_explains_wallet_funding_and_real_access_terms(client):
     assert "Открыть подписку" not in content
 
 
-def test_landing_keeps_two_animated_mascots_and_current_message_limits(client):
+def test_landing_keeps_two_cubigator_mascots_and_current_message_limits(client):
     content = client.get(reverse("landing")).content.decode()
     assert content.count("data-brand-stage") == 2
-    assert content.count("data-mascot-animation") == 2
-    assert content.count("brand/crocosaurus-wave.json") == 2
-    assert "Встречайте <br>новых читателей" in content
+    assert content.count("brand/cubigator-wave.png") == 2
+    assert content.count("Cubigator — маскот Gramly") == 2
+    assert "crocosaurus" not in content
+    assert "data-mascot-animation" not in content
+    assert "Встречайте <br>новых читателей." in content
     assert "до 20 на Business и Business+" in content
     assert "до 10 на Business" not in content
-    assert 'data-component="hero-with-cards"' in content
-    assert content.count("data-hero-card") == 3
+    assert 'class="m-hero"' in content
+    assert 'data-partners-preview' in content
+    assert 'data-ecosystem-demo' not in content
+    assert content.count('role="tab"') == 3
+    assert content.index('id="view"') < content.index('id="partners"')
 
 
 @override_settings(GRAMLY_PARTNERS_BOT_USERNAME="@gramly_partners_test_bot")

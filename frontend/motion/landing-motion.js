@@ -26,7 +26,7 @@ function initMeasuredBeam(scene) {
   const svg = scene?.querySelector("[data-beam-svg]");
   const from = scene?.querySelector("[data-beam-from] > span");
   const to = scene?.querySelector("[data-beam-to] > span");
-  if (!svg || !from || !to) return () => {};
+  if (!svg || !from || !to) return { refresh: () => {}, destroy: () => {} };
   const measure = () => {
     const box = scene.getBoundingClientRect();
     const start = from.getBoundingClientRect();
@@ -50,67 +50,13 @@ function initMeasuredBeam(scene) {
   const resize = new ResizeObserver(measure);
   [scene, from, to].forEach((node) => resize.observe(node));
   measure();
-  return () => resize.disconnect();
-}
-
-// Each Telegram sticker owns its player: a hidden footer never keeps the hero running.
-function initSticker(scene, preference) {
-  const art = scene.querySelector("[data-mascot-art]");
-  const poster = scene.querySelector("[data-mascot-poster]");
-  const canvas = scene.querySelector("[data-mascot-animation]");
-  if (!art || !poster || !canvas) return () => {};
-  let player, request;
-  let loading = false, visible = false, disposed = false, generation = 0;
-  const showPoster = () => { canvas.hidden = true; poster.hidden = false; };
-  const sync = () => {
-    if (player) visible && !document.hidden && !preference.matches ? player.play() : player.pause();
-    else if (visible && !document.hidden && !preference.matches) void loadSticker();
-  };
-  const loadSticker = async () => {
-    if (loading || disposed) return;
-    loading = true;
-    const attempt = generation;
-    request = new AbortController();
-    try {
-      const [module, response] = await Promise.all([
-        import("lottie-web/build/player/lottie_light.js"),
-        fetch(art.dataset.animationSrc, { signal: request.signal, credentials: "omit" }),
-      ]);
-      if (!response.ok) throw new Error("Mascot unavailable");
-      const animationData = await response.json();
-      if (disposed || attempt !== generation || preference.matches) return;
-      player = module.default.loadAnimation({ container: canvas, renderer: "svg", loop: true,
-        autoplay: false, animationData, rendererSettings: { progressiveLoad: true } });
-      player.addEventListener("DOMLoaded", () => {
-        if (disposed || attempt !== generation || preference.matches) return;
-        canvas.hidden = false; poster.hidden = true; sync();
-      });
-      player.addEventListener("data_failed", showPoster);
-    } catch {
-      if (attempt === generation) showPoster();
-    }
-    // One attempt per preference generation; failed assets leave the visible poster.
-  };
-  const reset = () => {
-    generation += 1; request?.abort(); player?.destroy(); player = null;
-    loading = false; showPoster(); sync();
-  };
-  const observer = new IntersectionObserver(([entry]) => { visible = entry.isIntersecting; sync(); });
-  observer.observe(scene);
-  document.addEventListener("visibilitychange", sync);
-  preference.addEventListener("change", reset);
-  return () => {
-    disposed = true; generation += 1; request?.abort(); player?.destroy(); observer.disconnect();
-    document.removeEventListener("visibilitychange", sync);
-    preference.removeEventListener("change", reset);
-  };
+  return { refresh: measure, destroy: () => resize.disconnect() };
 }
 
 export function initLandingMotion() {
   const preference = matchMedia("(prefers-reduced-motion: reduce)");
-  const cleanupStickers = [...document.querySelectorAll("[data-brand-stage]")].map((scene) => initSticker(scene, preference));
   const beamScenes = [...document.querySelectorAll("[data-beam-scene]")];
-  const cleanupBeams = beamScenes.map(initMeasuredBeam);
+  const beams = beamScenes.map(initMeasuredBeam);
   const sync = () => beamScenes.forEach((node) => node.classList.toggle("is-visible", node.dataset.visible === "true" && !document.hidden && !preference.matches));
   const beamVisibility = new IntersectionObserver((entries) => {
     entries.forEach((entry) => { entry.target.dataset.visible = String(entry.isIntersecting); }); sync();
@@ -118,11 +64,12 @@ export function initLandingMotion() {
   beamScenes.forEach((node) => beamVisibility.observe(node));
   let context;
   const mount = () => {
-    context?.revert(); sync();
+    context?.revert(); beams.forEach((beam) => beam.refresh()); sync();
     if (preference.matches) return;
     context = gsap.context(() => {
       gsap.from("[data-hero-line]", { y: 38, opacity: 0, duration: .95, stagger: .12, ease: "power4.out" });
-      gsap.from("[data-hero-card]", { y: 45, opacity: 0, duration: .65, stagger: .12, ease: "power3.out" });
+      gsap.from("[data-hero-card]", { y: 45, opacity: 0, duration: .65, stagger: .12, ease: "power3.out",
+        onComplete: () => beams.forEach((beam) => beam.refresh()) });
       gsap.utils.toArray("[data-reveal]").forEach((element) => {
         if (element.closest("[data-reveal-group]")) return;
         gsap.from(element, { y: element.matches(".m-workbench") ? 45 : 26,
@@ -156,8 +103,7 @@ export function initLandingMotion() {
   document.addEventListener("visibilitychange", sync);
   preference.addEventListener("change", mount);
   return () => {
-    cleanupStickers.forEach((cleanup) => cleanup());
-    context?.revert(); cleanupBeams.forEach((cleanup) => cleanup()); beamVisibility.disconnect();
+    context?.revert(); beams.forEach((beam) => beam.destroy()); beamVisibility.disconnect();
     document.removeEventListener("visibilitychange", sync);
     preference.removeEventListener("change", mount);
   };

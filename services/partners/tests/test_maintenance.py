@@ -394,4 +394,4 @@ async def test_route_commits_summary_and_cold_error_backoff(maintenance_db, stat
     assert response.headers["Retry-After"] == "2"
     async with maintenance_db() as session:
         row = await session.get(ReportSnapshot, "dashboard:1:True")
-        assert row is not None and row.payload is None and row.retry_after > datetime.now(UTC)
+        assert row is not None and row.payload is None and row.retry_after > NOW

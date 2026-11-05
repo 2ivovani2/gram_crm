@@ -3,7 +3,7 @@
 
 body.gramly-home {
   --paper: #f0eee4; --white: #fafaf4; --ink: #070908; --surface: #111411;
-  --lime: #ddf45b; --cyan: #55cfe8; --muted: #647061; --line: #d8dccf;
+  --lime: #ddf45b; --cyan: #55cfe8; --muted: #606b5d; --line: #d8dccf;
   --curve: cubic-bezier(.22,.8,.22,1); --section: clamp(80px,9vw,136px);
   background: var(--paper); color: var(--ink); overflow-x: clip; font-size: 15px;
 }
@@ -514,3 +514,36 @@ html:has(.gramly-home)::-webkit-scrollbar-thumb:active, .gramly-home ::-webkit-s
 .m-partners-console__strip { display:flex; flex-wrap:wrap; gap:16px; padding-top:16px; border-top:1px solid #ffffff20; font-size:10px; color:#cab9eb; }
 .m-partners-console figcaption { padding:16px 22px; border-top:1px solid #ffffff16; color:#cab9eb; font-size:10px; line-height:1.6; }
 @media(max-width:600px) { .m-partners-console__layout { grid-template-columns:1fr; } .m-partners-console__nav { display:none; } .m-partners-console__body { padding:22px; } .m-chip--partners { white-space:normal; line-height:1.6; } }
+
+/* Partners extends the existing Hello/View story;21st Arc Tabs uses a measured shared selection. */
+.gramly-home :is(h1,h2,h3) { letter-spacing: -.04em; }
+.m-hero h1 { letter-spacing: -.04em; }
+.m-hero-signal { position:absolute; inset:0; width:100%; height:100%; overflow:visible; pointer-events:none; z-index:1; }
+.m-hero-signal__track { stroke:#91a469; stroke-width:1.25; fill:none; }
+.m-hero-signal [data-beam-pulse] { stroke:#627f25; fill:none; animation-iteration-count:2; animation-duration:2.2s; }
+.m-product-chapter--partners { padding:clamp(26px,4vw,56px); gap:clamp(30px,5vw,72px); }
+.m-product-chapter--partners h2 { font-size:clamp(34px,3.8vw,52px); margin:22px 0; }
+.m-product-chapter--partners .m-product-copy > p { max-width:32ch; }
+.m-product-chapter--partners .m-action { margin-top:26px; }
+.m-partners-console { border-radius:16px; box-shadow:0 20px 45px #2d17482b; }
+.m-partners-console header { padding:20px 22px; }
+.m-partners-tabs { display:flex; position:relative; isolation:isolate; margin:16px 20px 0; padding:4px; background:#ffffff0a; border-radius:10px; }
+.m-partners-tabs button { flex:1; min-width:0; min-height:44px; padding:10px 8px; border:0; border-radius:7px; background:transparent; color:#cab9eb; font:500 12px/1.4 var(--g-body); z-index:1; transition:color .2s; }
+.m-partners-tabs button:hover { color:#fff; }
+.m-partners-tabs button[aria-selected=true] { color:#fff; background:#44305f; }
+.m-partners-tabs.is-enhanced button[aria-selected=true] { background:transparent; }
+.m-partners-tabs__selection { position:absolute; top:4px; left:0; height:calc(100% - 8px); width:0; border-radius:7px; background:#44305f; z-index:0; }
+.m-partners-preview__panels { min-height:284px; padding:22px; }
+.m-partners-preview__panels > [role=tabpanel] { min-height:240px; outline-offset:4px; border-radius:8px; }
+.m-partners-console__balance strong { font-size:44px; margin:12px 0; }
+.m-partners-console__balance p > span { padding:0 8px; color:#6d5796; }
+.m-partners-console__period { margin-top:26px; }
+.m-partners-console__empty { min-height:90px; }
+.m-partners-console figcaption { padding:13px 22px; }
+.m-partners-preview__heading > svg { width:32px; height:32px; stroke:#cbb6fb; stroke-width:1.5; stroke-linecap:round; stroke-linejoin:round; fill:none; }
+.m-partners-preview__heading h3 { font-size:25px; line-height:1.2; margin:18px 0 12px; color:#f8f5ff; }
+.m-partners-preview__heading p { margin:0; font-size:13px; line-height:1.7; color:#cab9eb; }
+.m-partners-preview__row { display:flex; justify-content:space-between; align-items:center; gap:16px; border-top:1px solid #ffffff20; padding-top:18px; margin-top:25px; font-size:12px; line-height:1.5; }
+.m-partners-preview__row small { display:block; margin-top:5px; color:#cab9eb; font-size:10px; }
+.m-partners-preview__row > span:last-child { color:#cab9eb; font-size:10px; text-align:right; }
+@media(max-width:600px) { .m-product-chapter--partners { padding:26px 20px; gap:28px; } .m-product-chapter--partners h2 { font-size:36px; } .m-partners-console header { padding:18px; } .m-partners-console__badge { font-size:9px; padding:5px 6px; } .m-partners-tabs { margin-inline:14px; } .m-partners-preview__panels { padding:22px 18px; min-height:284px; } .m-partners-tabs button { font-size:11px; } .m-partners-console figcaption { padding:13px 18px; } }

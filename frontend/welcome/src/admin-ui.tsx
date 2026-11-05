@@ -15,7 +15,7 @@ export function AdminShell({items,active,onNavigate,busy,children}:{items:AdminN
       <nav aria-label="Разделы администрирования">{items.map(item=><React.Fragment key={item.name}>{item.group&&<span className="admin-nav-group">{item.group}</span>}<button className={active===item.name?"active":""} onClick={()=>onNavigate(item.name)} aria-current={active===item.name?"page":undefined} title={compact?item.label:undefined}>{item.icon}<b>{item.label}</b><small>{item.hint}</small><span className="studio-nav-indicator" aria-hidden="true"/></button></React.Fragment>)}</nav>
       <footer className="studio-identity"><span aria-hidden="true">G</span><div><strong>Команда Gramly</strong><small>Защищённый вход · SSO</small></div><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 7 3v6c0 4-4 7-7 9-3-2-7-5-7-9V6l7-3Z"/><path d="m8 12 3 3 5-6"/></svg></footer>
     </aside>
-    <main id="admin-workspace"><div className="studio-topbar"><div><span>Рабочее пространство</span><i aria-hidden="true">/</i><strong>{current?.label}</strong></div><span className="studio-access"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M5 9V6a5 5 0 0 1 10 0v3M4 9h12v9H4z"/></svg>Доступ по роли</span></div><div className="studio-route" key={active}>{children}</div></main>
+    <main id="admin-workspace"><div className="studio-topbar"><div><span>Рабочее пространство</span><i aria-hidden="true">/</i><strong>{current?.label}</strong></div><a className="studio-help-link" href="https://t.me/gramlymanager" target="_blank" rel="noreferrer">Поддержка ↗</a></div><div className="studio-route" key={active}>{children}</div></main>
   </div>;
 }
 

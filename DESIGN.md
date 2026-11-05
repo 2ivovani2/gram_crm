@@ -46,7 +46,7 @@ Gramly helps a channel owner welcome a new Telegram participant. Every screen sh
 
 ## October 2026 refresh
 
-The landing uses the approved animated Crocosaurus mascot, a strong typographic opening and distinct product accents: lime for Hello, cyan for View. Working interfaces use opaque surfaces and restrained 160–240 ms feedback. Admin and Mini App styles are scoped separately; shared palette tokens live in `frontend/welcome/src/gramly-theme.css`.
+The landing uses the approved Cubigator mascot, a strong typographic opening and distinct product accents: lime for Hello, cyan for View. Working interfaces use opaque surfaces and restrained 160–240 ms feedback. Admin and Mini App styles are scoped separately; shared palette tokens live in `frontend/welcome/src/gramly-theme.css`.
 
 The Mini App follows Telegram's theme, including theme changes while open. Graphs use bars for daily volume, stacked bars for outcomes and lines with thresholds for technical latency. Different units have separate scales. The five activation steps describe current owner status, not measured conversion.
 
@@ -68,7 +68,7 @@ Motion sources inspected through21st include Animated Beam, Bento/Spotlight, Tim
 
 ## Mascot and product composition · 27 October 2026
 
-The public landing uses an asymmetric opening: outcome-led copy on the left, a large animated Crocosaurus and a fan of three genuine product examples on the right. The character is a Telegram sticker, never a CSS drawing or replacement illustration. It also animates in the closing section in a reserved square, without clipping or overlapping actions. Each instance loads only when visible, pauses off-screen/hidden and falls back to its poster on errors or reduced motion.
+The current landing uses the existing `brand/cubigator-wave.png` in exactly two reserved square placements. Both images render on the server and retain their proportions at every breakpoint. The previous Crocosaurus Lottie layer has been removed; mascot rendering does not depend on JavaScript or motion.
 
 Hello and View have separate full-width chapters: Hello pairs the chain sample with an interactive message; View pairs its data explanation with a report. The established join-to-message beam joins the product story to the workflow. Pricing, all14 Academy lessons, balance terms and FAQ keep their behavior. The final scene offers distinct Hello and View actions. Existing paper/ink/lime/cyan, Manrope/Onest and server rendering remain canonical.
 
@@ -81,10 +81,19 @@ Use the existing Telegram-native premium icon set with one semantic heading icon
 
 ## GramlyPartners · 2 November 2026
 
-Partners is a separate, mock-only partner cabinet. The approved direction is reference-led: a prominent balance and payout action, a large period chart and minimal forms. A compact today strip precedes the graph; bot/date filters open an explicit Apply/Cancel dialog. Sales, bots and payout history use quiet rows. Preserve exact cents, no-data states, draft input, revision conflicts and request idempotency.
+Partners is a separate partner cabinet with isolated real and test ledgers. The approved direction is reference-led: a prominent balance and payout action, a large period chart and minimal forms. A compact today strip precedes the graph; bot/date filters open an explicit Apply/Cancel dialog. Sales, bots and payout history use quiet rows. Preserve exact cents, no-data states, draft input, revision conflicts and request idempotency.
 
-Product-only violet tokens live in `frontend/welcome/src/partners/brand.css`: violet `#7c3aed`, its light-theme accessible variant `#6d28d9`, soft `#ede9fe` and ink `#171223`. Mini App semantic roles follow Telegram's live light/dark theme. Cubigator supports the greeting without displacing the balance. Keep mock money and the absence of real transfers explicit. No new frontend dependency is introduced.
+Product-only violet tokens live in `frontend/welcome/src/partners/brand.css`: violet `#7c3aed`, its light-theme accessible variant `#6d28d9`, soft `#ede9fe` and ink `#171223`. Mini App semantic roles follow Telegram's live light/dark theme. Cubigator supports the greeting without displacing the balance. Always identify test versus real money; never combine the two ledgers. No new frontend dependency is introduced.
 
-Hello-admin retains its existing light Shell, PageHeader, MetricCard and SectionPanel. Partners owns scoped adapters to the shell's public Lumen roles; its failure must leave Hello navigation usable. The landing adds one original, semantic cabinet demonstration with empty figures, closed-test copy and no invented sales or customer proof. Hello, View and all fourteen lessons remain intact.
+Hello-admin retains its existing light Shell, PageHeader, MetricCard and SectionPanel. Partners owns scoped adapters to the shell's public Lumen roles; its failure must leave Hello navigation usable. The landing demonstrates real product workflows with explicitly illustrative figures and no invented sales or customer proof. Hello, View and all fourteen lessons remain intact.
 
 21st public catalog pages and previews informed the composition: Balance Chart (`@ssychui`), Finance Bento (`@romanvasnev`) and Financial Dashboard (`@ravikatiyar162`). Catalog code was not installed and project source was not submitted to generation services. Existing Lumen and project components implement the result. Local 21st review, responsive screenshots and independent review provide design QA; staging and real Telegram remain release gates.
+
+
+## Living ecosystem · 4 November 2026
+
+The public opening presents Hello, Partners and View together, ordered by welcoming readers, developing bots and understanding results. A shared product workbench demonstrates one user-driven action per product: personalise a greeting, change a cabinet view, choose a report period. Examples are explicitly labelled and never send messages, accept payments or call production APIs. The compact design at 390/430px keeps all three product choices readable before the demonstration; it is not a scaled desktop screenshot. Cubigator, Onest/Manrope, lessons, existing prices and the Telegram entry points remain canonical.
+
+Stageshow's `static-card`, craft and framing references informed the hierarchy, realistic controls and responsive composition; existing semantic Django templates implement the demonstration. The inspected 21st table-12 reference informs the shared search/status/date toolbar and pagination. Existing 21st-adapted admin Shell/Status/Panel and Lumen controls remain the runtime owners. No kit, extra UI library or generation service is installed.
+
+Hello-admin uses grouped navigation and URL-owned section, list filter, page and owner/invoice detail state. Partners groups operations, content and settings, with a persistent real/test selector. Staff checkboxes and role badges are removed. All valid Hello-admin SSO administrators have equal Partners business capabilities; authentication, private proxy proof, origin checks, financial confirmation, audit and owner isolation remain mandatory. Existing member records and audit history are preserved outside the user interface.

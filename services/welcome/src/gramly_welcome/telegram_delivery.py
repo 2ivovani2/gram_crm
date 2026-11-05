@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import hashlib
-from collections import Counter
+from collections import Counter, OrderedDict
 from collections.abc import Awaitable, Callable
 from contextlib import AsyncExitStack
 from copy import deepcopy
@@ -174,9 +174,6 @@ class PremiumEmojiDeliveryResult:
         return self.requested > 0 and not self.preserved
 
 
-_premium_emoji_capability_cache: dict[str, bool] = {}
-
-
 def _custom_emoji_ids(entities: Any) -> list[str]:
     if not isinstance(entities, list):
         return []
@@ -210,19 +207,15 @@ def observe_custom_emoji_delivery(
         return PremiumEmojiDeliveryResult(message_ids=message_ids)
     preserved = Counter(requested_ids) <= Counter(_sent_custom_emoji_ids(messages))
     if preserved:
-        _premium_emoji_capability_cache[_bot_fingerprint(bot)] = True
         CUSTOM_EMOJI_PRESERVED.inc()
     else:
-        # Only cache a positively confirmed capability. A downgrade may be
-        # transient (or caused by Telegram configuration changing), so the next
-        # delivery must verify the actual response again.
-        _premium_emoji_capability_cache.pop(_bot_fingerprint(bot), None)
         CUSTOM_EMOJI_DOWNGRADED.inc()
     return PremiumEmojiDeliveryResult(len(requested_ids), preserved, message_ids)
 
 
 _NATIVE_STICKER_CACHE_TTL = 3600.0
-_native_sticker_cache: dict[tuple[str, str], tuple[float, str]] = {}
+_NATIVE_STICKER_CACHE_LIMIT = 2048
+_native_sticker_cache: OrderedDict[tuple[str, str], tuple[float, str]] = OrderedDict()
 
 
 def _bot_fingerprint(bot: Bot) -> str:
@@ -252,8 +245,13 @@ async def resolve_native_sticker(bot: Bot, raw_media: dict[str, Any]) -> str | N
         PREMIUM_MEDIA.labels("native", "incomplete").inc()
         return None
     cache_key = (_bot_fingerprint(bot), identity)
+    now = monotonic()
+    for key in tuple(_native_sticker_cache):
+        if _native_sticker_cache[key][0] <= now:
+            del _native_sticker_cache[key]
     cached = _native_sticker_cache.get(cache_key)
-    if cached is not None and cached[0] > monotonic():
+    if cached is not None and cached[0] > now:
+        _native_sticker_cache.move_to_end(cache_key)
         PREMIUM_MEDIA.labels("native", "cache_hit").inc()
         return cached[1]
     try:
@@ -277,6 +275,9 @@ async def resolve_native_sticker(bot: Bot, raw_media: dict[str, Any]) -> str | N
         monotonic() + _NATIVE_STICKER_CACHE_TTL,
         candidate.file_id,
     )
+    _native_sticker_cache.move_to_end(cache_key)
+    while len(_native_sticker_cache) > _NATIVE_STICKER_CACHE_LIMIT:
+        _native_sticker_cache.popitem(last=False)
     PREMIUM_MEDIA.labels("custom_emoji" if custom_emoji_id else "premium_sticker", "resolved").inc()
     return candidate.file_id
 

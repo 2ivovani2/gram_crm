@@ -3,6 +3,7 @@ import { createRoot } from "react-dom/client";
 import { Button, Card } from "@santi020k/lumen-react";
 import "@santi020k/lumen-react/styles/critical.css";
 import { loadTelegramSdk } from "../telegram-sdk";
+import {useUrlState,updateUrl} from "../url-state";
 import {
   Bot,
   LedgerMode,
@@ -632,14 +633,16 @@ function FAQPage() {
 }
 
 function OwnerCabinet({ session }: { session: Session }) {
-  const [screen, setScreen] = useState<Screen>("Главная"),
-    [botId, setBotId] = useState(""),
-    [from, setFrom] = useState(""),
-    [to, setTo] = useState(""),
-    [group, setGroup] = useState("day"),
-    [mode,setMode]=useState<LedgerMode>(session.ledger_mode),
+  useEffect(()=>{const tg=window.Telegram?.WebApp;const sync=()=>{document.documentElement.dataset.partnersTheme=tg?.colorScheme||"dark"};tg?.onEvent?.("themeChanged",sync);sync();return()=>tg?.offEvent?.("themeChanged",sync)},[]);
+  const [routeScreen, setScreen] = useUrlState<Screen>("screen","Главная"),
+    [botId, setBotId] = useUrlState<string>("bot_id",""),
+    [from, setFrom] = useUrlState<string>("date_from",""),
+    [to, setTo] = useUrlState<string>("date_to",""),
+    [group, setGroup] = useUrlState<string>("group","day"),
+    [mode,setMode]=useUrlState<LedgerMode>("mode",session.ledger_mode),
     [modeDraft,setModeDraft]=useState<LedgerMode>(session.ledger_mode),
     [modeOpen,setModeOpen]=useState(false);
+  const screen=screens.includes(routeScreen)||routeScreen==="Ещё"?routeScreen:"Главная";
   const periodInitialized = useRef(false),
     periodTouched = useRef(false);
   const initializePeriod = useCallback((period: Dashboard["period"]) => {
@@ -650,11 +653,11 @@ function OwnerCabinet({ session }: { session: Session }) {
       setTo(period.date_to);
     }
   }, []);
-  const bots = useResource<{ items: Bot[] }>("/bots");
+  const bots = useResource<{ items: Bot[] }>("/bots",false,true);
   const query = params({ bot_id: botId, date_from: from, date_to: to, group, mode });
   const filters = <ReportFilter selection={{botId, from, to, group}} bots={bots.data?.items || []} withGrouping={screen !== "Продажи"} onApply={next => {
     periodTouched.current = true;
-    setBotId(next.botId); setFrom(next.from); setTo(next.to); setGroup(next.group);
+    updateUrl({bot_id:next.botId,date_from:next.from,date_to:next.to,group:next.group});
   }}/>;
   useEffect(() => {
     document.title = `${screen} · GramlyPartners`;
@@ -703,7 +706,7 @@ function OwnerCabinet({ session }: { session: Session }) {
           />
         )}
         {screen === "Мои боты" &&
-          (bots.busy ? (
+          (bots.busy&&!bots.data ? (
             <Loading />
           ) : bots.error ? (
             <ErrorNotice error={bots.error} retry={bots.reload} />
@@ -757,6 +760,20 @@ function OwnerCabinet({ session }: { session: Session }) {
   );
 }
 
+type ChannelGate={allowed:boolean;title:string;url:string;temporarily_unavailable:boolean};
+function RequiredChannelGate({gate,onAllowed}:{gate:ChannelGate;onAllowed(gate:ChannelGate):void}){
+  const mutation=useMutation();
+  return <main className="partners-outside partners-access-gate" data-product="partners"><Logo/><Card><h1>Подпишитесь на новости Gramly</h1><p>{gate.temporarily_unavailable?"Проверка подписки временно недоступна. Попробуйте ещё раз чуть позже.":`Для работы с Partners подпишитесь на ${gate.title||"новостной канал"}, затем вернитесь и проверьте подписку.`}</p><div className="partners-actions">{gate.url&&<a className="partners-channel-link" href={gate.url} target="_blank" rel="noreferrer" onClick={event=>{const tg=window.Telegram?.WebApp;if(tg?.openTelegramLink){event.preventDefault();tg.openTelegramLink(gate.url)}}}>Открыть канал ↗</a>}<Button loading={mutation.busy} onClick={async()=>{const result=await mutation.run<ChannelGate>("/required-channel/check",{});if(result)onAllowed(result)}}>Проверить подписку</Button></div>{mutation.error&&<ErrorNotice error={mutation.error}/>}<small>Подключённые боты, баланс и история сохраняются.</small></Card></main>;
+}
+function GatedCabinet({session}:{session:Session}){
+  const r=useResource<ChannelGate>("/required-channel"),[forced,setForced]=useState<ChannelGate|null>(null);
+  useEffect(()=>{const gate=(event:Event)=>setForced({allowed:false,...(event as CustomEvent).detail});window.addEventListener("gramly:partners-gate",gate);return()=>window.removeEventListener("gramly:partners-gate",gate)},[]);
+  useEffect(()=>{if(r.data)setForced(null)},[r.data]);
+  const gate=forced||r.data;
+  if(!gate)return <main className="partners-outside" data-product="partners"><Logo/>{r.error?<ErrorNotice error={r.error} retry={r.reload}/>:<Loading/>}</main>;
+  if(!gate.allowed)return <RequiredChannelGate gate={gate} onAllowed={value=>{setForced(value);r.reload()}}/>;
+  return <OwnerCabinet session={session}/>;
+}
 function App() {
   const [session, setSession] = useState<Session | null>(null),
     [error, setError] = useState(""),
@@ -810,7 +827,7 @@ function App() {
         <ErrorNotice error={error} retry={() => setRetry((v) => v + 1)} />
       </main>
     );
-  return session ? <OwnerCabinet session={session} /> : null;
+  return session ? <GatedCabinet session={session} /> : null;
 }
 class Boundary extends React.Component<
   { children: React.ReactNode },

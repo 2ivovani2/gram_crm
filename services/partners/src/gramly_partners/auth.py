@@ -9,14 +9,12 @@ from typing import Annotated
 from urllib.parse import parse_qsl
 
 from fastapi import Depends, HTTPException, Request
-from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .config import Settings
 from .db import session_dependency
 from .models import Owner, WebSession
-from .team_models import TeamMember
 
 SESSION_COOKIE = "gramly_partners_session"
 CSRF_COOKIE = "gramly_partners_csrf"
@@ -126,17 +124,6 @@ class AdminIdentity:
     is_super_admin: bool = False
 
 
-async def staff_identity(session: AsyncSession, settings: Settings, *, sso_username: str) -> AdminIdentity | None:
-    if settings.super_admin_sso_username and sso_username == settings.super_admin_sso_username:
-        return AdminIdentity(sso_username, None, PERMISSIONS, True)
-    row = await session.scalar(select(TeamMember).where(
-        TeamMember.sso_username == sso_username, TeamMember.active.is_(True)))
-    if not row:
-        return None
-    return AdminIdentity(sso_username, row.telegram_id,
-                         frozenset(row.permissions).intersection(PERMISSIONS))
-
-
 def require_permission(admin: AdminIdentity, permission: str) -> None:
     if permission not in admin.permissions:
         raise HTTPException(403, "Недостаточно прав для этого действия")
@@ -181,7 +168,7 @@ async def current_admin(request: Request, settings: SettingsDep, session: Sessio
     identity = await sso_identity(request, settings, session)
     suffix = request.url.path.removeprefix("/api/admin/v1/partners")
     if not identity or not identity.permissions:
-        raise HTTPException(403, "Требуются индивидуальные права GramlyPartners")
+        raise HTTPException(403, "Требуется доступ через hello-admin")
     resource = suffix.strip("/").split("/", 1)[0]
     if request.method == "GET" and (
         (resource == "programs" and "bots.manage" in identity.permissions)
@@ -212,9 +199,9 @@ async def sso_identity(request: Request, settings: Settings, session: AsyncSessi
         raise HTTPException(403, "Требуется доступ к GramlyPartners через hello-admin")
     if len(actor) > 200:
         raise HTTPException(403, "Недопустимая учётная запись")
-    if groups.intersection(settings.super_admin_sso_groups):
-        return AdminIdentity(actor, None, PERMISSIONS, True)
-    return await staff_identity(session, settings, sso_username=actor)
+    protected = bool(groups.intersection(settings.super_admin_sso_groups) or (
+        settings.super_admin_sso_username and actor == settings.super_admin_sso_username))
+    return AdminIdentity(actor, None, PERMISSIONS, protected)
 
 
 AdminDep = Annotated[AdminIdentity, Depends(current_admin)]

@@ -42,7 +42,7 @@ spec:
           labels: {severity: warning}
           annotations: {summary: "View collection is waiting for Hello capacity"}
         - alert: GramlyWelcomeOwnerWorkersStalled
-          expr: time() - min(welcome_owner_loop_heartbeat_seconds > 0) > 150
+          expr: time() - min by(namespace,pod,kind)(welcome_owner_loop_heartbeat_seconds{namespace="gramly-welcome"} > 0) > 150
           for: 1m
           labels: {severity: critical}
           annotations:

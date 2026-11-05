@@ -6,5 +6,7 @@ resources:
   - gramly-platform-dashboard.yaml
   - gramly-welcome-alerts.yaml
   - gramly-welcome-dashboard.yaml
+  - gramly-product-slo.yaml
+  - gramly-product-dashboard.yaml
   - routes.yaml
   - tls.yaml

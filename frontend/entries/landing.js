@@ -1,5 +1,5 @@
 import "../styles/landing.css";
-import { initMarketingAccordion } from "../ui/marketing-components.js";
+import { initMarketingAccordion, initProductDemo } from "../ui/marketing-components.js";
 import { initLandingMotion } from "../motion/landing-motion.js";
 
 initMarketingAccordion();
@@ -64,11 +64,6 @@ library?.querySelectorAll("[data-learning-lesson]").forEach((lesson) => {
 });
 
 const cleanupMotion = initLandingMotion();
-addEventListener("pagehide", () => {
-  cleanupMotion();
-  removeEventListener("scroll", syncNav);
-  removeEventListener("keydown", onKeydown);
-}, { once: true });
 
 const periods = document.querySelector("[data-price-periods]");
 const offers = [...document.querySelectorAll("[data-price-offer]")];
@@ -102,3 +97,16 @@ example?.querySelectorAll("[data-example-step]").forEach((button) => {
     example.querySelector("[data-example-caption]").textContent = values[3];
   });
 });
+
+// Local cabinet illustration only: no API, account or financial mutation.
+const cleanupPartnersPreview = initProductDemo(document.querySelector("[data-partners-preview]"));
+const disposeLanding = (event) => {
+  // A persisted document resumes with its existing controls and observers.
+  if (event.persisted) return;
+  cleanupPartnersPreview();
+  cleanupMotion();
+  removeEventListener("scroll", syncNav);
+  removeEventListener("keydown", onKeydown);
+  removeEventListener("pagehide", disposeLanding);
+};
+addEventListener("pagehide", disposeLanding);

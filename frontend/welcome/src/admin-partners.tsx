@@ -1,4 +1,5 @@
 import React, { useEffect, useState } from "react";
+import {useUrlState,updateUrl} from "./url-state";
 import { Button } from "@santi020k/lumen-react";
 import { allowed, LedgerMode, TeamIdentity } from "./partners/api";
 import {
@@ -24,10 +25,11 @@ export default function AdminPartners({
   onLeaveGuard?: (guard: LeaveGuard | null) => void;
 }) {
   const identity = useResource<TeamIdentity>("/session", true),
-    [panel, setPanel] = useState<Panel>("Обзор"),
-    [mode, setMode] = useState<LedgerMode | null>(null),
+    [panel, setPanel] = useUrlState<Panel>("partners_panel", "Обзор"),
+    [mode, setMode] = useUrlState<LedgerMode>("partners_mode", identity.data?.ledger_mode || "live"),
     [dirty, setDirty] = useState(false),
     [leave, setLeave] = useState<(() => void) | null>(null);
+  useEffect(()=>{const expired=()=>identity.reload();window.addEventListener("gramly:partners-admin-expired",expired);return()=>window.removeEventListener("gramly:partners-admin-expired",expired)},[]);
   const guard: LeaveGuard = (go) => (dirty ? setLeave(() => go) : go());
   useEffect(() => {
     onLeaveGuard?.(dirty ? guard : null);
@@ -42,7 +44,7 @@ export default function AdminPartners({
     window.addEventListener("beforeunload", handler);
     return () => window.removeEventListener("beforeunload", handler);
   }, [dirty]);
-  const effectiveMode = mode ?? identity.data?.ledger_mode ?? "test";
+  const effectiveMode = mode === "test" ? "test" : "live";
   const available = identity.data
     ? [...managementPanels, ...teamPanels].filter(([, permission]) =>
         allowed(identity.data!, permission),
@@ -57,7 +59,7 @@ export default function AdminPartners({
       <ErrorNotice
         error={
           identity.status === 403
-            ? "Доступ GramlyPartners не назначен. Вход через SSO сам по себе не даёт прав в Partners."
+            ? "Сеанс администратора недоступен. Войдите в Hello-admin заново."
             : identity.error
         }
         retry={identity.reload}
@@ -66,20 +68,20 @@ export default function AdminPartners({
   if (!identity.data || !selected)
     return (
       <Empty>
-        Разделы GramlyPartners не назначены. Обратитесь к администратору.
+        Не удалось открыть GramlyPartners. Обновите страницу.
       </Empty>
     );
   return (
     <section className="partners-admin" data-product="partners">
       <div className="partners-section-heading">
-        {["Обзор", "Продажи", "Выплаты"].includes(selected) && (
+        {(
           <label>
             Учёт
             <select
               value={effectiveMode}
               onChange={(e) => {
                 const value = e.target.value as LedgerMode;
-                guard(() => setMode(value));
+                guard(() => updateUrl({partners_mode:value,partners_owners_page:null,partners_bots_page:null,partners_sales_page:null,partners_payouts_page:null}));
               }}
             >
               <option value="test">Тестовый</option>
@@ -87,20 +89,9 @@ export default function AdminPartners({
             </select>
           </label>
         )}
-        <Button
-          variant="outline"
-          onClick={() =>
-            guard(() => {
-              setDirty(false);
-              identity.reload();
-            })
-          }
-        >
-          Проверить доступ
-        </Button>
       </div>
       <nav className="partners-admin-nav" aria-label="Разделы GramlyPartners">
-        {available.map(([name]) => (
+        {[["Операции", ["Обзор","Владельцы","Боты","Продажи","Выплаты"]], ["Контент", ["Комплекты","Назначения","Уведомления"]], ["Настройки", ["Программы","FAQ","Расчёты"]]].map(([group,names]) => <div className="partners-nav-group" key={String(group)}><span>{group}</span>{available.filter(([name])=>(names as string[]).includes(name)).map(([name]) => (
           <Button
             key={name}
             variant="ghost"
@@ -114,7 +105,7 @@ export default function AdminPartners({
           >
             {name}
           </Button>
-        ))}
+        ))}</div>)}
       </nav>
       <div key={selected}>
         {teamPanels.some(([name]) => name === selected) ? (

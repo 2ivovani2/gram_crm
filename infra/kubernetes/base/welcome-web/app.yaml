@@ -10,6 +10,7 @@ spec:
   template:
     metadata: {labels: {app.kubernetes.io/name: gramly-welcome-web}}
     spec:
+      priorityClassName: gramly-business-critical
       automountServiceAccountToken: false
       imagePullSecrets: [{name: gramly-welcome-registry}]
       terminationGracePeriodSeconds: 30
