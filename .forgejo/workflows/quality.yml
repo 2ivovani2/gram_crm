@@ -114,14 +114,61 @@ jobs:
         run: npx playwright install --with-deps chromium
       - name: Welcome catalog and editor browser tests
         run: |
-          npm run dev:welcome -- --host 127.0.0.1 --port 5187 > /tmp/welcome-vite.log 2>&1 &
-          WELCOME_VITE_PID=$!
-          trap 'kill "$WELCOME_VITE_PID"' EXIT
-          for attempt in $(seq 1 30); do
-            if curl --silent --fail http://127.0.0.1:5187/app.html > /dev/null; then break; fi
-            sleep 1
+          npx vite preview --config vite.welcome.config.js --host 127.0.0.1 --port 5187 --strictPort > /tmp/welcome-preview.log 2>&1 &
+          PREVIEW_PID=$!
+          npm run dev:welcome -- --host 127.0.0.1 --port 5189 --strictPort > /tmp/welcome-vite.log 2>&1 &
+          DEV_PID=$!
+          PARTITION_FILE=$(mktemp)
+          trap 'kill "$PREVIEW_PID" "$DEV_PID" 2>/dev/null || true; rm -f "$PARTITION_FILE"' EXIT
+          for port in 5187 5189; do
+            for attempt in $(seq 1 30); do
+              if curl --silent --fail "http://127.0.0.1:$port/app.html" > /dev/null; then break; fi
+              sleep 1
+            done
+            curl --silent --fail "http://127.0.0.1:$port/app.html" > /dev/null
           done
-          WELCOME_CATALOG_TEST_URL=http://127.0.0.1:5187 npx playwright test frontend/tests/welcome-catalog.spec.js frontend/tests/welcome-editor.spec.js frontend/tests/welcome-content-workspaces.spec.js frontend/tests/welcome-csrf.spec.js frontend/tests/welcome-admin-catalog.spec.js frontend/tests/channel-approval.spec.js frontend/tests/welcome-admin-incidents.spec.js frontend/tests/welcome-audience.spec.js frontend/tests/welcome-admin-advertising.spec.js frontend/tests/welcome-admin-dashboard.spec.js frontend/tests/welcome-subscriptions.spec.js frontend/tests/welcome-sdk.spec.js frontend/tests/partners.spec.js frontend/tests/partners-team.spec.js --project=chromium --workers=1
+          SPECS=(frontend/tests/welcome-catalog.spec.js frontend/tests/welcome-editor.spec.js frontend/tests/welcome-content-workspaces.spec.js frontend/tests/welcome-csrf.spec.js frontend/tests/welcome-admin-catalog.spec.js frontend/tests/channel-approval.spec.js frontend/tests/welcome-admin-incidents.spec.js frontend/tests/welcome-audience.spec.js frontend/tests/welcome-admin-advertising.spec.js frontend/tests/welcome-admin-dashboard.spec.js frontend/tests/welcome-subscriptions.spec.js frontend/tests/welcome-sdk.spec.js frontend/tests/partners.spec.js frontend/tests/partners-team.spec.js)
+          node --input-type=module - "$PARTITION_FILE" "${SPECS[@]}" <<'NODE'
+          import { spawnSync } from 'node:child_process';
+          import { writeFileSync } from 'node:fs';
+          const [output, ...specs] = process.argv.slice(2);
+          // These six direct source imports and one StrictMode fixture require dev.
+          const titles = [
+            'CSRF rejection rotated: bounded retry preserves the operation',
+            'CSRF rejection unchanged: bounded retry preserves the operation',
+            'CSRF rejection permission: bounded retry preserves the operation',
+            'CSRF rejection rotated-twice: bounded retry preserves the operation',
+            'a late initial document response preserves uploaded files',
+            'UTF16 adapter preserves multiline marks, quotes, code, links, emoji and empty lines',
+            'removing the last legacy photo keeps its caption and emoji as editable text',
+          ];
+          const grep = '(?:' + titles.join('|') + ')$';
+          const list = (...filter) => {
+            const result = spawnSync(process.execPath, ['node_modules/@playwright/test/cli.js', 'test', ...specs,
+              '--project=chromium', '--list', '--reporter=json', ...filter], { encoding: 'utf8', maxBuffer: 2 * 1024 * 1024,
+              env: { ...process.env, WELCOME_CATALOG_TEST_URL: 'http://127.0.0.1:5187' } });
+            if (result.status !== 0) throw new Error('Cannot list browser test partition');
+            const found = [];
+            const walk = suite => { for (const spec of suite.specs || []) found.push(spec);
+              for (const child of suite.suites || []) walk(child); };
+            for (const suite of JSON.parse(result.stdout).suites) walk(suite);
+            return found;
+          };
+          const all = list(), production = list('--grep-invert', grep), source = list('--grep', grep);
+          const ids = rows => new Set(rows.map(row => row.id));
+          const a = ids(all), p = ids(production), d = ids(source);
+          if (all.length !== 117 || production.length !== 110 || source.length !== 7 || a.size !== 117 ||
+              p.size !== 110 || d.size !== 7 || [...p].some(id => d.has(id)) ||
+              [...a].some(id => !p.has(id) && !d.has(id)) || [...p, ...d].some(id => !a.has(id)) ||
+              new Set(source.map(row => row.title)).size !== 7 || source.some(row => !titles.includes(row.title))) {
+            throw new Error('Browser partition must preserve the exact 117 = 110 + 7 tests');
+          }
+          writeFileSync(output, grep);
+          console.log('Browser partition verified: 110 production + 7 source; disjoint complete union of 117');
+          NODE
+          SOURCE_CONTRACT_GREP=$(cat "$PARTITION_FILE")
+          WELCOME_CATALOG_TEST_URL=http://127.0.0.1:5187 npx playwright test "${SPECS[@]}" --project=chromium --workers=1 --grep-invert "$SOURCE_CONTRACT_GREP" --output=test-results/production
+          WELCOME_CATALOG_TEST_URL=http://127.0.0.1:5189 npx playwright test "${SPECS[@]}" --project=chromium --workers=1 --grep "$SOURCE_CONTRACT_GREP" --output=test-results/source
       - run: npm audit --audit-level=high
 
   manifests:
