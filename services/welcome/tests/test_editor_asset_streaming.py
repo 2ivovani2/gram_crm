@@ -10,7 +10,9 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 from fastapi import FastAPI, HTTPException
+from fastapi.responses import StreamingResponse
 
+import gramly_welcome.setup_requests as setup_service
 from gramly_welcome import editor_assets, setup_api
 
 
@@ -42,18 +44,19 @@ def context(kind: str) -> SimpleNamespace:
                            settings=SimpleNamespace())
 
 
-async def call(ctx: SimpleNamespace, monkeypatch: pytest.MonkeyPatch):
+async def call(ctx: SimpleNamespace, monkeypatch: pytest.MonkeyPatch) -> StreamingResponse:
     if ctx.kind == "owner_media":
         return await editor_assets.owner_asset(uuid.uuid4(), ctx.user, ctx.session, ctx.settings)
     if ctx.kind == "owner_attachment":
         return await editor_assets.owner_attachment(31, ctx.user, ctx.session, ctx.settings)
     authorized = AsyncMock(return_value=ctx.item)
-    monkeypatch.setattr(setup_api.service, "authorized", authorized)
+    monkeypatch.setattr(setup_service, "authorized", authorized)
     if ctx.kind == "setup_media":
         response = await setup_api.media(23, uuid.uuid4(), ctx.user, ctx.session, ctx.settings)
     else:
         response = await setup_api.attachment(23, 31, ctx.user, ctx.session, ctx.settings)
     authorized.assert_awaited_once()
+    assert isinstance(response, StreamingResponse)
     return response
 
 
@@ -68,7 +71,7 @@ async def test_read_session_is_released_before_s3_opens_and_body_reads(
     loop = asyncio.get_running_loop()
 
     class Body(io.BytesIO):
-        def read(self, size: int = -1) -> bytes:
+        def read(self, size: int | None = -1) -> bytes:
             assert ctx.state.expired
             return super().read(size)
 
@@ -94,7 +97,11 @@ async def test_read_session_is_released_before_s3_opens_and_body_reads(
     finally:
         release.set()
     response = await task
-    assert b"".join([part async for part in response.body_iterator]) == b"image-body"
+    parts: list[bytes] = []
+    async for part in response.body_iterator:
+        assert isinstance(part, bytes)
+        parts.append(part)
+    assert b"".join(parts) == b"image-body"
     assert body.closed
     assert response.status_code == 200
     assert response.headers["content-type"] == "image/png"
@@ -155,7 +162,7 @@ async def test_setup_authorization_errors_remain_unchanged(
     kind: str, error_type: type[Exception], status_code: int, monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     ctx = context("setup_media")
-    monkeypatch.setattr(setup_api.service, "authorized", AsyncMock(side_effect=error_type("mock access denied")))
+    monkeypatch.setattr(setup_service, "authorized", AsyncMock(side_effect=error_type("mock access denied")))
     monkeypatch.setattr(editor_assets, "ObjectStorage", lambda settings: pytest.fail("Unauthorized storage access"))
     with pytest.raises(HTTPException) as error:
         await (setup_api.media(23, uuid.uuid4(), ctx.user, ctx.session, ctx.settings) if kind == "setup_media"
@@ -177,7 +184,7 @@ async def test_range_and_etag_requests_keep_existing_full_body_response(
     app = FastAPI()
 
     @app.get("/asset")
-    async def asset():
+    async def asset() -> StreamingResponse:
         return await call(ctx, monkeypatch)
 
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
