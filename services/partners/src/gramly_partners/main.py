@@ -15,6 +15,7 @@ from sqlalchemy import text
 from .config import Settings, get_settings
 from .crypto import TokenKeyring
 from .db import build_session_factory
+from .metrics import WEBHOOK_REQUESTS
 
 WEBHOOK_DURATION = Histogram(
     "partners_webhook_duration_seconds", "Webhook HTTP handling time including durable admission",
@@ -56,17 +57,24 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 "owner" if request.url.path == "/webhooks/owner" else
                 "client" if request.url.path.startswith("/webhooks/clients/") else None)
         started = perf_counter() if kind else None
+        status_label = "500"
         try:
-            response = await call_next(request)
-        except Exception:
-            # Never include raw exception data or request payloads in logs.
-            logging.getLogger(__name__).warning("partners_request_failed request_id=%s", request_id)
-            response = JSONResponse(status_code=503, content={"detail": "Сервис временно недоступен.",
-                                                             "request_id": request_id})
-        response.headers["X-Request-ID"] = request_id
-        if kind and started is not None:
-            WEBHOOK_DURATION.labels(kind=kind, status=str(response.status_code)).observe(perf_counter() - started)
-        return response
+            try:
+                response = await call_next(request)
+            except Exception:
+                # Never include raw exception data or request payloads in logs.
+                logging.getLogger(__name__).warning("partners_request_failed request_id=%s", request_id)
+                response = JSONResponse(status_code=503, content={"detail": "Сервис временно недоступен.",
+                                                                 "request_id": request_id})
+            response.headers["X-Request-ID"] = request_id
+            code = response.status_code
+            status_label = str(code) if type(code) is int and 100 <= code <= 599 else "other"
+            return response
+        finally:
+            if kind and started is not None:
+                elapsed = perf_counter() - started
+                WEBHOOK_REQUESTS.labels(kind=kind, status=status_label).inc()
+                WEBHOOK_DURATION.labels(kind=kind, status=status_label).observe(elapsed)
 
     @app.get("/health/live")
     async def live() -> dict[str, str]:

@@ -1,9 +1,16 @@
 import threading
 import time
 import weakref
+from functools import partial
 
-from prometheus_client import Gauge, Histogram
+from prometheus_client import Counter, Gauge, Histogram
 from sqlalchemy import event
+from sqlalchemy.engine import Engine
+
+WEBHOOK_REQUESTS = Counter(
+    "partners_webhook_requests_total", "Completed webhook HTTP responses", ["kind", "status"],
+)
+
 
 OWNER_RESPONSE = Histogram(
     "partners_owner_response_latency_seconds", "Owner event to confirmed screen delivery", ["status"],
@@ -35,7 +42,7 @@ DB_QUERY_DURATION = Histogram(
 )
 DB_POOL_CONNECTIONS = Gauge("partners_db_pool_connections", "Current process database pool connections", ["status"])
 _SQL_OPERATIONS = frozenset({"select", "insert", "update", "delete", "merge", "create", "alter", "drop"})
-_engines = weakref.WeakSet()
+_engines: weakref.WeakSet[Engine] = weakref.WeakSet()
 _pool_lock = threading.Lock()
 
 
@@ -51,7 +58,7 @@ def _pool_connections(method: str) -> int:
 
 
 for _status, _method in (("checked_out", "checkedout"), ("idle", "checkedin"), ("overflow", "overflow")):
-    DB_POOL_CONNECTIONS.labels(status=_status).set_function(lambda method=_method: _pool_connections(method))
+    DB_POOL_CONNECTIONS.labels(status=_status).set_function(partial(_pool_connections, _method))
 
 
 def _before_query(_connection, _cursor, statement, _parameters, context, _executemany):
