@@ -18,13 +18,13 @@ spec:
           expr: sum by(le)(rate(welcome_owner_response_latency_seconds_bucket{namespace="gramly-welcome"}[5m]))
           labels: {product: hello, role: owner}
         - record: gramly:response_bucket:rate5m
-          expr: sum by(le)(rate(partners_owner_response_latency_seconds_bucket{namespace="gramly-partners",status=~"sent|edited"}[5m]))
+          expr: sum by(le)(rate(partners_owner_response_latency_seconds_bucket{namespace="gramly-partners"}[5m]))
           labels: {product: partners, role: owner}
         - record: gramly:response_bucket:rate5m
           expr: sum by(le)(rate(welcome_urgent_schedule_lag_seconds_bucket{namespace="gramly-welcome"}[5m]))
           labels: {product: hello, role: urgent}
         - record: gramly:response_bucket:rate5m
-          expr: sum by(le)(rate(partners_delivery_schedule_lag_seconds_bucket{namespace="gramly-partners",status="sent"}[5m]))
+          expr: sum by(le)(rate(partners_delivery_schedule_lag_seconds_bucket{namespace="gramly-partners"}[5m]))
           labels: {product: partners, role: urgent}
         - record: gramly:response_samples:increase5m
           expr: sum(increase(welcome_webhook_duration_seconds_count{namespace="gramly-welcome"}[5m]))
@@ -36,13 +36,13 @@ spec:
           expr: sum(increase(welcome_owner_response_latency_seconds_count{namespace="gramly-welcome"}[5m]))
           labels: {product: hello, role: owner}
         - record: gramly:response_samples:increase5m
-          expr: sum(increase(partners_owner_response_latency_seconds_count{namespace="gramly-partners",status=~"sent|edited"}[5m]))
+          expr: sum(increase(partners_owner_response_latency_seconds_count{namespace="gramly-partners"}[5m]))
           labels: {product: partners, role: owner}
         - record: gramly:response_samples:increase5m
           expr: sum(increase(welcome_urgent_schedule_lag_seconds_count{namespace="gramly-welcome"}[5m]))
           labels: {product: hello, role: urgent}
         - record: gramly:response_samples:increase5m
-          expr: sum(increase(partners_delivery_schedule_lag_seconds_count{namespace="gramly-partners",status="sent"}[5m]))
+          expr: sum(increase(partners_delivery_schedule_lag_seconds_count{namespace="gramly-partners"}[5m]))
           labels: {product: partners, role: urgent}
         - record: gramly:response_latency_seconds:p95
           expr: histogram_quantile(0.95, gramly:response_bucket:rate5m)
