@@ -26,7 +26,7 @@ function initMeasuredBeam(scene) {
   const svg = scene?.querySelector("[data-beam-svg]");
   const from = scene?.querySelector("[data-beam-from] > span");
   const to = scene?.querySelector("[data-beam-to] > span");
-  if (!svg || !from || !to) return () => {};
+  if (!svg || !from || !to) return { refresh: () => {}, destroy: () => {} };
   const measure = () => {
     const box = scene.getBoundingClientRect();
     const start = from.getBoundingClientRect();
@@ -50,13 +50,13 @@ function initMeasuredBeam(scene) {
   const resize = new ResizeObserver(measure);
   [scene, from, to].forEach((node) => resize.observe(node));
   measure();
-  return () => resize.disconnect();
+  return { refresh: measure, destroy: () => resize.disconnect() };
 }
 
 export function initLandingMotion() {
   const preference = matchMedia("(prefers-reduced-motion: reduce)");
   const beamScenes = [...document.querySelectorAll("[data-beam-scene]")];
-  const cleanupBeams = beamScenes.map(initMeasuredBeam);
+  const beams = beamScenes.map(initMeasuredBeam);
   const sync = () => beamScenes.forEach((node) => node.classList.toggle("is-visible", node.dataset.visible === "true" && !document.hidden && !preference.matches));
   const beamVisibility = new IntersectionObserver((entries) => {
     entries.forEach((entry) => { entry.target.dataset.visible = String(entry.isIntersecting); }); sync();
@@ -64,11 +64,12 @@ export function initLandingMotion() {
   beamScenes.forEach((node) => beamVisibility.observe(node));
   let context;
   const mount = () => {
-    context?.revert(); sync();
+    context?.revert(); beams.forEach((beam) => beam.refresh()); sync();
     if (preference.matches) return;
     context = gsap.context(() => {
       gsap.from("[data-hero-line]", { y: 38, opacity: 0, duration: .95, stagger: .12, ease: "power4.out" });
-      gsap.from("[data-hero-card]", { y: 45, opacity: 0, duration: .65, stagger: .12, ease: "power3.out" });
+      gsap.from("[data-hero-card]", { y: 45, opacity: 0, duration: .65, stagger: .12, ease: "power3.out",
+        onComplete: () => beams.forEach((beam) => beam.refresh()) });
       gsap.utils.toArray("[data-reveal]").forEach((element) => {
         if (element.closest("[data-reveal-group]")) return;
         gsap.from(element, { y: element.matches(".m-workbench") ? 45 : 26,
@@ -102,7 +103,7 @@ export function initLandingMotion() {
   document.addEventListener("visibilitychange", sync);
   preference.addEventListener("change", mount);
   return () => {
-    context?.revert(); cleanupBeams.forEach((cleanup) => cleanup()); beamVisibility.disconnect();
+    context?.revert(); beams.forEach((beam) => beam.destroy()); beamVisibility.disconnect();
     document.removeEventListener("visibilitychange", sync);
     preference.removeEventListener("change", mount);
   };

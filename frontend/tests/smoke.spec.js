@@ -175,6 +175,13 @@ test("landing motion and asset routes respect reduced motion", async ({ page }, 
   await expect.poll(() => page.locator(".m-hero-signal [data-beam-pulse]").getAttribute("d")).toMatch(/^M /);
   await expect.poll(() => page.locator(".m-hero-signal [data-beam-pulse]").evaluate(node => getComputedStyle(node).animationPlayState)).toBe("running");
   expect(await page.locator(".m-hero-signal [data-beam-pulse]").evaluate(node => getComputedStyle(node).animationIterationCount)).toBe("2");
+  await expect.poll(() => page.locator('.m-scene-card--hello').evaluate(node => Math.abs(new DOMMatrix(getComputedStyle(node).transform).m42))).toBeLessThanOrEqual(.1);
+  await expect.poll(() => page.locator('.m-brand-scene').evaluate(scene => {
+    const path=scene.querySelector('[data-beam-pulse]'), box=scene.getBoundingClientRect();
+    const target=scene.querySelector('[data-beam-to] > span').getBoundingClientRect();
+    const end=path.getPointAtLength(path.getTotalLength());
+    return Math.hypot(end.x-(target.left-box.left+target.width/2),end.y-(target.top-box.top+target.height/2));
+  })).toBeLessThanOrEqual(1);
   const preview = page.locator("[data-partners-preview]");
   await preview.getByRole("tab", { name: "Мои боты", exact: true }).click();
   await expect(preview.getByRole("tabpanel")).toContainText("Не подключён");
