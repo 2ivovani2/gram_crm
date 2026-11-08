@@ -11,6 +11,12 @@ typography:
     fontFamily: "Onest, sans-serif"
   display:
     fontFamily: "Manrope, sans-serif"
+  landingDisplay:
+    fontFamily: "Unbounded, sans-serif"
+  landingBody:
+    fontFamily: "IBM Plex Sans, sans-serif"
+  landingUtility:
+    fontFamily: "IBM Plex Mono, monospace"
 rounded:
   card: "20px"
   control: "12px"
@@ -20,6 +26,16 @@ spacing:
 ---
 
 # Gramly product design
+
+## Approved public landing · 8 November 2026
+
+The user approved the editable Framer design in project PSuId8RI9ElWjDB9FWlS and requested its implementation and publication on gramly.tech. This section supersedes older landing compositions below. It does not change the Mini App or admin design system.
+
+Hello and Partners have equal prominence; View receives one compact footer mention. The page contains the masthead, two product chapters, parallel three-step onboarding, four native FAQ disclosures and two equal launch actions. Earlier public pricing and Academy sections are outside the approved composition; their product features and media remain intact.
+
+Marketing tokens are scoped to `.gramly-home` in `frontend/styles/landing.css`: paper `#F3F4EE`, ink `#202720`, text `#596159`, line `#CAD0C5`, Partners `#59349B`, Hello `#305536`, lime `#C4EC63`. Unbounded owns the wordmark and product names, IBM Plex Sans owns body/headings, and IBM Plex Mono owns navigation and captions. These OFL fonts are served locally with the original licenses in `frontend/assets/landing`; app Onest/Manrope tokens remain unchanged.
+
+Technical grids, a two-color pixel signature, thin outlines and 2–4 px corners follow the approved Supabase Select reference. Original Crocosaurus vector animations are served locally through the existing Lottie player, with an image fallback. Existing GSAP supplies reveal/parallax, while native anchors and details provide navigation and FAQ. Animation pauses off-screen, in hidden tabs and on request; reduced motion disables continuous animation and parallax. Content remains available without JavaScript. No demo sends messages, calls business APIs or simulates financial success.
 
 Gramly helps a channel owner welcome a new Telegram participant. Every screen should make the next useful action obvious and keep the actual Telegram message visible.
 

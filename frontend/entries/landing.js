@@ -1,12 +1,9 @@
 import "../styles/landing.css";
-import { initMarketingAccordion, initProductDemo } from "../ui/marketing-components.js";
 import { initLandingMotion } from "../motion/landing-motion.js";
 
-initMarketingAccordion();
 const nav = document.querySelector("[data-landing-nav]");
-const toggle = document.querySelector("[data-nav-toggle]");
-const links = document.querySelector("[data-nav-links]");
-const syncNav = () => nav?.classList.toggle("is-scrolled", scrollY > 18);
+const toggle = nav?.querySelector("[data-nav-toggle]");
+const links = nav?.querySelector("[data-nav-links]");
 const closeMenu = (restoreFocus = false) => {
   const wasOpen = toggle?.getAttribute("aria-expanded") === "true";
   links?.classList.remove("is-open");
@@ -14,99 +11,27 @@ const closeMenu = (restoreFocus = false) => {
   toggle?.setAttribute("aria-label", "Открыть меню");
   if (restoreFocus && wasOpen) toggle.focus();
 };
-const onKeydown = (event) => {
-  if (event.key === "Escape") closeMenu(true);
-};
-syncNav();
-addEventListener("scroll", syncNav, { passive: true });
-toggle?.addEventListener("click", () => {
-  const open = links.classList.toggle("is-open");
+const toggleMenu = () => {
+  const open = toggle.getAttribute("aria-expanded") !== "true";
+  links.classList.toggle("is-open", open);
   toggle.setAttribute("aria-expanded", String(open));
   toggle.setAttribute("aria-label", open ? "Закрыть меню" : "Открыть меню");
-});
-links?.querySelectorAll("a").forEach((link) => link.addEventListener("click", () => closeMenu()));
+};
+const onKeydown = event => { if (event.key === "Escape") closeMenu(true); };
+const onLink = event => { if (event.target.closest("a")) closeMenu(); };
+nav?.classList.add("is-enhanced");
+if (toggle) toggle.hidden = false;
+toggle?.addEventListener("click", toggleMenu);
+links?.addEventListener("click", onLink);
 addEventListener("keydown", onKeydown);
 
-const library = document.querySelector("[data-learning-library]");
-const player = library?.querySelector("[data-learning-player]");
-const feedback = library?.querySelector("[data-learning-feedback]");
-const retry = library?.querySelector("[data-learning-retry]");
-const resetLessonFeedback = () => {
-  if (feedback) feedback.textContent = "Показываем реальные экраны и один законченный сценарий за ролик.";
-  if (retry) retry.hidden = true;
-};
-const lessonFailed = () => {
-  if (feedback) feedback.textContent = "Не удалось загрузить урок. Попробуйте ещё раз или выберите другой урок.";
-  if (retry) retry.hidden = false;
-};
-player?.addEventListener("error", lessonFailed);
-player?.querySelector("source")?.addEventListener("error", lessonFailed);
-retry?.addEventListener("click", () => { resetLessonFeedback(); player?.load(); });
-library?.querySelectorAll("[data-learning-lesson]").forEach((lesson) => {
-  lesson.setAttribute("aria-pressed", String(lesson.classList.contains("is-active")));
-  lesson.addEventListener("click", () => {
-    if (!player || lesson.classList.contains("is-active")) return;
-    player.pause();
-    resetLessonFeedback();
-    player.querySelector("source").src = lesson.dataset.src;
-    player.poster = lesson.dataset.poster;
-    player.setAttribute("aria-label", lesson.dataset.title);
-    library.querySelector("[data-learning-number]").textContent = `${lesson.dataset.number} · УРОК`;
-    library.querySelector("[data-learning-title]").textContent = lesson.dataset.title;
-    library.querySelector("[data-learning-duration]").textContent = `${lesson.dataset.duration} сек.`;
-    library.querySelectorAll("[data-learning-lesson]").forEach((item) => {
-      const active = item === lesson;
-      item.classList.toggle("is-active", active);
-      item.setAttribute("aria-pressed", String(active));
-    });
-    player.load();
-  });
-});
-
 const cleanupMotion = initLandingMotion();
-
-const periods = document.querySelector("[data-price-periods]");
-const offers = [...document.querySelectorAll("[data-price-offer]")];
-const selectPeriod = (months) => {
-  offers.forEach((offer) => { offer.hidden = offer.dataset.priceOffer !== months; });
-  periods?.querySelectorAll("button").forEach((button) => {
-    button.setAttribute("aria-pressed", String(button.dataset.priceMonths === months));
-  });
-};
-if (offers.length) selectPeriod(offers[0].dataset.priceOffer);
-periods?.addEventListener("click", (event) => {
-  const button = event.target.closest("[data-price-months]");
-  if (button && periods.contains(button)) selectPeriod(button.dataset.priceMonths);
-});
-
-// The sample only swaps illustrative copy; it never sends Telegram messages.
-const example = document.querySelector("[data-hello-demo]");
-const exampleSteps = {
-  intro: ["Рады<br>знакомству", "Привет, <mark>Мария</mark>!<br>Теперь вы часть нашего канала.", "Вот главное, с чего стоит начать.", "Сразу после заявки · пример приветствия"],
-  guide: ["Начните<br>с главного", "Мария, собрали полезное в одном месте.", "Рубрики, лучшие материалы и ответы на частые вопросы.", "Через 15 минут · пример следующего сообщения"],
-  contact: ["Останемся<br>на связи", "Как вам первые материалы, <mark>Мария</mark>?", "Если остались вопросы — напишите нам. Мы рядом.", "Через 1 день · пример следующего сообщения"],
-};
-example?.querySelectorAll("[data-example-step]").forEach((button) => {
-  button.addEventListener("click", () => {
-    const values = exampleSteps[button.dataset.exampleStep];
-    if (!values) return;
-    example.querySelectorAll("[data-example-step]").forEach((item) => item.setAttribute("aria-pressed", String(item === button)));
-    example.querySelector(".m-message__media > span").innerHTML = values[0];
-    example.querySelector(".m-message > p").innerHTML = values[1];
-    example.querySelector(".m-message blockquote").textContent = values[2];
-    example.querySelector("[data-example-caption]").textContent = values[3];
-  });
-});
-
-// Local cabinet illustration only: no API, account or financial mutation.
-const cleanupPartnersPreview = initProductDemo(document.querySelector("[data-partners-preview]"));
-const disposeLanding = (event) => {
-  // A persisted document resumes with its existing controls and observers.
+const dispose = event => {
   if (event.persisted) return;
-  cleanupPartnersPreview();
   cleanupMotion();
-  removeEventListener("scroll", syncNav);
+  toggle?.removeEventListener("click", toggleMenu);
+  links?.removeEventListener("click", onLink);
   removeEventListener("keydown", onKeydown);
-  removeEventListener("pagehide", disposeLanding);
+  removeEventListener("pagehide", dispose);
 };
-addEventListener("pagehide", disposeLanding);
+addEventListener("pagehide", dispose);
