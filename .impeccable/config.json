@@ -20,6 +20,15 @@
         ],
         "createdAt": "2026-09-30T23:37:45.351Z",
         "reason": "External CSS defines a strong hierarchy: hero 64-138px, section headings 52-100px, body 18px; HTML-only detector false positive."
+      },
+      {
+        "rule": "side-tab",
+        "value": "*",
+        "files": [
+          "frontend/styles/landing.css"
+        ],
+        "createdAt": "2026-11-08T17:40:47.476Z",
+        "reason": "User confirmed the current Framer design with «все супер» and requested its implementation; the product index cards intentionally retain the approved 4px side accent. Scoped to this landing stylesheet."
       }
     ]
   }
