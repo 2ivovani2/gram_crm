@@ -186,11 +186,10 @@ async def test_reminders_and_first_view_attribution(app):
     await tap(sessions, settings, keyring, 301)
     async with sessions() as session:
         inviter = await session.scalar(select(Customer).where(Customer.telegram_id == 301))
-        assert inviter.opted_in
-        assert inviter.idle_due == inviter.last_activity_at + timedelta(minutes=3)
-        assert inviter.daily_due == circles_bot.next_scheduled_notice(inviter.last_activity_at)
+        assert not inviter.opted_in and inviter.idle_due is None
     await tap(sessions, settings, keyring, 302, text=f"/start ref_{inviter.id}")
     await tap(sessions, settings, keyring, 302, f"clip:{clip}")
+    await tap(sessions, settings, keyring, 302, "notices:on")
     async with sessions() as session, session.begin():
         user = await session.scalar(select(Customer).where(Customer.telegram_id == 302))
         assert user.inviter_id == inviter.id and not user.qualified_at
@@ -222,9 +221,12 @@ async def test_reminders_and_first_view_attribution(app):
 async def test_scheduled_reminders_follow_moscow_slots(app, monkeypatch):
     sessions, settings, keyring = context(app)
     day = datetime(2026, 11, 16, 10, tzinfo=circles_bot.MOSCOW)
-    at = day - timedelta(hours=1)
+    settings.circles_direct_sales = settings.circles_reactivation_enabled = True
     async with sessions() as session, session.begin():
-        user = await circles_bot.customer(session, {"id": 301}, settings.payment_environment == "test", at, "")
+        session.add(NoticeConfig(id=1, enabled=True, interval_hours=4, message="Загляни в кружочки"))
+        user = await circles_bot.customer(session, {"id": 301}, settings.payment_environment == "test",
+                                          day - timedelta(hours=5), "", direct=True)
+        assert user.opted_in and user.idle_due == user.last_activity_at + timedelta(minutes=3)
         user.idle_due = None
         assert user.daily_due == day
     for next_hour in (14, 18, 22, 10):
@@ -417,7 +419,7 @@ async def test_reactivation_skips_recent_activity_blocked_chats_and_duplicates(a
     async with sessions() as session, session.begin():
         session.add(NoticeConfig(id=1, enabled=True, interval_hours=3, message="Вернись"))
         for ident, hours, blocked in ((301, 4, False), (302, 2, False), (303, 4, True)):
-            user = await circles_bot.customer(session, {"id": ident}, True, slot - timedelta(hours=hours), "")
+            user = await circles_bot.customer(session, {"id": ident}, True, slot - timedelta(hours=hours), "", direct=True)
             user.delivery_blocked, user.idle_due = blocked, None
             user.daily_due = slot.replace(hour=14)
     assert await circles_notices.tick(sessions, settings, keyring)

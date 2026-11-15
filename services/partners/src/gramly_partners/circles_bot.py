@@ -28,7 +28,6 @@ from .models import IdempotencyRecord, Outbox, utcnow
 from .payments import _invoice_markup, enabled, enqueue, usd
 
 MOSCOW = ZoneInfo("Europe/Moscow")
-NOTICE_HOURS = (10, 14, 18, 22)
 KINDS = {"views": "просмотров", "reveals": "раскрытий"}
 PAGE = 10
 
@@ -53,16 +52,17 @@ def send(session, keyring, buyer, text, rows=(), *, welcome=False, edit=None, di
 
 
 def notice_hours(interval=4):
-    return tuple(range(10, 10 + 4 * interval, interval))
+    return (18,) if interval is None else tuple(range(10, 10 + 4 * interval, interval))
 
 
 def next_scheduled_notice(at: datetime, interval=4) -> datetime:
     local = at.astimezone(MOSCOW)
-    for hour in notice_hours(interval):
+    hours = notice_hours(interval)
+    for hour in hours:
         slot = local.replace(hour=hour, minute=0, second=0, microsecond=0)
         if slot > local:
             return slot.astimezone(UTC)
-    return (local.replace(hour=NOTICE_HOURS[0], minute=0, second=0, microsecond=0)
+    return (local.replace(hour=hours[0], minute=0, second=0, microsecond=0)
             + timedelta(days=1)).astimezone(UTC)
 
 
@@ -77,7 +77,7 @@ async def customer(session, actor, is_test, at, ref, *, direct=False, interval=4
         inviter = await session.scalar(select(Customer.id).where(Customer.id == inviter_id,
             Customer.is_test == is_test, Customer.telegram_id != ident))
     await session.execute(insert(Customer).values(telegram_id=ident, is_test=is_test,
-        inviter_id=inviter, last_activity_at=at, trial_remaining=3 if direct else 0).on_conflict_do_nothing(
+        inviter_id=inviter, last_activity_at=at, opted_in=direct, trial_remaining=3 if direct else 0).on_conflict_do_nothing(
         index_elements=[Customer.telegram_id, Customer.is_test]))
     user = (await session.scalars(select(Customer).where(Customer.telegram_id == ident,
         Customer.is_test == is_test).with_for_update())).one()
@@ -87,7 +87,7 @@ async def customer(session, actor, is_test, at, ref, *, direct=False, interval=4
         user.notice_revision += 1
         if user.opted_in:
             user.idle_due = at + timedelta(minutes=3)
-            next_notice = next_scheduled_notice(at, interval)
+            next_notice = next_scheduled_notice(at, interval if direct else None)
             if user.daily_due is None or next_notice < user.daily_due:
                 user.daily_due = next_notice
         user.username = str(actor.get("username") or "")[:64]
@@ -520,7 +520,7 @@ async def handle(session, settings, keyring, event, update):
         action, *args = route.split(":")
     direct = settings.circles_direct_sales
     notice_config = await session.get(NoticeConfig, 1) if direct else None
-    interval = notice_config.interval_hours if notice_config else 4
+    interval = (notice_config.interval_hours if notice_config else 4) if direct else None
     user = await customer(session, actor, settings.payment_environment == "test", event.created_at,
                           argument.strip() if command == "/start" and not callback else "", direct=direct, interval=interval)
     value = number(args[0]) if args else 0

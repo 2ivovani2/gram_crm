@@ -4,7 +4,7 @@ from html import escape
 
 from sqlalchemy import or_, select
 
-from .circles_bot import MOSCOW, NOTICE_HOURS, next_scheduled_notice, notice_hours, visible
+from .circles_bot import MOSCOW, next_scheduled_notice, notice_hours, visible
 from .circles_models import Author, Clip, Customer, NoticeConfig
 from .circles_ui import emoji, markup
 from .models import InboxEvent, Outbox, utcnow
@@ -15,7 +15,7 @@ async def tick(sessions, settings, keyring):
     now = utcnow()
     async with sessions() as session, session.begin():
         config = await session.get(NoticeConfig, 1) if settings.circles_direct_sales else None
-        interval = config.interval_hours if config else 4
+        interval = (config.interval_hours if config else 4) if settings.circles_direct_sales else None
         daily_enabled = not settings.circles_direct_sales or (settings.circles_reactivation_enabled
                                                               and config is not None and config.enabled)
         active_slot = None
@@ -58,15 +58,13 @@ async def tick(sessions, settings, keyring):
             button = ("Смотреть кружки", "next", "watch", "success")
             sticker_id = ""
         else:
-            overnight = 24 - NOTICE_HOURS[-1] + NOTICE_HOURS[0]
-            interval = overnight if scheduled.astimezone(MOSCOW).hour == NOTICE_HOURS[0] else 4
-            fresh = await session.scalar(select(Clip.id).join(Author).where(
-                *visible(), Clip.published_at > scheduled - timedelta(hours=interval),
-                Clip.published_at <= scheduled).limit(1))
-            message = (f"{emoji('video')} В ленте появились новые кружки." if fresh
-                       else f"{emoji('watch')} Загляни в «Кружочки».")
+            if not await session.scalar(select(Clip.id).join(Author).where(
+                *visible(), Clip.published_at > scheduled - timedelta(days=1),
+                Clip.published_at <= scheduled).limit(1)):
+                return True
+            message = f"{emoji('video')} В ленте появились новые кружки."
             button = ("Открыть ленту", "reminder", "feed", "success")
-            sticker_id = settings.circles_digest_sticker_file_id if fresh else ""
+            sticker_id = settings.circles_digest_sticker_file_id
         payload = {"chat_id": user.telegram_id, "text": message, "reply_markup": markup([[button]]),
                    "_circles_notice": {"kind": kind, "customer_id": user.id, "revision": user.notice_revision,
                                        "scheduled": scheduled.isoformat()}}
