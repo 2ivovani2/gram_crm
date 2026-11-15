@@ -1,5 +1,16 @@
 """Telegram keyboard and emoji for the buyer storefront."""
 
+LEGAL_DOCUMENTS = {
+    "/privacy": ("Политика конфиденциальности", "https://partners.gramly.tech/partners/circles/privacy.html"),
+    "/terms": ("Пользовательское соглашение", "https://partners.gramly.tech/partners/circles/terms.html"),
+}
+
+
+def legal_document_links(command: str | None = None) -> str:
+    documents = (LEGAL_DOCUMENTS[command],) if command else LEGAL_DOCUMENTS.values()
+    return "\n".join(f'<a href="{url}">{title}</a>' for title, url in documents)
+
+
 MENU = (
     (("Смотреть кружки", "next", "watch", "success"),),
     (("Смотреть анкеты", "authors:0", "authors", None), ("Профиль", "profile", "profile", None)),

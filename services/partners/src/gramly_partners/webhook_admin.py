@@ -7,6 +7,7 @@ from pathlib import Path
 import httpx
 
 from .bot import ICONS
+from .circles_ui import LEGAL_DOCUMENTS
 from .config import Settings, get_settings
 from .telegram import Telegram, TelegramError
 
@@ -53,9 +54,9 @@ async def reconcile(settings: Settings, telegram: Telegram, *, apply: bool, avat
                     {"command": "start", "description": "Главное меню"},
                     {"command": "catalog", "description": "Открыть ленту"},
                     {"command": "purchases", "description": "Мои покупки"},
-                    {"command": "notifications", "description": "Настроить уведомления"},
-                    {"command": "stop", "description": "Отключить уведомления"},
                     {"command": "paysupport", "description": "Поддержка покупок"},
+                    *({"command": command[1:], "description": title}
+                      for command, (title, _) in LEGAL_DOCUMENTS.items()),
                 ]})
             await telegram.call(token, "setChatMenuButton", {"menu_button": {"type": "commands"}})
             if avatar:

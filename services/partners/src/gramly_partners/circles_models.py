@@ -39,7 +39,7 @@ class Customer(Base):
     qualified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     visit_day: Mapped[date | None] = mapped_column(Date)
     streak: Mapped[int] = mapped_column(default=0)
-    opted_in: Mapped[bool] = mapped_column(default=False)
+    opted_in: Mapped[bool] = mapped_column(default=True)
     last_activity_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     idle_due: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     daily_due: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))

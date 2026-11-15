@@ -1,9 +1,9 @@
-"""Customer opt-in reminders and publication digests."""
+"""Customer reminders and publication digests."""
 from datetime import timedelta
 
 from sqlalchemy import or_, select
 
-from .circles_bot import next_daily, visible
+from .circles_bot import MOSCOW, NOTICE_HOURS, next_scheduled_notice, visible
 from .circles_models import Author, Clip, Customer
 from .circles_ui import emoji, markup
 from .models import InboxEvent, Outbox, utcnow
@@ -24,25 +24,30 @@ async def tick(sessions, settings, keyring):
             scheduled = user.idle_due
             user.idle_due = None
             kind = "idle"
-            condition = ()
-            message = f"{emoji('see')} Продолжим просмотр?"
-            button = ("Открыть", "reminder", "open", "success")
         else:
             scheduled = user.daily_due
-            user.daily_due = next_daily(now)
+            user.daily_due = next_scheduled_notice(now)
             kind = "daily"
-            condition = (Clip.published_at > scheduled - timedelta(days=1), Clip.published_at <= scheduled)
-            message = f"{emoji('video')} В ленте появились новые кружки."
-            button = ("Открыть ленту", "reminder", "feed", "success")
-        if now - scheduled > timedelta(minutes=15) or not await session.scalar(
-            select(Clip.id).join(Author).where(*visible(), *condition).limit(1)
-        ):
+        if now - scheduled > timedelta(minutes=15):
             return True
-        payload = {"chat_id": user.telegram_id, "text": message, "reply_markup": markup([
-            [button], [("Не напоминать", "off")],
-        ]), "_circles_notice": {"kind": kind, "customer_id": user.id, "revision": user.notice_revision,
-                               "scheduled": scheduled.isoformat()}}
-        sticker_id = settings.circles_digest_sticker_file_id if kind == "daily" else settings.circles_sticker_file_id
+
+        if kind == "idle":
+            message = f"{emoji('see')} Продолжим просмотр?"
+            button = ("Открыть", "reminder", "open", "success")
+            sticker_id = settings.circles_sticker_file_id
+        else:
+            overnight = 24 - NOTICE_HOURS[-1] + NOTICE_HOURS[0]
+            interval = overnight if scheduled.astimezone(MOSCOW).hour == NOTICE_HOURS[0] else 4
+            fresh = await session.scalar(select(Clip.id).join(Author).where(
+                *visible(), Clip.published_at > scheduled - timedelta(hours=interval),
+                Clip.published_at <= scheduled).limit(1))
+            message = (f"{emoji('video')} В ленте появились новые кружки." if fresh
+                       else f"{emoji('watch')} Загляни в «Кружочки».")
+            button = ("Открыть ленту", "reminder", "feed", "success")
+            sticker_id = settings.circles_digest_sticker_file_id if fresh else ""
+        payload = {"chat_id": user.telegram_id, "text": message, "reply_markup": markup([[button]]),
+                   "_circles_notice": {"kind": kind, "customer_id": user.id, "revision": user.notice_revision,
+                                       "scheduled": scheduled.isoformat()}}
         method = "sendMessage"
         if sticker_id:
             payload["sticker"] = sticker_id

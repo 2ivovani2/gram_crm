@@ -172,12 +172,14 @@ Rollback uses compatible images; financial/access history is never downgraded aw
    bot username, payment terms URL and purchase support contact.
 2. Enable `PARTNERS_CIRCLES_ENABLED` and exercise an admin MP4 upload, published author and
    package, testnet invoice, paid credit and Telegram video note. Check a repeated invoice
-   event and video open, author reveal, task reward, `/stop` and old buyer access. Trial
+   event and video open, author reveal, task reward, the profile notification toggle and
+   old buyer access. Trial
    purchases stay separate from live purchase totals. The five view packs start as drafts.
 3. Before the live cutover, check the open orders, payouts and grants in the admin purchase
    archive. Apply `0009` before starting the new image. For catalogue preparation, use
    `PARTNERS_CIRCLES_ADMIN_ENABLED=true`. Publish only reviewed content and priced packs.
-4. Start storefront mode with `PARTNERS_CIRCLES_CHECKOUT_ENABLED=false`. With the existing
+4. Publish the storefront privacy and terms pages under `/partners/circles/` before updating
+   the bot. Start storefront mode with `PARTNERS_CIRCLES_CHECKOUT_ENABLED=false`. With the existing
    bot token and its current username, apply the profile through
    `python -m gramly_partners.webhook_admin --apply --avatar /app/assets/circles-avatar.png`.
    Register `circles-play.tgs` and `circles-new.tgs` in Telegram and configure

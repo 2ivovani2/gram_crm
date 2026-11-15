@@ -1,6 +1,6 @@
 import asyncio
 import json
-from datetime import timedelta
+from datetime import datetime, timedelta
 from decimal import Decimal
 from types import SimpleNamespace
 
@@ -89,6 +89,25 @@ async def test_native_menu_and_separate_storefront_cards(app):
         assert json.loads(keyring.decrypt(rows[-1].payload_ciphertext))["message_id"] == 17
 
 
+async def test_legal_documents_are_accessible_in_storefront(app):
+    sessions, settings, keyring = context(app)
+    for action, message in [
+        (None, "/start"), ("rules", ""), (None, "Магазин"), (None, "/help"),
+        (None, "/privacy@CirclesBot"), (None, "/terms"),
+    ]:
+        await tap(sessions, settings, keyring, 601, action, text=message)
+    async with sessions() as session:
+        rows = await session.scalars(select(Outbox).where(Outbox.method == "sendMessage").order_by(Outbox.id))
+        messages = [json.loads(keyring.decrypt(row.payload_ciphertext)) for row in rows]
+    privacy = "https://partners.gramly.tech/partners/circles/privacy.html"
+    terms = "https://partners.gramly.tech/partners/circles/terms.html"
+    for message in messages[:4]:
+        assert privacy in message["text"] and terms in message["text"]
+        assert message["link_preview_options"]["is_disabled"]
+    assert privacy in messages[4]["text"] and terms not in messages[4]["text"]
+    assert terms in messages[5]["text"] and settings.payment_terms_url not in messages[5]["text"]
+
+
 async def test_replayed_checkout_and_verified_payment_credit_only_once(app):
     sessions, settings, keyring = context(app)
     clip, author, pack, task = await catalog(sessions)
@@ -160,16 +179,17 @@ async def test_replayed_checkout_and_verified_payment_credit_only_once(app):
         assert await session.scalar(select(Order.last_error_code).where(Order.status == "review")) == "invoice_mismatch"
 
 
-async def test_reminders_and_first_view_attribution(app, monkeypatch):
+async def test_reminders_and_first_view_attribution(app):
     sessions, settings, keyring = context(app)
     clip, _, _, _ = await catalog(sessions)
     await tap(sessions, settings, keyring, 301)
     async with sessions() as session:
         inviter = await session.scalar(select(Customer).where(Customer.telegram_id == 301))
-        assert inviter.idle_due is None
+        assert inviter.opted_in
+        assert inviter.idle_due == inviter.last_activity_at + timedelta(minutes=3)
+        assert inviter.daily_due == circles_bot.next_scheduled_notice(inviter.last_activity_at)
     await tap(sessions, settings, keyring, 302, text=f"/start ref_{inviter.id}")
     await tap(sessions, settings, keyring, 302, f"clip:{clip}")
-    await tap(sessions, settings, keyring, 302, "on")
     async with sessions() as session, session.begin():
         user = await session.scalar(select(Customer).where(Customer.telegram_id == 302))
         assert user.inviter_id == inviter.id and not user.qualified_at
@@ -179,11 +199,15 @@ async def test_reminders_and_first_view_attribution(app, monkeypatch):
         user.daily_due = utcnow() - timedelta(minutes=1)
         clip_item = await session.get(Clip, clip)
         clip_item.published_at = utcnow() - timedelta(hours=1)
-    monkeypatch.setattr(circles_notices, "next_daily", circles_bot.next_daily)
     assert await circles_notices.tick(sessions, settings, keyring)
     assert await circles_notices.tick(sessions, settings, keyring)
     assert not await circles_notices.tick(sessions, settings, keyring)
     await tap(sessions, settings, keyring, 302, text="/stop")
+    await tap(sessions, settings, keyring, 302, "off")  # Legacy reminder button.
+    async with sessions() as session:
+        assert await session.scalar(select(Customer.opted_in).where(Customer.telegram_id == 302))
+    await tap(sessions, settings, keyring, 302, "notices")
+    await tap(sessions, settings, keyring, 302, "notices:off")
     await tap(sessions, settings, keyring, 302, f"clip:{clip}")
     await tap(sessions, settings, keyring, 302)
     async with sessions() as session:
@@ -192,6 +216,31 @@ async def test_reminders_and_first_view_attribution(app, monkeypatch):
         assert not user.opted_in and user.idle_due is None and user.daily_due is None
         notices = list(await session.scalars(select(Outbox).where(Outbox.circles_notice)))
         assert [notice.status for notice in notices] == ["cancelled", "cancelled"]
+
+
+async def test_scheduled_reminders_follow_moscow_slots(app, monkeypatch):
+    sessions, settings, keyring = context(app)
+    day = datetime(2026, 11, 16, 10, tzinfo=circles_bot.MOSCOW)
+    at = day - timedelta(hours=1)
+    async with sessions() as session, session.begin():
+        user = await circles_bot.customer(session, {"id": 301}, settings.payment_environment == "test", at, "")
+        user.idle_due = None
+        assert user.daily_due == day
+    for next_hour in (14, 18, 22, 10):
+        monkeypatch.setattr(circles_notices, "utcnow", lambda: day)
+        assert await circles_notices.tick(sessions, settings, keyring)
+        assert not await circles_notices.tick(sessions, settings, keyring)
+        expected = day.replace(hour=next_hour) if next_hour != 10 else day.replace(hour=10) + timedelta(days=1)
+        async with sessions() as session:
+            assert await session.scalar(select(Customer.daily_due)) == expected
+        day = expected
+    async with sessions() as session:
+        rows = list(await session.scalars(select(Outbox).where(Outbox.circles_notice)))
+        assert len(rows) == 4
+        for row in rows:
+            payload = json.loads(keyring.decrypt(row.payload_ciphertext))
+            assert "Загляни" in payload["text"]
+            assert len(payload["reply_markup"]["inline_keyboard"]) == 1
 
 
 async def test_admin_author_upload_publication_and_search(app, monkeypatch):

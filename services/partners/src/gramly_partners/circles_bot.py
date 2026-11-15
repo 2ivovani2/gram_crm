@@ -8,13 +8,13 @@ from sqlalchemy import func, select
 from sqlalchemy import update as sql_update
 from sqlalchemy.dialects.postgresql import insert
 
-from .bot import LEGAL_COMMANDS, LEGAL_DOCUMENTS, legal_document_links
 from .circles_models import Author, AuthorAccess, Clip, ClipAccess, Customer, Order, Pack, Task, TaskClaim
-from .circles_ui import MENU_ACTIONS, emoji, markup, menu
+from .circles_ui import LEGAL_DOCUMENTS, MENU_ACTIONS, emoji, legal_document_links, markup, menu
 from .models import IdempotencyRecord, Outbox, utcnow
 from .payments import _invoice_markup, enabled, enqueue, usd
 
 MOSCOW = ZoneInfo("Europe/Moscow")
+NOTICE_HOURS = (10, 14, 18, 22)
 KINDS = {"views": "просмотров", "reveals": "раскрытий"}
 PAGE = 10
 
@@ -25,6 +25,8 @@ def number(value: str) -> int:
 
 def send(session, keyring, buyer, text, rows=(), *, welcome=False, edit=None):
     payload = {"chat_id": buyer, "text": text, "parse_mode": "HTML"}
+    if any(url in text for _, url in LEGAL_DOCUMENTS.values()):
+        payload["link_preview_options"] = {"is_disabled": True}
     if welcome:
         payload["reply_markup"] = menu()
     elif rows:
@@ -34,10 +36,14 @@ def send(session, keyring, buyer, text, rows=(), *, welcome=False, edit=None):
     enqueue(session, keyring, None, buyer, "editMessageText" if edit else "sendMessage", payload)
 
 
-def next_daily(at: datetime) -> datetime:
+def next_scheduled_notice(at: datetime) -> datetime:
     local = at.astimezone(MOSCOW)
-    due = local.replace(hour=18, minute=0, second=0, microsecond=0)
-    return (due if due > local else due + timedelta(days=1)).astimezone(UTC)
+    for hour in NOTICE_HOURS:
+        slot = local.replace(hour=hour, minute=0, second=0, microsecond=0)
+        if slot > local:
+            return slot.astimezone(UTC)
+    return (local.replace(hour=NOTICE_HOURS[0], minute=0, second=0, microsecond=0)
+            + timedelta(days=1)).astimezone(UTC)
 
 
 def visible():
@@ -60,6 +66,9 @@ async def customer(session, actor, is_test, at, ref):
         user.notice_revision += 1
         if user.opted_in:
             user.idle_due = at + timedelta(minutes=3)
+            next_notice = next_scheduled_notice(at)
+            if user.daily_due is None or next_notice < user.daily_due:
+                user.daily_due = next_notice
         user.username = str(actor.get("username") or "")[:64]
         user.name = " ".join(str(actor.get(key) or "") for key in ("first_name", "last_name")).strip()[:160]
         day = at.astimezone(MOSCOW).date()
@@ -85,7 +94,7 @@ async def shop(session, keyring, user, kind, page=0, note="", *, edit=None):
     text = f"{emoji('shop')} <b>Магазин</b>\n\n{emoji('balance')} {balance_label}: <b>{balance}</b>"
     if note:
         text += f"\n{note}"
-    send(session, keyring, user.telegram_id, f"{text}\n\n{listing}\n\nОплата через Crypto Pay.", rows, edit=edit)
+    send(session, keyring, user.telegram_id, f"{text}\n\n{listing}\n\nОплата через Crypto Pay.\n{legal_document_links()}", rows, edit=edit)
 
 
 def pager(route, page, count):
@@ -294,7 +303,7 @@ async def handle(session, settings, keyring, event, update):
         action, *args = raw.split(":")[1:]
     else:
         route = MENU_ACTIONS.get(message_text.casefold()) or {
-            "/stop": "off", "/notifications": "notices", "/paysupport": "support",
+            "/paysupport": "support",
             "/catalog": "feed", "/purchases": "purchases",
         }.get(command, "home")
         action, *args = route.split(":")
@@ -303,25 +312,25 @@ async def handle(session, settings, keyring, event, update):
     value = number(args[0]) if args else 0
     if value > 2**31 - 1:
         return
-    if action in {"on", "off"}:
-        user.opted_in = action == "on"
+    if action == "notices" and args in (["on"], ["off"]):
+        user.opted_in = args == ["on"]
         user.idle_due = utcnow() + timedelta(minutes=3) if user.opted_in else None
-        user.daily_due = next_daily(utcnow()) if user.opted_in else None
+        user.daily_due = next_scheduled_notice(utcnow()) if user.opted_in else None
         if not user.opted_in:
             await session.execute(sql_update(Outbox).where(Outbox.circles_notice, Outbox.bot_id.is_(None),
                 Outbox.chat_id == user.telegram_id, Outbox.status == "pending").values(
                 status="cancelled", payload_ciphertext=keyring.encrypt("{}")))
         send(session, keyring, user.telegram_id, "Уведомления включены." if user.opted_in else "Уведомления отключены.")
     elif action == "notices":
-        send(session, keyring, user.telegram_id, "Напоминания и новые подборки.",
-             [[("Отключить", "off")] if user.opted_in else [("Включить", "on")]])
+        hours = ", ".join(f"{hour}:00" for hour in NOTICE_HOURS)
+        send(session, keyring, user.telegram_id,
+             f"<b>Уведомления</b>\n\nНапоминание через 3 минуты бездействия. "
+             f"Уведомления по расписанию — {hours} по Москве.",
+             [[("Отключить", "notices:off")] if user.opted_in else [("Включить", "notices:on")]])
     elif action == "support":
         name = settings.payment_support_username.lstrip("@")
-        terms = settings.payment_terms_url
-        send(session, keyring, user.telegram_id,
-             f"Поддержка покупок · @{escape(name)}" if name else "Контакт поддержки пока недоступен.")
-        if terms.startswith("https://"):
-            send(session, keyring, user.telegram_id, f'<a href="{escape(terms, quote=True)}">Условия покупок</a>')
+        contact = f"Поддержка покупок · @{escape(name)}" if name else "Контакт поддержки пока недоступен."
+        send(session, keyring, user.telegram_id, f"{contact}\n\n{legal_document_links()}")
     elif action == "next" or action in {"clip", "more"} and value:
         await view(session, keyring, user, value if action == "clip" else None,
                    author_id=value if action == "more" else None)
@@ -396,34 +405,33 @@ async def handle(session, settings, keyring, event, update):
         send(session, keyring, user.telegram_id,
              f"{emoji('invite')} <b>Пригласить друга</b>\n\n{link}" if link else "Ссылка пока недоступна.")
     elif action in {"faq", "rules"}:
-        terms = settings.payment_terms_url
         details = ("Просмотр нового кружка стоит один просмотр. Полная анкета стоит одно раскрытие. "
                    "Повторный доступ бесплатный. Просмотры и раскрытия можно получить в магазине или за задания.")
-        if action == "rules" and terms.startswith("https://"):
-            details += f'\n\n<a href="{escape(terms, quote=True)}">Условия покупок</a>'
+        if action == "rules":
+            details += f"\n\n{legal_document_links()}"
         send(session, keyring, user.telegram_id,
              f"{emoji('info')} <b>{'FAQ' if action == 'faq' else 'Правила'}</b>\n\n{details}")
-    elif not callback and settings.legal_documents_enabled and command in LEGAL_COMMANDS:
-        if command == "/help":
-            text = legal_document_links()
-        else:
-            title, url = LEGAL_DOCUMENTS[command]
-            if command == "/terms" and settings.payment_terms_url.startswith("https://"):
-                url = settings.payment_terms_url
-            text = f'<a href="{escape(url, quote=True)}">{escape(title)}</a>'
-        send(session, keyring, user.telegram_id, text)
+    elif not callback and command == "/help":
+        send(session, keyring, user.telegram_id, f"<b>Документы</b>\n\n{legal_document_links()}")
+    elif not callback and command in LEGAL_DOCUMENTS:
+        send(session, keyring, user.telegram_id, legal_document_links(command))
     else:
         if command == "/start" and settings.circles_sticker_file_id:
             enqueue(session, keyring, None, user.telegram_id, "sendSticker",
                     {"chat_id": user.telegram_id, "sticker": settings.circles_sticker_file_id})
         name = escape(str(actor.get("first_name") or "")[:128])
+        footer = ""
+        if command == "/start" and not callback:
+            if user.opted_in:
+                footer += "\n\nНапоминания включены. Настроить их можно в разделе «Профиль → Уведомления»."
+            footer += f"\n\n{legal_document_links()}"
         greeting = f'Привет, <a href="tg://user?id={user.telegram_id}">{name}</a>!' if name else "Привет!"
         send(session, keyring, user.telegram_id,
              f"{emoji('welcome')} <b>{greeting} Я — бот «Кружочки»</b>\n\n"
              f"{emoji('video')} <i>Смотри кружки и открывай анкеты авторов</i>\n"
              f"{emoji('see')} <i>Первый просмотр списывает один просмотр, повторный бесплатный</i>\n"
              f"{emoji('react')} <i>Ставь реакции и находи интересных авторов</i>\n\n"
-             f"<b>Хочешь начать?</b>\nНажми «Смотреть кружки» в меню {emoji('down')}", welcome=True)
+             f"<b>Хочешь начать?</b>\nНажми «Смотреть кружки» в меню {emoji('down')}{footer}", welcome=True)
 
 
 
