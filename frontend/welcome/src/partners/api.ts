@@ -47,6 +47,7 @@ export type TeamIdentity = TeamAccess & {
   telegram_id?: number;
   owner_allowed: boolean;
   ledger_mode: LedgerMode;
+  circles_enabled?: boolean;
 };
 export const allowed = (access: TeamAccess, permission: string | string[]) =>
   access.is_super_admin ||

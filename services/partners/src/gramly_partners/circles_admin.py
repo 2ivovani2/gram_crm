@@ -1,0 +1,234 @@
+"""Hello-admin storefront catalogue, customers and reconciliation reports."""
+from typing import Annotated, Literal
+
+from fastapi import APIRouter, HTTPException, Query, Request
+from pydantic import BaseModel, Field, StringConstraints
+from sqlalchemy import func, or_, select, text
+from sqlalchemy.exc import IntegrityError
+
+from .auth import AdminDep, MutationAdminDep, SessionDep
+from .circles_models import Author, Clip, ClipAccess, Customer, Order, Pack, Task, TaskClaim
+from .models import Media, PayoutRequest, utcnow
+from .payment_models import PaymentOrder
+from .services import mutate, usd
+
+router = APIRouter(prefix="/api/admin/v1/partners/circles", tags=["circles-admin"])
+PAGE = 30
+Page = Annotated[int, Query(ge=1, le=2000)]
+Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]
+Kind = Literal["views", "reveals"]
+TABLES = {"authors": Author, "clips": Clip, "packs": Pack, "tasks": Task}
+
+
+class AuthorInput(BaseModel):
+    name: Title
+    gender: Literal["female", "male"]
+    teaser: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)]
+    profile: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
+    published: bool = False
+
+
+class ClipInput(BaseModel):
+    title: Title
+    author_id: int = Field(gt=0)
+    media_id: str = Field(min_length=1, max_length=36)
+    sort_order: int = Field(default=0, ge=0, le=1_000_000)
+    status: Literal["draft", "published", "archived"] = "draft"
+
+
+class PackInput(BaseModel):
+    kind: Kind
+    units: int = Field(gt=0, le=1_000_000)
+    price_cents: int | None = Field(default=None, gt=0, le=100_000_000)
+    published: bool = False
+
+
+class TaskInput(BaseModel):
+    title: Title
+    kind: Literal["clips", "streak", "invite"]
+    target: int = Field(gt=0, le=10_000)
+    reward_kind: Kind
+    reward: int | None = Field(default=None, gt=0, le=10_000)
+    published: bool = False
+
+
+def mapping(row, keys):
+    return {key: getattr(row, key) for key in keys.split()}
+
+
+def serialize(resource, row):
+    if resource == "clips":
+        return {**mapping(row, "id title author_id media_id sort_order published_at archived_at"),
+                "status": "archived" if row.archived_at else "published" if row.published_at else "draft",
+                "preview_url": f"/api/admin/v1/partners/media/{row.media_id}"}
+    return mapping(row, {
+        "authors": "id name gender teaser profile published",
+        "packs": "id kind units price_cents published",
+        "tasks": "id title kind target reward_kind reward published",
+    }[resource])
+
+
+def list_result(items, page, convert):
+    return {"items": [convert(row) for row in items[:PAGE]], "page": page, "has_more": len(items) > PAGE}
+
+
+async def page_rows(session, query, page):
+    return list(await session.scalars(query.offset((page - 1) * PAGE).limit(PAGE + 1)))
+
+
+@router.get("/customers")
+async def customers(admin: AdminDep, session: SessionDep, is_test: bool = False, page: Page = 1,
+                    q: Annotated[str, Query(max_length=64)] = ""):
+    query = select(Customer).where(Customer.is_test == is_test)
+    q = q.strip().removeprefix("@")
+    if q:
+        filters = [Customer.username.icontains(q, autoescape=True), Customer.name.icontains(q, autoescape=True)]
+        if q.isascii() and q.isdecimal() and len(q) <= 18:
+            filters.append(Customer.telegram_id == int(q))
+        query = query.where(or_(*filters))
+    rows = await page_rows(session, query.order_by(Customer.id.desc()), page)
+    return list_result(rows, page, lambda row: mapping(
+        row, "id telegram_id name username views reveals last_activity_at opted_in"))
+
+
+@router.get("/customers/{customer_id}")
+async def customer_detail(customer_id: int, admin: AdminDep, session: SessionDep, page: Page = 1,
+                          is_test: bool = False, history: Literal["views", "purchases"] = "views"):
+    user = await session.get(Customer, customer_id)
+    if not user or user.is_test != is_test:
+        raise HTTPException(404, "Пользователь не найден")
+    if history == "purchases":
+        query = select(Order).where(Order.customer_id == user.id).order_by(Order.created_at.desc(), Order.id)
+        return list_result(await page_rows(session, query, page), page, order_json)
+    query = (select(ClipAccess, Clip.title).join(Clip, Clip.id == ClipAccess.clip_id)
+             .where(ClipAccess.customer_id == user.id).order_by(ClipAccess.accessed_at.desc(), ClipAccess.clip_id)
+             .offset((page - 1) * PAGE).limit(PAGE + 1))
+    rows = (await session.execute(query)).all()
+    return list_result(rows, page, lambda row: {"clip_id": row[0].clip_id, "title": row[1],
+                                               "accessed_at": row[0].accessed_at})
+
+
+def order_json(row):
+    return mapping(row, "id customer_id kind units price_cents status created_at paid_at last_error_code")
+
+
+@router.get("/purchases")
+async def purchases(admin: AdminDep, session: SessionDep, is_test: bool = False, page: Page = 1):
+    # Bound reporting independently of payment reconciliation.
+    await session.execute(text("SET LOCAL statement_timeout = '2s'"))
+    by_pack = (await session.execute(select(Order.kind, Order.units, func.count(), func.sum(Order.price_cents))
+        .where(Order.is_test == is_test, Order.status == "paid").group_by(Order.kind, Order.units)
+        .order_by(func.count().desc()).limit(30))).all()
+    paid, revenue = (await session.execute(select(func.count(), func.coalesce(func.sum(Order.price_cents), 0))
+        .where(Order.is_test == is_test, Order.status == "paid"))).one()
+    queue = await session.scalar(select(func.count()).select_from(Order).where(
+        Order.is_test == is_test, Order.status.in_(("invoice_unknown", "review"))))
+    rows = await page_rows(session, select(Order).where(Order.is_test == is_test)
+                           .order_by(Order.created_at.desc(), Order.id), page)
+    return {**list_result(rows, page, order_json), "paid": paid, "revenue_usd": usd(int(revenue)), "review": queue,
+            "popular": [{"kind": kind, "units": units, "orders": count,
+                         "revenue_usd": usd(int(total))} for kind, units, count, total in by_pack]}
+
+
+@router.get("/legacy")
+async def legacy(admin: AdminDep, session: SessionDep, page: Page = 1, is_test: bool = False,
+                 kind: Literal["orders", "payouts", "grants"] = "orders"):
+    from .buyer_models import BuyerGrant
+
+    model, fields = {
+        "orders": (PaymentOrder, "id status buyer_telegram_id price_cents created_at"),
+        "payouts": (PayoutRequest, "id status amount_cents created_at"),
+        "grants": (BuyerGrant, "id buyer_telegram_id bot_id bundle_id revoked_at created_at"),
+    }[kind]
+    rows = await page_rows(session, select(model).where(model.is_test == is_test).order_by(model.id.desc()), page)
+    return list_result(rows, page, lambda row: mapping(row, fields))
+
+
+@router.get("/{resource}")
+async def catalogue(resource: Literal["authors", "clips", "packs", "tasks"], admin: AdminDep,
+                    session: SessionDep, page: Page = 1):
+    model = TABLES[resource]
+    rows = await page_rows(session, select(model).order_by(model.id.desc()), page)
+    result = list_result(rows, page, lambda row: serialize(resource, row))
+    if resource == "tasks" and result["items"]:
+        counts = dict((await session.execute(select(TaskClaim.task_id, func.count())
+            .where(TaskClaim.task_id.in_([item["id"] for item in result["items"]]))
+            .group_by(TaskClaim.task_id))).all())
+        for item in result["items"]:
+            item["completed"] = counts.get(item["id"], 0)
+    return result
+
+
+async def save(request, admin, session, resource, item_id, body):
+    async def operation():
+        model = TABLES[resource]
+        row = None if item_id is None else await session.get(model, item_id, with_for_update=True)
+        if item_id is not None and row is None:
+            raise HTTPException(404, "Запись не найдена")
+        values = body.model_dump()
+        if resource == "packs":
+            if body.kind == "views" and body.units not in {10, 50, 200, 500, 1000}:
+                raise HTTPException(422, "Доступны пакеты на 10, 50, 200, 500 и 1000 просмотров")
+            if body.published and body.price_cents is None:
+                raise HTTPException(422, "Укажите цену")
+            if row and (body.kind, body.units) != (row.kind, row.units):
+                raise HTTPException(409, "Для другого состава создайте новый пакет")
+        if resource == "tasks" and body.published and not body.reward:
+            raise HTTPException(422, "Укажите награду")
+        if resource == "clips":
+            author = await session.get(Author, body.author_id)
+            if not author or not await session.get(Media, body.media_id):
+                raise HTTPException(422, "Выберите автора и загруженный файл")
+            if row and (body.media_id, body.author_id) != (row.media_id, row.author_id):
+                raise HTTPException(409, "Для другого видео или автора создайте новую запись")
+            if body.status == "published" and not author.published:
+                raise HTTPException(422, "Сначала опубликуйте анкету автора")
+            if row and row.published_at and body.status == "draft":
+                raise HTTPException(409, "Опубликованный кружок можно архивировать")
+            values.pop("status")
+            values.update(published_at=(row.published_at if row else None) or
+                          (utcnow() if body.status == "published" else None),
+                          archived_at=utcnow() if body.status == "archived" else None)
+        if not row:
+            row = model(**values)
+            session.add(row)
+        else:
+            for key, value in values.items():
+                setattr(row, key, value)
+        try:
+            await session.flush()
+        except IntegrityError:
+            raise HTTPException(409, "Такая запись уже существует") from None
+        result = serialize(resource, row)
+        return {key: value.isoformat() if key.endswith("_at") and value else value for key, value in result.items()}
+
+    return await mutate(request, session, f"admin:{admin.username}", body.model_dump(), operation,
+                        actor=admin.username, reason="Управление магазином «Кружочки»", resource=resource)
+
+
+@router.post("/authors")
+@router.put("/authors/{item_id}")
+async def save_author(body: AuthorInput, request: Request, admin: MutationAdminDep, session: SessionDep,
+                      item_id: int | None = None):
+    return await save(request, admin, session, "authors", item_id, body)
+
+
+@router.post("/clips")
+@router.put("/clips/{item_id}")
+async def save_clip(body: ClipInput, request: Request, admin: MutationAdminDep, session: SessionDep,
+                    item_id: int | None = None):
+    return await save(request, admin, session, "clips", item_id, body)
+
+
+@router.post("/packs")
+@router.put("/packs/{item_id}")
+async def save_pack(body: PackInput, request: Request, admin: MutationAdminDep, session: SessionDep,
+                    item_id: int | None = None):
+    return await save(request, admin, session, "packs", item_id, body)
+
+
+@router.post("/tasks")
+@router.put("/tasks/{item_id}")
+async def save_task(body: TaskInput, request: Request, admin: MutationAdminDep, session: SessionDep,
+                    item_id: int | None = None):
+    return await save(request, admin, session, "tasks", item_id, body)

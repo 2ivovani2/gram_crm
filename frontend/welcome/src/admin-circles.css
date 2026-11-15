@@ -1,0 +1,45 @@
+.circles-admin {
+  display: grid;
+  gap: 16px;
+  min-width: 0;
+}
+.circles-admin section,
+.circles-admin .partners-form {
+  display: grid;
+  gap: 12px;
+  min-width: 0;
+}
+.circles-admin .partners-form fieldset {
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+.circles-admin label {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+}
+.circles-admin :is(input:not([type="checkbox"]), select, textarea, video) {
+  max-width: 100%;
+}
+.circles-admin textarea {
+  width: min(100%, 38rem);
+  resize: vertical;
+}
+.circles-admin video {
+  aspect-ratio: 1;
+  border-radius: 50%;
+  object-fit: cover;
+  background: #171926;
+}
+.circles-admin .partners-stats {
+  display: grid;
+  gap: 12px;
+  grid-template-columns: repeat(auto-fit, minmax(140px, 1fr));
+  margin: 0;
+}
+.circles-admin .partners-stats dd {
+  font-variant-numeric: tabular-nums;
+  margin: 0;
+  font-size: 1.4rem;
+}

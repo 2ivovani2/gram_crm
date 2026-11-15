@@ -18,6 +18,7 @@ import {
   date,
   mutationKey,
   partnersApi,
+  PartnersError,
   statusText,
   usd,
 } from "./api";
@@ -778,13 +779,20 @@ function App() {
   const [session, setSession] = useState<Session | null>(null),
     [error, setError] = useState(""),
     [loading, setLoading] = useState(true),
-    [retry, setRetry] = useState(0);
+    [retry, setRetry] = useState(0),
+    [storefront, setStorefront] = useState<{ url: string | null } | null>(null);
   useEffect(() => {
     let stopped = false;
     void (async () => {
       setLoading(true);
       setError("");
       try {
+        const store = await partnersApi<{ enabled: boolean; url: string | null }>("/storefront")
+          .catch(error => {
+            if (error instanceof PartnersError && error.status === 404) return null;
+            throw error;
+          });
+        if (store?.enabled) { if (!stopped) setStorefront(store); return; }
         await loadTelegramSdk();
         const tg = window.Telegram?.WebApp;
         tg?.ready();
@@ -819,6 +827,10 @@ function App() {
         <Loading />
       </div>
     );
+  if (storefront) return <main className="partners-outside" data-product="partners">
+    <h1>Кружочки</h1><p>Лента, магазин и покупки доступны в Telegram.</p>
+    {storefront.url && <a className="button" href={storefront.url}>Открыть «Кружочки»</a>}
+  </main>;
   if (error)
     return (
       <main className="partners-outside" data-product="partners">

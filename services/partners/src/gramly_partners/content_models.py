@@ -21,7 +21,7 @@ from .models import Base, utcnow
 
 class BundleMedia(Base):
     __tablename__ = "partners_bundle_media"
-    __table_args__ = (UniqueConstraint("catalog_item_id", "position"), CheckConstraint("position >= 0"))
+    __table_args__ = (UniqueConstraint("catalog_item_id", "position"), CheckConstraint("position >= 0", name="partners_bundle_media_position_check"))
     catalog_item_id: Mapped[int] = mapped_column(ForeignKey("partners_catalog_item.id", ondelete="RESTRICT"),
                                                 primary_key=True)
     media_id: Mapped[str] = mapped_column(ForeignKey("partners_media.id", ondelete="RESTRICT"), primary_key=True)
@@ -31,7 +31,7 @@ class BundleMedia(Base):
 class InstanceStateHistory(Base):
     __tablename__ = "partners_instance_state"
     __table_args__ = (UniqueConstraint("instance_id", "bot_revision", "state"),
-                     CheckConstraint("state IN ('connecting','active','paused','error','detaching','detached')"),
+                     CheckConstraint("state IN ('connecting','active','paused','error','detaching','detached')", name="partners_instance_state_state_check"),
                      Index("partners_instance_state_asof", "instance_id", "occurred_at", "id"))
     id: Mapped[int] = mapped_column(primary_key=True)
     instance_id: Mapped[int] = mapped_column(ForeignKey("partners_program_assignment.id", ondelete="RESTRICT"))
@@ -43,8 +43,8 @@ class InstanceStateHistory(Base):
 class ContentCycle(Base):
     __tablename__ = "partners_content_cycle"
     __table_args__ = (UniqueConstraint("instance_id", "cycle_key"),
-                     CheckConstraint("target BETWEEN 0 AND 15 AND assigned BETWEEN 0 AND target"),
-                     CheckConstraint("status IN ('pending','complete','skipped','closed')"),
+                     CheckConstraint("target BETWEEN 0 AND 15 AND assigned BETWEEN 0 AND target", name="partners_content_cycle_check"),
+                     CheckConstraint("status IN ('pending','complete','skipped','closed')", name="partners_content_cycle_status_check"),
                      Index("partners_content_cycle_pending", "instance_id", "boundary_at", "id",
                            postgresql_where=text("status = 'pending'")))
     id: Mapped[int] = mapped_column(primary_key=True)

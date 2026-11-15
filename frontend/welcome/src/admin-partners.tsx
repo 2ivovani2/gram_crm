@@ -17,6 +17,7 @@ import {
 } from "./partners/shared";
 import "./partners/partners.css";
 import "./admin-partners.css";
+import AdminCircles from "./admin-circles";
 type Panel = ManagementPanelName | TeamPanelName;
 type LeaveGuard = (leave: () => void) => void;
 export default function AdminPartners({
@@ -65,6 +66,7 @@ export default function AdminPartners({
         retry={identity.reload}
       />
     );
+  if (identity.data?.circles_enabled) return <AdminCircles access={identity.data} onLeaveGuard={onLeaveGuard} />;
   if (!identity.data || !selected)
     return (
       <Empty>

@@ -116,7 +116,7 @@ async function team(
     return r.fulfill({ json: null });
   });
   await page.goto(`${origin}/admin.html`);
-  await page.getByRole("button", { name: /^GramlyPartners/ }).click();
+  await page.getByRole("button", { name: "Кружочки", exact: true }).click();
   await expect(nav(page)).toBeVisible();
   return { seen, identity };
 }

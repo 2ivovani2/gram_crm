@@ -30,6 +30,12 @@ from .telegram import Telegram, TelegramError
 from .webhooks import TOKEN_PATTERN, actor_id
 
 ICONS = DEFAULT_OWNER_ICONS
+LEGAL_DOCUMENTS = {
+    "/privacy": ("Политика конфиденциальности", "https://partners.gramly.tech/partners/privacy.html"),
+    "/terms": ("Пользовательское соглашение", "https://partners.gramly.tech/partners/terms.html"),
+}
+LEGAL_COMMANDS = {*LEGAL_DOCUMENTS, "/help"}
+SUPPORT_URL = "https://t.me/gramlysup"
 
 # Each task carries its own verified semantic registry; no shared mutable theme.
 _icons: ContextVar[dict[str, str] | None] = ContextVar("partners_owner_icons", default=None)
@@ -49,6 +55,8 @@ def main_buttons(settings: Settings) -> dict[str, Any]:
     rows = [[button("Выбрать программу", "program", data="programs")],
             [button("Личный кабинет", "cabinet", web_app=settings.mini_app_url)],
             [button("Помощь и FAQ", "faq", data="faq")]]
+    if settings.legal_documents_enabled:
+        rows.append([button("Поддержка", "faq", url=SUPPORT_URL)])
     products = []
     for label, username, icon in (("Gramly Hello", settings.hello_bot_username, "hello"),
                                   ("Gramly View", settings.view_bot_username, "view")):
@@ -64,11 +72,20 @@ def heading(title: str, icon: str, fallback: str) -> str:
     return f'{prefix}<b>{html.escape(title)}</b>'
 
 
+def owner_message_command(update: dict[str, Any]) -> str:
+    message = update.get("message") or {}
+    return str(message.get("text", "")).split(" ", 1)[0].split("@", 1)[0].lower()
+
+
+def legal_document_links() -> str:
+    return "\n".join(f'<a href="{url}">{title}</a>' for title, url in LEGAL_DOCUMENTS.values())
+
+
 def enqueue(session: AsyncSession, keyring: TokenKeyring, chat_id: int, message: str,
             markup: dict[str, Any] | None = None, *, bot_id: int | None = None,
-            banner: str | None = None) -> None:
+            banner: str | None = None, standalone: bool = False) -> None:
     from .owner_ui import stage_screen
-    if bot_id is None:
+    if bot_id is None and not standalone:
         stage_screen(session, keyring, chat_id, message, markup)
         return
     payload = {"chat_id": chat_id, "text": message, "parse_mode": "HTML",
@@ -188,7 +205,19 @@ async def _owner_event(session: AsyncSession, settings: Settings, keyring: Token
     if callback.get("id"):
         session.add(Outbox(chat_id=actor, method="answerCallbackQuery", payload_ciphertext=keyring.encrypt(
             json.dumps({"callback_query_id": callback["id"]}))))
-    command = str(message.get("text", "")).split(" ", 1)[0].split("@", 1)[0].lower()
+    command = owner_message_command(update)
+    if settings.legal_documents_enabled and command in LEGAL_COMMANDS:
+        if command == "/help":
+            body = "<b>Помощь · Gramly Partners</b>\n\n" + legal_document_links()
+        else:
+            title, url = LEGAL_DOCUMENTS[command]
+            body = f'<a href="{url}">{title}</a>'
+            if command == "/terms" and settings.payment_terms_url and settings.payment_terms_url != url:
+                purchase_url = html.escape(settings.payment_terms_url, quote=True)
+                body += f'\n<a href="{purchase_url}">Условия покупки</a>'
+        enqueue(session, keyring, actor, body,
+                {"inline_keyboard": [[button("Поддержка", "faq", url=SUPPORT_URL)]]}, standalone=True)
+        return
     if command in {"/terms", "/paysupport", "/support"}:
         from .owner_ui import owner_state
         session.info["owner_ui_state"] = await owner_state(session, actor, lock=True)
@@ -201,7 +230,12 @@ async def _owner_event(session: AsyncSession, settings: Settings, keyring: Token
         enqueue(session, keyring, actor, body)
         return
     if not settings.owner_allowed(actor):
-        enqueue(session, keyring, actor, "<b>GramlyPartners</b> · закрытый тестовый доступ. Публичный запуск ещё не открыт.")
+        body = "<b>GramlyPartners</b> · закрытый тестовый доступ. Публичный запуск ещё не открыт."
+        markup = None
+        if settings.legal_documents_enabled:
+            body += "\n\n" + legal_document_links()
+            markup = {"inline_keyboard": [[button("Поддержка", "faq", url=SUPPORT_URL)]]}
+        enqueue(session, keyring, actor, body, markup)
         return
     sender = (callback or message).get("from") or {}
     await session.execute(insert(Owner).values(telegram_id=actor, username=str(sender.get("username", ""))[:64],
@@ -218,6 +252,9 @@ async def _owner_event(session: AsyncSession, settings: Settings, keyring: Token
     if membership is not None and not membership["allowed"]:
         from .required_channel import gate_screen
         body, markup = gate_screen(settings, membership)
+        if settings.legal_documents_enabled:
+            body += "\n\n" + legal_document_links()
+            markup["inline_keyboard"].append([button("Поддержка", "faq", url=SUPPORT_URL)])
         enqueue(session, keyring, actor, body, markup)
         return
     value = str(message.get("text") or message.get("caption") or "")
@@ -237,7 +274,9 @@ async def _owner_event(session: AsyncSession, settings: Settings, keyring: Token
                     session.add(Outbox(chat_id=actor, method=RENDER_METHOD,
                                        payload_ciphertext=keyring.encrypt(json.dumps(payload))))
                 return
-        elif (command not in {"menu", "programs", "faq", "required-channel:check"} and not command.startswith(("category:", "program:"))
+        elif (command not in {"menu", "programs", "faq", "required-channel:check"}
+              and not (command == "documents" and settings.legal_documents_enabled)
+              and not command.startswith(("category:", "program:"))
               and not (not settings.owner_ui_enabled and not ui.get("revision") and command.startswith("connect:"))):
             # Legacy menus may navigate; old connection buttons can never change a form.
             enqueue(session, keyring, actor,
@@ -274,7 +313,8 @@ async def _owner_event(session: AsyncSession, settings: Settings, keyring: Token
                 heading("Gramly Partners", "program", "🐊") + "\n\n<blockquote>Подключите своего бота к партнёрской программе. Продажи, доход и управление — в личном кабинете.</blockquote>\n\nВыберите программу, чтобы начать."
                 + ("\n\n<b>Тестовый контур</b> · оплаты и выплаты без реальных денег."
                    if settings.payment_environment == "test" else
-                   "\n\nСтатистика продаж и заявки на выплату — в личном кабинете."), main_buttons(settings),
+                   "\n\nСтатистика продаж и заявки на выплату — в личном кабинете.")
+                + ("\n\n" + legal_document_links() if settings.legal_documents_enabled else ""), main_buttons(settings),
                 banner=None)
     elif command == "programs":
         programs = list(await session.scalars(select(Program).where(Program.is_available.is_(True)).order_by(Program.id)))
@@ -309,10 +349,17 @@ async def _owner_event(session: AsyncSession, settings: Settings, keyring: Token
     elif command == "faq":
         rows = list(await session.scalars(select(Faq).order_by(Faq.id)))
         content = "\n\n".join(f"{row.question}\n{row.answer}" for row in rows)
+        markup = [[button("Меню", "back", data="menu")]]
+        if settings.legal_documents_enabled:
+            markup.insert(0, [button("Документы", "faq", data="documents")])
         section(session, keyring, actor, "FAQ · GramlyPartners", content or "Ответы появятся здесь.",
-                {"inline_keyboard": [[button("Меню", "back", data="menu")]]},
+                {"inline_keyboard": markup},
                 "Полные ответы также доступны в личном кабинете.",
                 icon="faq", fallback="❔")
+    elif command == "documents" and settings.legal_documents_enabled:
+        enqueue(session, keyring, actor, "<b>Документы</b>\n\n" + legal_document_links(),
+                {"inline_keyboard": [[button("Поддержка", "faq", url=SUPPORT_URL)],
+                                     [button("Назад", "back", data="faq")]]})
     else:
         enqueue(session, keyring, actor, "Выберите действие ниже.", main_buttons(settings))
 
@@ -409,6 +456,22 @@ async def client_event(session: AsyncSession, settings: Settings, keyring: Token
     instance = await session.scalar(select(ProgramAssignment).where(
         ProgramAssignment.bot_id == bot.id, ProgramAssignment.program_id == bot.program_id,
         ProgramAssignment.ended_at.is_(None)))
+    if settings.circles_enabled:
+        from . import buyer, payments
+
+        callback = (update.get("callback_query") or {}).get("data", "")
+        command = str(message.get("text") or "").partition(" ")[0].partition("@")[0]
+        if isinstance(callback, str) and callback.startswith("pay:"):
+            await payments.process_callback(session, settings, keyring, event, update)
+        elif command == "/purchases" or isinstance(callback, str) and callback.startswith(
+                ("buyer:purchases", "buyer:deliver:")):
+            await buyer.handle(session, settings, keyring, event, update)
+        else:
+            text = "Магазин переехал. Старые покупки доступны через /purchases."
+            if settings.interface_bot_username:
+                text += f" Новый бот: @{settings.interface_bot_username.lstrip('@')}."
+            payments.enqueue(session, keyring, bot.id, actor, "sendMessage", {"chat_id": actor, "text": text})
+        return
     if instance:
         from .buyer_notifications import record_activity
         await record_activity(session, settings, bot, instance, event, update)

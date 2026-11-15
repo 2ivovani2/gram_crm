@@ -44,16 +44,17 @@ class Telegram:
         self.test_environment = test_environment
 
     async def call(self, token: str, method: str, payload: dict[str, Any] | None = None, *,
-                   video: BinaryIO | None = None) -> Any:
+                   video: BinaryIO | None = None, profile_photo: BinaryIO | None = None) -> Any:
         started, status = time.perf_counter(), "success"
         try:
             # One deadline includes all existing definite-rejection fallbacks.
             timeout = (_PRECHECKOUT_TOTAL_TIMEOUT_SECONDS if method == "answerPreCheckoutQuery"
-                       else _VIDEO_TOTAL_TIMEOUT_SECONDS if video is not None else _TOTAL_TIMEOUT_SECONDS)
+                       else _VIDEO_TOTAL_TIMEOUT_SECONDS if video is not None or profile_photo is not None
+                       else _TOTAL_TIMEOUT_SECONDS)
             async with asyncio.timeout(timeout):
-                return await self._call(token, method, payload, video=video)
+                return await self._call(token, method, payload, video=video, profile_photo=profile_photo)
         except TimeoutError as exc:
-            ambiguous = method in {"sendMessage", "sendPhoto", "sendVideoNote"}
+            ambiguous = method in {"sendMessage", "sendPhoto", "sendVideoNote", "sendSticker"}
             status = "timeout_unknown" if ambiguous else "timeout"
             raise TelegramError("telegram_transport", retry_after=5, ambiguous=ambiguous) from exc
         except TelegramError as exc:
@@ -65,7 +66,7 @@ class Telegram:
                 status = "rate_limited" if exc.code == "telegram_cooldown" else "error"
             raise
         except asyncio.CancelledError:
-            status = "cancelled_unknown" if method in {"sendMessage", "sendPhoto", "sendVideoNote"} else "cancelled"
+            status = "cancelled_unknown" if method in {"sendMessage", "sendPhoto", "sendVideoNote", "sendSticker"} else "cancelled"
             raise
         except Exception:
             status = "error"
@@ -74,7 +75,7 @@ class Telegram:
             observe_operation(f"telegram.{method}", time.perf_counter() - started, status)
 
     async def _call(self, token: str, method: str, payload: dict[str, Any] | None = None, *,
-                    video: BinaryIO | None = None) -> Any:
+                    video: BinaryIO | None = None, profile_photo: BinaryIO | None = None) -> Any:
         if not token:
             raise TelegramError("token_missing")
         request: dict[str, Any] = {"json": payload or {}}
@@ -85,10 +86,15 @@ class Telegram:
             request = {"data": {key: value if isinstance(value, str) else json.dumps(value)
                                 for key, value in (payload or {}).items()},
                        "files": {"video_note": ("circle.mp4", video, "video/mp4")}}
+        elif profile_photo is not None:
+            if method != "setMyProfilePhoto":
+                raise TelegramError("unsupported_upload")
+            request = {"data": {"photo": json.dumps({"type": "static", "photo": "attach://avatar"})},
+                       "files": {"avatar": ("avatar.png", profile_photo, "image/png")}}
         try:
             async with self.client.stream("POST",
                 f"{self.base_url}/bot{token}/{'test/' if self.test_environment else ''}{method}",
-                **request, timeout=3 if method == "answerPreCheckoutQuery" else 35 if video is not None else 8,
+                **request, timeout=3 if method == "answerPreCheckoutQuery" else 35 if video is not None or profile_photo is not None else 8,
             ) as response:
                 content = bytearray()
                 async for chunk in response.aiter_bytes(chunk_size=65_536):
@@ -104,10 +110,10 @@ class Telegram:
             raise TelegramError("telegram_connect_timeout", retry_after=5) from exc
         except httpx.HTTPError as exc:
             raise TelegramError("telegram_transport", retry_after=5,
-                                ambiguous=method in {"sendMessage", "sendPhoto", "sendVideoNote"}) from exc
+                                ambiguous=method in {"sendMessage", "sendPhoto", "sendVideoNote", "sendSticker"}) from exc
         except ValueError as exc:
             raise TelegramError("telegram_response", retry_after=5,
-                                ambiguous=method in {"sendMessage", "sendPhoto", "sendVideoNote"}) from exc
+                                ambiguous=method in {"sendMessage", "sendPhoto", "sendVideoNote", "sendSticker"}) from exc
         if body.get("ok") is True:
             return body.get("result")
         code = body.get("error_code", response.status_code)
@@ -138,5 +144,5 @@ class Telegram:
                 })
         if isinstance(code, int) and code >= 500:
             raise TelegramError("telegram_unavailable", retry_after=5,
-                                ambiguous=method in {"sendMessage", "sendPhoto", "sendVideoNote"})
+                                ambiguous=method in {"sendMessage", "sendPhoto", "sendVideoNote", "sendSticker"})
         raise TelegramError("telegram_rejected")

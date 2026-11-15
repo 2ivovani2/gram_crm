@@ -23,7 +23,8 @@ class FinanceEdit(BaseModel):
 async def identity(admin: AdminDep, settings: SettingsDep) -> dict:
     return {"username": admin.username, "telegram_id": admin.telegram_id,
             "permissions": sorted(admin.permissions), "is_super_admin": admin.is_super_admin,
-            "owner_allowed": False, "ledger_mode": settings.default_ledger_mode}
+            "owner_allowed": False, "ledger_mode": settings.default_ledger_mode,
+            "circles_enabled": settings.circles_enabled or settings.circles_admin_enabled}
 
 
 @router.get("/settings")
