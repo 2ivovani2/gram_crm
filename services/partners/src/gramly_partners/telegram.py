@@ -125,7 +125,7 @@ class Telegram:
         if code == 403:
             raise TelegramError("telegram_forbidden")
         description = str(body.get("description", "")).lower()
-        if code == 400 and method in {"deleteMessage", "editMessageText"} and any(
+        if code == 400 and method in {"deleteMessage", "editMessageText", "editMessageReplyMarkup"} and any(
             item in description for item in ("message to delete not found", "message is not modified")
         ):
             return True
