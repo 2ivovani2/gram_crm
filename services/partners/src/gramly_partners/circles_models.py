@@ -24,6 +24,7 @@ class Customer(Base):
     __tablename__ = "circles_customer"
     __table_args__ = (
         UniqueConstraint("telegram_id", "is_test"),
+        CheckConstraint("trial_remaining BETWEEN 0 AND 3", name="circles_customer_trial_remaining_check"),
         CheckConstraint("views >= 0 AND reveals >= 0", name="circles_customer_credit_check"),
         Index("circles_customer_idle", "idle_due", postgresql_where=text("idle_due IS NOT NULL")),
         Index("circles_customer_daily", "daily_due", postgresql_where=text("daily_due IS NOT NULL")),
@@ -51,7 +52,10 @@ class Customer(Base):
 
 class Author(Base):
     __tablename__ = "circles_author"
-    __table_args__ = (CheckConstraint("gender IN ('female','male')", name="circles_author_gender_check"),)
+    __table_args__ = (
+        CheckConstraint("gender IN ('female','male')", name="circles_author_gender_check"),
+        CheckConstraint("price_cents > 0", name="circles_author_price_cents_check"),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     telegram_username: Mapped[str | None] = mapped_column(String(32))
     photo_id: Mapped[str | None] = mapped_column(ForeignKey("partners_media.id"))
@@ -66,7 +70,10 @@ class Author(Base):
 
 class Clip(Base):
     __tablename__ = "circles_clip"
-    __table_args__ = (Index("circles_clip_feed", "published_at", "sort_order", "id"),)
+    __table_args__ = (
+        Index("circles_clip_feed", "published_at", "sort_order", "id"),
+        CheckConstraint("price_cents > 0", name="circles_clip_price_cents_check"),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     author_id: Mapped[int] = mapped_column(ForeignKey("circles_author.id"), index=True)
     media_id: Mapped[str] = mapped_column(ForeignKey("partners_media.id"), unique=True)
@@ -168,7 +175,10 @@ class TaskClaim(Base):
 
 class NoticeConfig(Base):
     __tablename__ = "circles_notice_config"
-    __table_args__ = (CheckConstraint("id = 1 AND interval_hours IN (3,4)"),)
+    __table_args__ = (
+        CheckConstraint("id = 1", name="circles_notice_config_id_check"),
+        CheckConstraint("interval_hours IN (3,4)", name="circles_notice_config_interval_hours_check"),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     enabled: Mapped[bool]
     interval_hours: Mapped[int]
