@@ -7,6 +7,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1 PIP_NO_CACHE_DIR=1
 WORKDIR /app
 COPY services/partners/pyproject.toml ./
 COPY services/partners/src ./src
+COPY services/partners/assets ./assets
 COPY services/partners/alembic.ini ./
 COPY services/partners/alembic ./alembic
 RUN python -m pip install --upgrade "pip>=26.2.1,<27" "setuptools>=84.1.0,<85" \

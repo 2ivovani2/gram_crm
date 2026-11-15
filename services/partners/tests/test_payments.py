@@ -725,7 +725,7 @@ async def test_disabled_new_checkout_still_settles_existing_paid_invoice(finance
         row = await session.get(PaymentOrder, order.id)
         row.status, row.provider_invoice_id = "pending", "17"
         await session.commit()
-    disabled = settings.model_copy(update={"crypto_pay_enabled": False, "payment_terms_url": ""})
+    disabled = settings.model_copy(update={"circles_enabled": True})
     class Gateway:
         async def invoices(self, **kwargs):
             return [{"invoice_id": 17, "payload": order.id, "status": "paid", "currency_type": "fiat", "fiat": "USD",

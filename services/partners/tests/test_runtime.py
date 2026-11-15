@@ -137,6 +137,53 @@ async def test_outside_owner_start_and_failure_notice_require_public_registratio
             assert "Не удалось завершить действие" in json.loads(keys.decrypt(rows[-1].payload_ciphertext))["text"]
 
 
+async def test_legal_documents_are_available_outside_the_cabinet(runtime, monkeypatch):
+    from gramly_partners import required_channel
+
+    settings, sessions = runtime.state.settings, runtime.state.sessions
+    settings.legal_documents_enabled = True
+    settings.payment_terms_url = "https://example.test/purchase?one=1&two=2"
+    keys = TokenKeyring.parse(settings.token_encryption_keys)
+    telegram = ScreenTelegram(sessions)
+    membership_checks = []
+
+    async def membership(sessions, settings, telegram, actor, *, force=False):
+        membership_checks.append(actor)
+        return {"allowed": False}
+
+    monkeypatch.setattr(required_channel, "check_membership", membership)
+
+    async def reply(update):
+        calls_before = len(telegram.calls)
+        assert (await post_update(runtime, update)).status_code == 200
+        item = await claim(sessions, InboxEvent, 60, lane="owner")
+        await process_inbox(sessions, settings, telegram, keys, *item)
+        await drain(runtime, keys, telegram)
+        if not any(method in {"sendMessage", "editMessageText"} for method, _ in telegram.calls[calls_before:]):
+            await asyncio.sleep(1.05)  # The standalone reply is rate-limited after input cleanup.
+            await drain(runtime, keys, telegram)
+        result = next(payload for method, payload in reversed(telegram.calls[calls_before:])
+                      if method in {"sendMessage", "editMessageText"})
+        assert any(button.get("url") == "https://t.me/gramlysup"
+                   for row in result["reply_markup"]["inline_keyboard"] for button in row)
+        return result["text"]
+
+    privacy = "https://partners.gramly.tech/partners/privacy.html"
+    terms = "https://partners.gramly.tech/partners/terms.html"
+    assert privacy in await reply(message(1, "/privacy@PartnersBot", actor=303))
+    agreement = await reply(message(2, "/terms", actor=101))
+    assert terms in agreement and "https://example.test/purchase?one=1&amp;two=2" in agreement
+    help_reply = await reply(message(5, "/help", actor=303))
+    pilot_gate = await reply(message(3, actor=303))
+    channel_gate = await reply(message(4, actor=101))
+    assert "закрытый тестовый доступ" in pilot_gate
+    assert "Проверить подписку" in channel_gate
+    assert all(privacy in value and terms in value for value in (help_reply, pilot_gate, channel_gate))
+    assert membership_checks == [101]
+    async with sessions() as session:
+        assert await session.scalar(select(Owner).where(Owner.telegram_id == 303)) is None
+
+
 async def test_worker_startup_accepts_public_registration_with_empty_allowlist(monkeypatch):
     from cryptography.fernet import Fernet
 

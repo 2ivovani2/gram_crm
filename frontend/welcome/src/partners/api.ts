@@ -38,6 +38,7 @@ export type Session = {
   permissions: string[];
   is_super_admin: boolean;
   ledger_mode: LedgerMode;
+  circles_enabled?: boolean;
 };
 export type LedgerMode = "test" | "live";
 export type ApiScope = boolean;

@@ -24,7 +24,7 @@ from .models import Base, utcnow
 
 class FinanceSettings(Base):
     __tablename__ = "partners_finance_settings"
-    __table_args__ = (CheckConstraint("id = 1"), CheckConstraint("stars_usd_rate IS NULL OR stars_usd_rate > 0"))
+    __table_args__ = (CheckConstraint("id = 1", name="partners_finance_settings_id_check"), CheckConstraint("stars_usd_rate IS NULL OR stars_usd_rate > 0", name="partners_finance_settings_stars_usd_rate_check"))
     id: Mapped[int] = mapped_column(primary_key=True, default=1)
     stars_usd_rate: Mapped[Decimal | None] = mapped_column(Numeric(20, 10))
     revision: Mapped[int] = mapped_column(Integer, default=1)
@@ -33,10 +33,10 @@ class FinanceSettings(Base):
 class PaymentOrder(Base):
     __tablename__ = "partners_payment_order"
     __table_args__ = (
-        CheckConstraint("price_cents > 0 AND expected_amount > 0"),
-        CheckConstraint("owner_share_bps BETWEEN 0 AND 10000"),
-        CheckConstraint("provider IN ('telegram_stars','crypto_pay','rub_mock')"),
-        CheckConstraint("valuation_kind IN ('actual_usd','stars_estimate','test')"),
+        CheckConstraint("price_cents > 0 AND expected_amount > 0", name="partners_payment_order_check"),
+        CheckConstraint("owner_share_bps BETWEEN 0 AND 10000", name="partners_payment_order_owner_share_bps_check"),
+        CheckConstraint("provider IN ('telegram_stars','crypto_pay','rub_mock')", name="partners_payment_order_provider_check"),
+        CheckConstraint("valuation_kind IN ('actual_usd','stars_estimate','test')", name="partners_payment_order_valuation_kind_check"),
         UniqueConstraint("provider", "is_test", "provider_invoice_id"),
         Index("partners_payment_order_claim", "status", "due_at"),
         Index("partners_buyer_order_lookup", "instance_id", "buyer_telegram_id", "bundle_id",

@@ -29,7 +29,7 @@ class BuyerNotificationState(Base):
     __tablename__ = "partners_buyer_notification_state"
     __table_args__ = (
         UniqueConstraint("instance_id", "telegram_user_id", "is_test"),
-        CheckConstraint("generation >= 1 AND telegram_user_id > 0"),
+        CheckConstraint("generation >= 1 AND telegram_user_id > 0", name="partners_buyer_notification_state_check"),
         Index("partners_buyer_notification_due", "due_at", "id", postgresql_where=text("due_at IS NOT NULL")),
     )
     id: Mapped[int] = mapped_column(primary_key=True)

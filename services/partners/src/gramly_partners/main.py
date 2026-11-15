@@ -26,6 +26,7 @@ WEBHOOK_DURATION = Histogram(
 def create_app(settings: Settings | None = None) -> FastAPI:
     from .admin_api import router as admin_router
     from .app_api import router as app_router
+    from .circles_admin import router as circles_router
     from .media import router as media_router
     from .payments import router as payments_router
     from .team import router as staff_admin_router
@@ -42,7 +43,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                   lifespan=lifespan)
     app.state.settings = current
     app.state.sessions = build_session_factory(current)
-    app.include_router(app_router)
+    if current.circles_enabled or current.circles_admin_enabled:
+        app.include_router(circles_router)
+    if not current.circles_enabled:
+        app.include_router(app_router)
     app.include_router(admin_router)
     app.include_router(media_router)
     app.include_router(staff_admin_router)
@@ -76,6 +80,12 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 WEBHOOK_REQUESTS.labels(kind=kind, status=status_label).inc()
                 WEBHOOK_DURATION.labels(kind=kind, status=status_label).observe(elapsed)
 
+    @app.get("/api/v1/storefront")
+    async def storefront() -> dict:
+        username = current.interface_bot_username.lstrip("@")
+        return {"enabled": current.circles_enabled,
+                "url": f"https://t.me/{username}" if username else None}
+
     @app.get("/health/live")
     async def live() -> dict[str, str]:
         return {"status": "ok"}
@@ -85,13 +95,15 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         try:
             TokenKeyring.parse(current.token_encryption_keys)
             if not (current.interface_bot_token and current.interface_webhook_secret
-                    and (current.public_registration_enabled or current.pilot_owner_ids)
-                    and current.hello_registry_url and current.hello_registry_secret):
+                    and (current.circles_enabled and current.interface_bot_username
+                         or not current.circles_enabled and (current.public_registration_enabled or current.pilot_owner_ids)
+                         and current.hello_registry_url and current.hello_registry_secret)):
                 raise ValueError
             async with asyncio.timeout(2.5):
                 async with app.state.sessions() as session:
                     await session.execute(text("SET LOCAL statement_timeout='2s'"))
-                    await session.execute(text("SELECT 1 FROM partners_program LIMIT 1"))
+                    table = "circles_pack" if current.circles_enabled else "partners_program"
+                    await session.execute(text(f"SELECT 1 FROM {table} LIMIT 1"))
                     if current.require_synchronous_commit:
                         mode = await session.scalar(text("SHOW synchronous_commit"))
                         standbys = await session.scalar(text("SHOW synchronous_standby_names"))

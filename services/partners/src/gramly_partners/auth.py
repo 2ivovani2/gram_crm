@@ -136,7 +136,16 @@ async def session_view(session: AsyncSession, settings: Settings, owner: Owner, 
 
 
 def resource_permission(path: str, method: str) -> str | None:
-    resource = path.strip("/").split("/", 1)[0]
+    resource, _, suffix = path.strip("/").partition("/")
+    if resource == "circles":
+        section = suffix.split("/", 1)[0]
+        if section in {"customers", "purchases", "legacy"} and method == "GET":
+            return "analytics.view"
+        if section == "packs" and method != "GET":
+            return "pricing.manage"
+        if section in {"authors", "clips", "packs", "tasks"}:
+            return "content.view" if method == "GET" else "content.edit"
+        raise HTTPException(403, "Административное действие недоступно")
     if resource == "session":
         return None
     if resource in {"members"}:
@@ -170,6 +179,8 @@ async def current_admin(request: Request, settings: SettingsDep, session: Sessio
     if not identity or not identity.permissions:
         raise HTTPException(403, "Требуется доступ через hello-admin")
     resource = suffix.strip("/").split("/", 1)[0]
+    if settings.circles_enabled and resource not in {"session", "circles", "media", "payouts"}:
+        raise HTTPException(410, "Партнёрский режим закрыт")
     if request.method == "GET" and (
         (resource == "programs" and "bots.manage" in identity.permissions)
         or (resource == "payouts" and "payouts.manage" in identity.permissions)

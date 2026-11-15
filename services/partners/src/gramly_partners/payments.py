@@ -45,7 +45,7 @@ from .telegram import Telegram, TelegramError
 router = APIRouter()
 Provider = Literal["telegram_stars", "crypto_pay", "rub_mock"]
 CRYPTO_PAY_PAYLOAD_PREFIX = "gramlypartners:"
-_LANES = cycle(range(4))
+_LANES = cycle(range(5))
 
 
 def now() -> datetime:
@@ -153,7 +153,7 @@ async def create_order(session: AsyncSession, *, bot_id: int, buyer_telegram_id:
         if not order:
             raise HTTPException(409, "Исходный заказ недоступен")
         return order
-    if not enabled(settings, provider) or not 0 < buyer_telegram_id <= 2**63 - 1:
+    if settings.circles_enabled or not enabled(settings, provider) or not 0 < buyer_telegram_id <= 2**63 - 1:
         raise HTTPException(409, "Этот способ оплаты пока недоступен")
     bot = await session.scalar(select(ManagedBot).where(ManagedBot.id == bot_id).with_for_update())
     if not bot or bot.status != "active" or not bot.token_ciphertext:
@@ -201,6 +201,7 @@ async def create_order(session: AsyncSession, *, bot_id: int, buyer_telegram_id:
 
 def enqueue(session, keyring, bot_id: int | None, buyer: int, method: str, payload: dict) -> None:
     session.add(Outbox(bot_id=bot_id, chat_id=buyer, method=method,
+                       circles_notice="_circles_notice" in payload,
                        payload_ciphertext=keyring.encrypt(json.dumps(payload))))
 
 
@@ -414,8 +415,13 @@ async def crypto_webhook(request: Request) -> dict:
 
 
 async def verify_crypto(session, keyring, raw: dict, *, is_test: bool, fee_rate: Decimal | None = None) -> None:
+    from .circles_payments import PREFIX, settle
+
     identifier = str(raw.get("invoice_id", ""))
     payload = raw.get("payload")
+    if isinstance(payload, str) and payload.startswith(PREFIX):
+        await settle(session, keyring, raw, is_test=is_test)
+        return
     order_id = payload.removeprefix(CRYPTO_PAY_PAYLOAD_PREFIX) if isinstance(payload, str) else ""
     order = await session.scalar(select(PaymentOrder).where(PaymentOrder.id == order_id)
                                  .with_for_update())
@@ -495,7 +501,12 @@ async def _crypto_event_step(sessions, settings, crypto, keyring) -> bool:
         if len(invoices) != 1 or str(invoices[0].get("invoice_id")) != event.provider_reference:
             raise CryptoPayError("crypto_pay_invoice_missing")
         raw = invoices[0]
-        fee_rate = await crypto.rate(str(raw["fee_asset"])) if raw.get("fee_asset") in {"USDT", "TON"} and raw.get("fee_asset") != raw.get("paid_asset") else None
+        from .circles_payments import PREFIX
+
+        fee_rate = (await crypto.rate(str(raw["fee_asset"]))
+                    if not str(raw.get("payload", "")).startswith(PREFIX)
+                    and raw.get("fee_asset") in {"USDT", "TON"} and raw.get("fee_asset") != raw.get("paid_asset")
+                    else None)
         async with sessions() as session:
             current = await session.scalar(select(PaymentEvent).where(PaymentEvent.id == event.id,
                 PaymentEvent.lease_token == event.lease_token).with_for_update())
@@ -762,12 +773,15 @@ async def tick(sessions: async_sessionmaker[AsyncSession], settings: Settings,
     async with httpx.AsyncClient() as client:
         crypto = CryptoPay(client, settings.crypto_pay_api_token, settings.crypto_pay_api_base_url)
         # Rotate bounded work classes without letting a continuously replenished invoice lane starve payouts.
+        from .circles_payments import step as circles_step
+
         lane = next(_LANES)
         steps = [lambda: _crypto_event_step(sessions, settings, crypto, keyring),
                  lambda: _payout_step(sessions, settings, crypto),
                  lambda: _invoice_step(sessions, settings, telegram, crypto, keyring),
-                 lambda: _stars_receipt_step(sessions, settings, telegram, keyring)]
-        for offset in range(4):
-            if await steps[(lane + offset) % 4]():
+                 lambda: _stars_receipt_step(sessions, settings, telegram, keyring),
+                 lambda: circles_step(sessions, settings, crypto, keyring)]
+        for offset in range(len(steps)):
+            if await steps[(lane + offset) % len(steps)]():
                 return True
     return False

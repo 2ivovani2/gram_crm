@@ -37,7 +37,7 @@ class Owner(Base):
 
 class Program(Base):
     __tablename__ = "partners_program"
-    __table_args__ = (CheckConstraint("owner_share_bps BETWEEN 0 AND 10000"),)
+    __table_args__ = (CheckConstraint("owner_share_bps BETWEEN 0 AND 10000", name="partners_program_owner_share_bps_check"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     slug: Mapped[str] = mapped_column(String(64), unique=True)
     name: Mapped[str] = mapped_column(String(128))
@@ -52,7 +52,10 @@ class Program(Base):
 
 class ManagedBot(Base):
     __tablename__ = "partners_managed_bot"
-    __table_args__ = (CheckConstraint("status IN ('connecting','active','paused','error','detaching','detached')"),)
+    __table_args__ = (
+        CheckConstraint("status IN ('connecting','active','paused','error','detaching','detached')",
+                        name="partners_managed_bot_status_check"),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     owner_id: Mapped[int] = mapped_column(ForeignKey("partners_owner.id", ondelete="RESTRICT"), index=True)
     telegram_id: Mapped[int] = mapped_column(BigInteger, unique=True)
@@ -103,9 +106,9 @@ class StartEvent(Base):
 class Sale(Base):
     __tablename__ = "partners_sale"
     __table_args__ = (
-        CheckConstraint("gross_cents > 0 AND (fee_cents IS NULL OR (fee_cents >= 0 AND fee_cents <= gross_cents))"),
-        CheckConstraint("owner_cents >= 0 AND platform_cents >= 0"),
-        CheckConstraint("gross_cents = coalesce(fee_cents, 0) + owner_cents + platform_cents"),
+        CheckConstraint("gross_cents > 0 AND (fee_cents IS NULL OR (fee_cents >= 0 AND fee_cents <= gross_cents))", name="ck_partners_sale_v3_0"),
+        CheckConstraint("owner_cents >= 0 AND platform_cents >= 0", name="ck_partners_sale_v3_1"),
+        CheckConstraint("gross_cents = coalesce(fee_cents, 0) + owner_cents + platform_cents", name="ck_partners_sale_v3_2"),
         Index("partners_sale_period", "bot_id", "created_at"),
     )
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -137,9 +140,13 @@ class Sale(Base):
 
 class PayoutRequest(Base):
     __tablename__ = "partners_payout_request"
-    __table_args__ = (CheckConstraint("amount_cents > 0"),                      CheckConstraint("status IN ('requested','approved','processing','unknown','paid','rejected')"),
-                     CheckConstraint("is_test OR amount_cents >= 1000"),
-                     Index("partners_payout_claim", "status", "due_at"))
+    __table_args__ = (
+        CheckConstraint("status IN ('requested','approved','processing','unknown','paid','rejected')",
+                        name="ck_partners_payout_request_v3_0"),
+        CheckConstraint("amount_cents > 0", name="ck_partners_payout_request_v3_1"),
+        CheckConstraint("is_test OR amount_cents >= 1000", name="ck_partners_payout_request_v3_2"),
+        Index("partners_payout_claim", "status", "due_at"),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     owner_id: Mapped[int] = mapped_column(ForeignKey("partners_owner.id", ondelete="RESTRICT"), index=True)
     asset_amount: Mapped[str | None] = mapped_column(String(64))
@@ -161,7 +168,7 @@ class PayoutRequest(Base):
 class LedgerEntry(Base):
     __tablename__ = "partners_ledger_entry"
     __table_args__ = (UniqueConstraint("sale_id", "kind"), UniqueConstraint("payout_id", "kind"),
-                                  CheckConstraint("kind IN ('commission','reserve','reserve_release','payout','refund')"))
+                                  CheckConstraint("kind IN ('commission','reserve','reserve_release','payout','refund')", name="ck_partners_ledger_entry_v3_0"))
     id: Mapped[int] = mapped_column(primary_key=True)
     owner_id: Mapped[int] = mapped_column(ForeignKey("partners_owner.id", ondelete="RESTRICT"), index=True)
     sale_id: Mapped[int | None] = mapped_column(ForeignKey("partners_sale.id", ondelete="RESTRICT"))
@@ -185,9 +192,9 @@ class Media(Base):
 
 class CatalogItem(Base):
     __tablename__ = "partners_catalog_item"
-    __table_args__ = (CheckConstraint("state IN ('draft','published','archived','deleted')"),
-                     CheckConstraint("publication_version >= 1"),
-                     CheckConstraint("price_cents IS NULL OR price_cents > 0"),
+    __table_args__ = (CheckConstraint("state IN ('draft','published','archived','deleted')", name="ck_partners_catalog_item_v3_0"),
+                     CheckConstraint("publication_version >= 1", name="ck_partners_catalog_item_v3_1"),
+                     CheckConstraint("price_cents IS NULL OR price_cents > 0", name="ck_partners_catalog_item_v3_2"),
                      Index("partners_catalog_published", "program_id", "id",
                            postgresql_where=text("state = 'published'")))
     id: Mapped[int] = mapped_column(primary_key=True)
@@ -280,6 +287,7 @@ class Outbox(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     bot_id: Mapped[int | None] = mapped_column(ForeignKey("partners_managed_bot.id", ondelete="RESTRICT"))
     chat_id: Mapped[int] = mapped_column(BigInteger)
+    circles_notice: Mapped[bool] = mapped_column(server_default=text("false"))
     notification_state_id: Mapped[int | None] = mapped_column(
         ForeignKey("partners_buyer_notification_state.id", ondelete="RESTRICT",
                    name="partners_outbox_notice_state_fk"))
@@ -300,6 +308,7 @@ class Outbox(Base):
 from . import (  # noqa: E402,F401
     buyer_models,
     buyer_notifications,
+    circles_models,
     content_models,
     maintenance,
     payment_models,

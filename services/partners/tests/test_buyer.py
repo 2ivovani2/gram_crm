@@ -11,7 +11,7 @@ from cryptography.fernet import Fernet
 from sqlalchemy import delete, func, select
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from gramly_partners import buyer, payments
+from gramly_partners import bot, buyer, payments
 from gramly_partners.buyer_models import BuyerGrant
 from gramly_partners.config import Settings
 from gramly_partners.content_models import BundleAssignment, BundleMedia, ContentCycle, ContentNotification
@@ -440,6 +440,21 @@ async def test_verified_receipt_consumer_is_atomic_idempotent_and_buyer_bound(st
     await interact(store, "buyer:purchases")
     assert any(button["callback_data"] == f"buyer:deliver:{grant.id}"
                for row in (await messages(store))[-1][1]["reply_markup"]["inline_keyboard"] for button in row)
+
+
+async def test_storefront_cutover_preserves_legacy_purchase_retrieval(store):
+    settings, keys, sessions = store
+    await paid_order(store)
+    settings.circles_enabled = True
+    assert await buyer.tick(sessions, settings, keys)
+    async with sessions() as session, session.begin():
+        grant = await session.scalar(select(BuyerGrant))
+        event, update = inbound("/purchases")
+        await bot.client_event(session, settings, keys, event, update)
+        event, update = inbound(f"buyer:deliver:{grant.id}", number=11)
+        await bot.client_event(session, settings, keys, event, update)
+    rows = await messages(store)
+    assert rows[-1][0].method == "sendVideoNote" and rows[-1][1]["grant_id"] == grant.id
 
 
 @pytest.mark.parametrize("change", ["detach", "token", "archive", "republish", "switch", "realm", "pending"])

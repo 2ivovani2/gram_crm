@@ -10,7 +10,7 @@ from .models import Base, utcnow
 class BuyerGrant(Base):
     __tablename__ = "partners_buyer_grant"
     __table_args__ = (
-        CheckConstraint("buyer_telegram_id > 0 AND publication_version >= 1"),
+        CheckConstraint("buyer_telegram_id > 0 AND publication_version >= 1", name="partners_buyer_grant_check"),
         Index("partners_buyer_grant_lookup", "instance_id", "buyer_telegram_id", "is_test", "id"),
     )
     id: Mapped[int] = mapped_column(primary_key=True)

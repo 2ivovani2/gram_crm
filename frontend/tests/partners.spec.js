@@ -321,14 +321,14 @@ for (const failure of ["load", "render"])
     );
     await page.goto(`${origin}/admin.html`);
     const navigation = page.getByRole("navigation", { name: "Разделы администрирования" });
-    await navigation.getByRole("button", { name: /^GramlyPartners/ }).click();
-    await expect(page.getByRole("heading", { name: "GramlyPartners не загрузился", exact: true })).toBeVisible();
+    await navigation.getByRole("button", { name: /^Кружочки/ }).click();
+    await expect(page.getByRole("heading", { name: "Раздел «Кружочки» не загрузился", exact: true })).toBeVisible();
     await expect(page.getByRole("button", { name: "Обновить страницу", exact: true })).toBeVisible();
     await expect(navigation).toBeVisible();
     await navigation.getByRole("button", { name: /^Обзор продукта/ }).click();
     await expect(page.getByRole("heading", { name: "Обзор продуктов", exact: true })).toBeVisible();
     await expect(page.getByText("Показатели пока недоступны.", { exact: true })).toBeVisible();
-    await expect(page.getByRole("heading", { name: "GramlyPartners не загрузился", exact: true })).not.toBeVisible();
+    await expect(page.getByRole("heading", { name: "Раздел «Кружочки» не загрузился", exact: true })).not.toBeVisible();
     await navigation.getByRole("button", { name: /^Видеообучение/ }).click();
     await expect(page.getByRole("heading", { name: "Видеообучение", exact: true })).toBeVisible();
   });
@@ -368,7 +368,7 @@ test("Partners admin lazy-loads separately and catalog preserves title on upload
   await page.goto(`${origin}/admin.html`);
   await page
     .getByRole("button", {
-      name: /^GramlyPartners/,
+      name: /^Кружочки/,
     })
     .click();
   await expect(
@@ -413,7 +413,7 @@ test("Partners admin resets pagination when switching to a shorter ledger", asyn
     return r.fulfill({ json: { items, total, page, page_size: 25 } });
   });
   await page.goto(`${origin}/admin.html`);
-  await page.getByRole("button", { name: /^GramlyPartners/ }).click();
+  await page.getByRole("button", { name: /^Кружочки/ }).click();
   await page.getByRole("navigation", { name: "Разделы GramlyPartners" })
     .getByRole("button", { name: "Выплаты", exact: true }).click();
   const pagination = page.getByRole("navigation", { name: "Страницы списка" });
@@ -494,7 +494,7 @@ test("admin creates a draft with opaque media ID and publishes with revision", a
   await page.goto(`${origin}/admin.html`);
   await page
     .getByRole("button", {
-      name: /^GramlyPartners/,
+      name: /^Кружочки/,
     })
     .click();
   await page.getByRole("button", { name: "Комплекты", exact: true }).click();
@@ -531,4 +531,37 @@ test("admin creates a draft with opaque media ID and publishes with revision", a
   await dialog.getByRole("button",{name:"Подтвердить",exact:true}).click();
   await expect(dialog).not.toBeVisible();
   await expect(page.getByText("Опубликован · порядок 0",{exact:true})).toBeVisible();
+});
+
+test("Кружочки replaces the partner tools and lets operators configure a task", async ({ page }) => {
+  const tasks = [];
+  await page.setViewportSize({ width: 390, height: 820 });
+  await page.route("**/api/admin/v1/**", async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace("/api/admin/v1/partners", "");
+    if (path === "/session") {
+      return route.fulfill({json: {username: "editor", permissions: ["content.view", "content.edit"],
+        owner_allowed: false, is_super_admin: false, ledger_mode: "test", circles_enabled: true}});
+    }
+    if (path === "/circles/tasks" && request.method() === "POST") {
+      const record = request.postDataJSON();
+      expect(request.headers()["x-gramly-admin-request"]).toBe("1");
+      expect(request.headers()["idempotency-key"]).toBeTruthy();
+      tasks.push({id: 1, ...record, completed: 0});
+      return route.fulfill({json: tasks[0]});
+    }
+    return route.fulfill({json: {items: path === "/circles/tasks" ? tasks : [], page: 1, has_more: false}});
+  });
+  await page.goto(`${origin}/admin.html`);
+  await page.getByRole("navigation", {name: "Разделы администрирования"}).getByRole("button", {name: /^Кружочки/}).click();
+  const nav = page.getByRole("navigation", {name: "Разделы магазина"});
+  await expect(nav.getByRole("button", {name: "Покупки"})).toHaveCount(0);
+  await nav.getByRole("button", {name: "Задания"}).click();
+  await page.getByRole("button", {name: "Добавить задание"}).click();
+  await page.getByLabel("Название", {exact:true}).fill("Первый просмотр");
+  await page.getByLabel("Размер награды").fill("2");
+  await page.getByLabel("Опубликовать").check();
+  await page.getByRole("button", {name: "Сохранить", exact:true}).click();
+  await expect(page.getByRole("row", {name: /Первый просмотр.*Опубликовано/})).toBeVisible();
+  await expect(nav.getByRole("button", {name: "Выплаты"})).toHaveCount(0);
 });

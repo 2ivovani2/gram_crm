@@ -24,6 +24,11 @@ class Settings(BaseSettings):
     pilot_owner_ids: list[int] = Field(default_factory=list)
     public_registration_enabled: bool = False
     owner_ui_enabled: bool = True
+    circles_admin_enabled: bool = False
+    circles_enabled: bool = False
+    circles_checkout_enabled: bool = False
+    circles_sticker_file_id: str = ""
+    circles_digest_sticker_file_id: str = ""
     # Legacy configuration compatibility; Telegram identities never grant staff access.
     super_admin_telegram_id: int | None = Field(default=None, gt=0)
     super_admin_sso_username: str = ""
@@ -36,6 +41,7 @@ class Settings(BaseSettings):
     crypto_pay_api_base_url: str = "https://testnet-pay.crypt.bot"
     payment_support_username: str = ""
     payment_terms_url: str = ""
+    legal_documents_enabled: bool = False
     payment_invoice_ttl_seconds: int = Field(default=3600, ge=60, le=86400)
     payment_poll_seconds: int = Field(default=30, ge=5, le=300)
     public_webhook_base_url: str = "https://partners.gramly.tech"

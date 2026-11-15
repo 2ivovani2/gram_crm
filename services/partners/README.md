@@ -38,6 +38,9 @@ Use a separate PostgreSQL database. Install `services/partners[dev]` and `ffmpeg
   environment. Do not reuse Hello's keys. HMAC webhook path is `/webhooks/payments/crypto`.
 - `PAYMENT_TERMS_URL`, `PAYMENT_SUPPORT_USERNAME`: customer terms and `/paysupport` contact.
   `PAYMENT_INVOICE_TTL_SECONDS=3600`, `PAYMENT_POLL_SECONDS=30` bound checkout lifetime.
+- `LEGAL_DOCUMENTS_ENABLED=false`: set to true for the owner bot worker after the pages
+  in `frontend/welcome/public/partners/` are publicly reachable. Enables the «Документы»
+  screen, public `/help`, `/privacy` and `/terms`, and the @gramlysup support button.
 - `MINI_APP_URL`, `PUBLIC_WEBHOOK_BASE_URL`: Partners HTTPS origin.
 - `HELLO_REGISTRY_URL`, `HELLO_REGISTRY_SECRET`: authenticated ownership preflight.
 - `HELLO_PRESSURE_URL`: internal Prometheus query endpoint for background throttling.
@@ -159,3 +162,27 @@ production-capacity benchmark.
 Migrations0004–0008 add buyer access, reminder deduplication, maintenance indexes,
 report snapshots and conditional replacement of untouched test-only seed text.
 Rollback uses compatible images; financial/access history is never downgraded away.
+
+## «Кружочки»
+
+1. On an isolated database, apply Alembic revision `0009`. Configure a separate Telegram
+   test identity and Crypto Pay testnet through the deployment secret store
+   (`PARTNERS_PAYMENT_ENVIRONMENT=test`, `PARTNERS_TELEGRAM_TEST_ENVIRONMENT=true`,
+   `PARTNERS_CRYPTO_PAY_API_BASE_URL=https://testnet-pay.crypt.bot`). Set the configured
+   bot username, payment terms URL and purchase support contact.
+2. Enable `PARTNERS_CIRCLES_ENABLED` and exercise an admin MP4 upload, published author and
+   package, testnet invoice, paid credit and Telegram video note. Check a repeated invoice
+   event and video open, author reveal, task reward, `/stop` and old buyer access. Trial
+   purchases stay separate from live purchase totals. The five view packs start as drafts.
+3. Before the live cutover, check the open orders, payouts and grants in the admin purchase
+   archive. Apply `0009` before starting the new image. For catalogue preparation, use
+   `PARTNERS_CIRCLES_ADMIN_ENABLED=true`. Publish only reviewed content and priced packs.
+4. Start storefront mode with `PARTNERS_CIRCLES_CHECKOUT_ENABLED=false`. With the existing
+   bot token and its current username, apply the profile through
+   `python -m gramly_partners.webhook_admin --apply --avatar /app/assets/circles-avatar.png`.
+   Register `circles-play.tgs` and `circles-new.tgs` in Telegram and configure
+   `PARTNERS_CIRCLES_STICKER_FILE_ID` and `PARTNERS_CIRCLES_DIGEST_STICKER_FILE_ID`.
+   Verify the profile, menu, delivery and history before enabling checkout and Crypto Pay.
+5. To suspend sales, turn `PARTNERS_CIRCLES_CHECKOUT_ENABLED` off and keep the worker and
+   provider reconciliation running. Previously issued buyer rights, refunds and payouts
+   stay in the existing ledger. The migration retains history and has no destructive downgrade.

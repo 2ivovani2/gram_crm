@@ -74,6 +74,22 @@ async def action(app, route):
         return next(token for token, value in ui['actions'].items() if value == route), ui['message_id']
 
 
+async def test_faq_documents_navigation(app):
+    app.state.settings.legal_documents_enabled = True
+    keys = TokenKeyring.parse(app.state.settings.token_encryption_keys)
+    telegram = ScreenTelegram(app.state.sessions)
+    await dispatch(app, keys)
+    await drain(app, keys, telegram)
+    for route in ('faq', 'documents'):
+        token, anchor = await action(app, route)
+        await dispatch(app, keys, callback=token, message_id=anchor)
+        await drain(app, keys, telegram)
+    screen = next(payload for method, payload in reversed(telegram.calls) if method == 'editMessageText')
+    assert '/partners/privacy.html' in screen['text']
+    assert '/partners/terms.html' in screen['text']
+    assert await action(app, 'faq')
+
+
 async def test_one_anchor_navigation_cleanup_and_missing_message_recovery(app):
     keys = TokenKeyring.parse(app.state.settings.token_encryption_keys)
     telegram = ScreenTelegram(app.state.sessions)

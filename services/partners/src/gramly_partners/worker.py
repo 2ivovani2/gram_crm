@@ -19,7 +19,16 @@ from sqlalchemy import and_, case, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
-from .bot import bot_operation, client_event, connect, enqueue, owner_event, registry_free
+from .bot import (
+    LEGAL_COMMANDS,
+    bot_operation,
+    client_event,
+    connect,
+    enqueue,
+    owner_event,
+    owner_message_command,
+    registry_free,
+)
 from .config import Settings, get_settings
 from .content_models import ContentCycle
 from .crypto import TokenKeyring
@@ -48,7 +57,7 @@ RETENTION_UPDATED = Gauge("partners_retention_updated_seconds", "Last completed 
 RETENTION_REMOVED = Counter("partners_retention_removed_total", "Expired technical records removed", ["queue"])
 CONTENT_DEFICIT = Gauge("partners_content_deficit", "Outstanding bundle slots in pending cycles")
 logger = logging.getLogger(__name__)
-SEND_METHODS = ("sendMessage", "sendPhoto", "sendVideoNote")
+SEND_METHODS = ("sendMessage", "sendPhoto", "sendVideoNote", "sendSticker")
 ORDERED_METHODS = (*SEND_METHODS, RENDER_METHOD, "editMessageText")
 SHUTDOWN_WARNING_SECONDS = 80
 
@@ -83,11 +92,11 @@ async def claim(sessions: async_sessionmaker[AsyncSession], model: Any, lease_se
         if model is Outbox and lane == "normal":
             query = query.where(Outbox.method != "sendVideoNote", Outbox.bot_id.is_not(None))
         if model is Outbox and lane == "reply":
-            query = query.where(Outbox.bot_id.is_(None), Outbox.method != "answerPreCheckoutQuery")
+            query = query.where(Outbox.bot_id.is_(None), Outbox.method.not_in(("answerPreCheckoutQuery", "sendVideoNote")))
         if model is Outbox and lane == "media":
             query = query.where(Outbox.method == "sendVideoNote")
         if model is Outbox and background_paused:
-            query = query.where(Outbox.notification_state_id.is_(None))
+            query = query.where(Outbox.notification_state_id.is_(None), ~Outbox.circles_notice)
 
         if model is Outbox:
             prior = aliased(Outbox)
@@ -95,12 +104,13 @@ async def claim(sessions: async_sessionmaker[AsyncSession], model: Any, lease_se
                 prior.id < Outbox.id, prior.chat_id == Outbox.chat_id,
                 prior.bot_id.is_not_distinct_from(Outbox.bot_id),
                 prior.method.in_(ORDERED_METHODS), prior.status.in_(["pending", "processing"]),
+                or_(~prior.circles_notice, Outbox.circles_notice, prior.status == "processing"),
             ).exists()
             source = func.concat(func.coalesce(Outbox.bot_id, 0), ":", Outbox.chat_id)
             after = (cursors or {}).get("outbox", "")
             query = query.where(or_(Outbox.method.not_in(ORDERED_METHODS), ~blocked))
             query = query.order_by((Outbox.method != "answerPreCheckoutQuery"),
-                                   Outbox.notification_state_id.is_not(None),
+                                   or_(Outbox.notification_state_id.is_not(None), Outbox.circles_notice),
                                    case((source > after, 0), else_=1), source,
                                    (Outbox.method != "deleteMessage"), model.due_at, model.id)
         else:
@@ -194,7 +204,11 @@ async def inbox_preflight(sessions, settings, telegram, keyring, identifier, lea
         if row is None:
             return None, None
         source, actor, bot_id = row.source_key, row.actor_telegram_id, row.bot_id
+        if settings.circles_enabled and (source == "owner" or source.startswith("operation:")):
+            return None, None
         payload = json.loads(keyring.decrypt(row.payload_ciphertext))
+        if source == "owner" and settings.legal_documents_enabled and owner_message_command(payload) in LEGAL_COMMANDS:
+            return None, None
         force = False
         if source == "owner" and actor:
             state = await owner_state(session, actor)
@@ -290,6 +304,14 @@ async def process_inbox(sessions: async_sessionmaker[AsyncSession], settings: Se
                                else settings.telegram_test_environment)
             await process_update(session, settings, keyring, payload, bot_id=row.bot_id,
                                  ingress_is_test=ingress_is_test)
+        elif row.source_key == "owner" and settings.circles_enabled:
+            from .circles_bot import handle
+
+            await handle(session, settings, keyring, row, payload)
+        elif settings.circles_enabled and row.source_key.startswith("operation:"):
+            # Legacy onboarding intents remain stored for operator review.
+            row.status, row.lease_token, row.lease_until = "dead", None, None
+            return
         elif row.source_key == "owner":
             session.info["owner_event_created_at"] = row.created_at.isoformat()
             await owner_event(session, settings, keyring, telegram, payload, membership)
@@ -332,6 +354,15 @@ async def owns_outbox_lease(sessions, identifier, lease):
 
 async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: Settings, telegram: Telegram,
                          keyring: TokenKeyring, identifier: int, lease: str) -> None:
+    async def allowed_media(session, bot, chat_id, payload):
+        if "circles_clip_id" in payload and bot is None:
+            from .circles_bot import delivery_media
+
+            return await delivery_media(session, settings, chat_id, payload) if settings.circles_enabled else None
+        from .buyer import media_for_delivery
+
+        return await media_for_delivery(session, settings, bot, chat_id, payload)
+
     async with sessions() as session, session.begin():
         row = await session.scalar(select(Outbox).where(Outbox.id == identifier, Outbox.lease_token == lease)
                                    .with_for_update())
@@ -346,7 +377,8 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
             earlier = await session.scalar(select(Outbox.id).where(
                 Outbox.id < row.id, Outbox.chat_id == row.chat_id,
                 Outbox.bot_id.is_not_distinct_from(row.bot_id), Outbox.method.in_(ORDERED_METHODS),
-                Outbox.status.in_(["pending", "processing"])).limit(1))
+                Outbox.status.in_(["pending", "processing"]),
+                or_(~Outbox.circles_notice, row.circles_notice, Outbox.status == "processing")).limit(1))
             if earlier:
                 row.status, row.lease_token, row.lease_until = "pending", None, None
                 row.due_at = utcnow() + timedelta(seconds=.5)
@@ -368,9 +400,15 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                 return
             token = keyring.decrypt(bot.token_ciphertext)
         payload = json.loads(keyring.decrypt(row.payload_ciphertext))
+        if row.circles_notice:
+            from .circles_notices import eligible as circles_notice_eligible
+
+            if not await circles_notice_eligible(session, settings, row, payload.pop("_circles_notice")):
+                finish_outbox(row, keyring, "cancelled")
+                return
         if row.notification_state_id is not None:
             from .buyer_notifications import eligible
-            if not await eligible(session, settings, row, payload):
+            if settings.circles_enabled or not await eligible(session, settings, row, payload):
                 finish_outbox(row, keyring, "cancelled")
                 return
         if payload.get("_ui") and row.method != RENDER_METHOD:
@@ -417,12 +455,12 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
         method, bot_id, chat_id = row.method, row.bot_id, row.chat_id
         created_at, due_at = row.created_at, row.due_at
         metadata = payload.pop("_ui", None)
+        sticker_fallback = payload.pop("_sticker_fallback", None)
         if metadata and metadata.get("started_at"):
             created_at = datetime.fromisoformat(metadata["started_at"])
         media = None
         if method == "sendVideoNote":
-            from .buyer import media_for_delivery
-            media = await media_for_delivery(session, settings, bot, chat_id, payload)
+            media = await allowed_media(session, bot, chat_id, payload)
             if media is None:
                 finish_outbox(row, keyring, "cancelled")
                 return
@@ -431,39 +469,44 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
         return
     try:
         if method == "sendVideoNote":
-            from .buyer import media_for_delivery
             from .media import download_video
             with tempfile.TemporaryFile() as video:
                 await download_video(settings, media, video)
                 if not await owns_outbox_lease(sessions, identifier, lease):
                     return
                 async with sessions() as session:
-                    bot = await session.get(ManagedBot, bot_id)
-                    if await media_for_delivery(session, settings, bot, chat_id, payload) is None:
+                    bot = await session.get(ManagedBot, bot_id) if bot_id else None
+                    if await allowed_media(session, bot, chat_id, payload) is None:
                         async with sessions() as receipt_session, receipt_session.begin():
                             row = await receipt_session.scalar(select(Outbox).where(
                                 Outbox.id == identifier, Outbox.lease_token == lease).with_for_update())
                             if row:
                                 finish_outbox(row, keyring, "cancelled")
                         return
-                    token = keyring.decrypt(bot.token_ciphertext)
+                    if bot is not None:
+                        token = keyring.decrypt(bot.token_ciphertext)
                 result = await telegram.call(token, method, {"chat_id": chat_id, "protect_content": True}, video=video)
         else:
             try:
                 result = await telegram.call(token, method, payload)
             except TelegramError as exc:
-                if method != "editMessageText" or metadata is None or exc.code != "edit_target_missing":
+                if method == "sendSticker" and sticker_fallback and exc.code == "telegram_rejected":
+                    result = await telegram.call(token, "sendMessage", {
+                        "chat_id": chat_id, "text": sticker_fallback, "reply_markup": payload.get("reply_markup"),
+                    })
+                elif method != "editMessageText" or metadata is None or exc.code != "edit_target_missing":
                     raise
-                # Persist the non-idempotent fallback before sending, so a lost lease is never replayed blindly.
-                async with sessions() as session, session.begin():
-                    row = await session.scalar(select(Outbox).where(
-                        Outbox.id == identifier, Outbox.lease_token == lease).with_for_update())
-                    if row is None:
-                        return
-                    payload.pop("message_id", None)
-                    row.method = method = "sendMessage"
-                    row.payload_ciphertext = keyring.encrypt(json.dumps({**payload, "_ui": metadata}))
-                result = await telegram.call(token, method, payload)
+                else:
+                    # Persist the non-idempotent fallback before sending.
+                    async with sessions() as session, session.begin():
+                        row = await session.scalar(select(Outbox).where(
+                            Outbox.id == identifier, Outbox.lease_token == lease).with_for_update())
+                        if row is None:
+                            return
+                        payload.pop("message_id", None)
+                        row.method = method = "sendMessage"
+                        row.payload_ciphertext = keyring.encrypt(json.dumps({**payload, "_ui": metadata}))
+                    result = await telegram.call(token, method, payload)
     except TelegramError:
         if metadata:
             OWNER_RESPONSE.labels("failed").observe(max(0, (utcnow() - created_at).total_seconds()))
@@ -474,6 +517,15 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
         not isinstance(result, dict) or type(result.get("message_id")) is not int
     ):
         raise TelegramError("owner_message_id_missing", ambiguous=True)
+    async def allowed_media(session, bot, chat_id, payload):
+        if "circles_clip_id" in payload and bot is None:
+            from .circles_bot import delivery_media
+
+            return await delivery_media(session, settings, chat_id, payload) if settings.circles_enabled else None
+        from .buyer import media_for_delivery
+
+        return await media_for_delivery(session, settings, bot, chat_id, payload)
+
     async with sessions() as session, session.begin():
         row = await session.scalar(select(Outbox).where(Outbox.id == identifier, Outbox.lease_token == lease)
                                    .with_for_update())
@@ -658,16 +710,19 @@ async def work(settings: Settings, *, stop: asyncio.Event | None = None) -> None
                 await pause(max(1, settings.worker_poll_seconds))
 
         async def domains() -> None:
-            from . import buyer, buyer_notifications, content
+            from . import buyer, buyer_notifications, circles_notices, content
             while not stop.is_set():
                 LOOP_HEARTBEAT.labels("domains").set_to_current_time()
                 worked = False
                 try:
                     worked = await buyer.tick(sessions, settings, keyring)
                     if not paused and not stop.is_set():
-                        worked = await content.tick(sessions) or worked
-                        if not stop.is_set():
-                            worked = await buyer_notifications.tick(sessions, settings, keyring) or worked
+                        if settings.circles_enabled:
+                            worked = await circles_notices.tick(sessions, settings, keyring) or worked
+                        else:
+                            worked = await content.tick(sessions) or worked
+                            if not stop.is_set():
+                                worked = await buyer_notifications.tick(sessions, settings, keyring) or worked
                 except Exception:
                     logger.warning("partners_domain_work_unavailable")
                 if not worked:
