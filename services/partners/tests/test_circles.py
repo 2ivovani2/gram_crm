@@ -40,7 +40,7 @@ def context(app):
 
 async def tap(sessions, settings, keyring, actor, action=None, *, text="/start"):
     user = {"id": actor, "username": f"reader{actor}", "first_name": "Reader"}
-    message = {"chat": {"type": "private", "id": actor}, "from": user, "text": text}
+    message = {"chat": {"type": "private", "id": actor}, "from": user, "text": text, "message_id": 17}
     payload = {"message": message} if action is None else {
         "callback_query": {"from": user, "message": message, "id": "callback", "data": f"circles:{action}"},
     }
@@ -60,6 +60,33 @@ async def catalog(sessions):
         session.add_all([clip, pack, task])
         await session.flush()
         return clip.id, author.id, pack.id, task.id
+
+
+async def test_native_menu_and_separate_storefront_cards(app):
+    sessions, settings, keyring = context(app)
+    _, author, _, _ = await catalog(sessions)
+    await tap(sessions, settings, keyring, 601)
+    for label in ("Смотреть анкеты", "Профиль", "Лента", "Задания", "Магазин"):
+        await tap(sessions, settings, keyring, 601, text=label)
+    await tap(sessions, settings, keyring, 601, "filter:female")
+    await tap(sessions, settings, keyring, 601, "close")
+    async with sessions() as session:
+        rows = list(await session.scalars(select(Outbox).order_by(Outbox.id)))
+        messages = [json.loads(keyring.decrypt(row.payload_ciphertext)) for row in rows if row.method == "sendMessage"]
+        welcome, authors, profile, feed, tasks, shop = messages
+        keyboard = welcome["reply_markup"]["keyboard"]
+        assert [len(row) for row in keyboard] == [1, 2, 2, 1]
+        assert keyboard[0][0]["style"] == keyboard[-1][0]["style"] == "success"
+        assert len({button["icon_custom_emoji_id"] for row in keyboard for button in row}) == 6
+        assert welcome["reply_markup"]["is_persistent"] and "Reader" in welcome["text"]
+        assert welcome["text"].count("<tg-emoji ") == 5
+        assert "Teaser" in authors["text"] and "Full profile" not in authors["text"]
+        assert authors["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == f"circles:reveal:{author}"
+        assert "Баланс" in profile["text"] and "Настройка ленты" in feed["text"]
+        assert "выполнено 0/1" in tasks["text"] and "Оплата через Crypto Pay" in shop["text"]
+        assert shop["reply_markup"]["inline_keyboard"][-1][0]["style"] == "primary"
+        assert rows[-1].method == "deleteMessage"
+        assert json.loads(keyring.decrypt(rows[-1].payload_ciphertext))["message_id"] == 17
 
 
 async def test_replayed_checkout_and_verified_payment_credit_only_once(app):
@@ -112,6 +139,14 @@ async def test_replayed_checkout_and_verified_payment_credit_only_once(app):
         assert await session.scalar(select(func.count()).select_from(AuthorAccess)) == 1
         row = await session.scalar(select(Outbox).where(Outbox.method == "sendVideoNote").limit(1))
         payload = json.loads(keyring.decrypt(row.payload_ciphertext))
+        buttons = payload["reply_markup"]["inline_keyboard"]
+        assert buttons[0][0]["icon_custom_emoji_id"] != buttons[0][1]["icon_custom_emoji_id"]
+        assert buttons[-1][0]["style"] == "success"
+        message_edit = await session.scalar(select(Outbox).where(Outbox.method == "editMessageReplyMarkup")
+                                            .order_by(Outbox.id.desc()).limit(1))
+        edited = json.loads(keyring.decrypt(message_edit.payload_ciphertext))
+        assert edited["message_id"] == 17
+        assert edited["reply_markup"]["inline_keyboard"][0][1]["text"] == "1"
         assert await circles_bot.delivery_media(session, settings, 301, payload)
         assert await circles_bot.delivery_media(session, settings, 302, payload) is None
 

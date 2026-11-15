@@ -8,19 +8,14 @@ from sqlalchemy import func, select
 from sqlalchemy import update as sql_update
 from sqlalchemy.dialects.postgresql import insert
 
-from .bot import LEGAL_COMMANDS, LEGAL_DOCUMENTS, button, legal_document_links
+from .bot import LEGAL_COMMANDS, LEGAL_DOCUMENTS, legal_document_links
 from .circles_models import Author, AuthorAccess, Clip, ClipAccess, Customer, Order, Pack, Task, TaskClaim
-from .config import DEFAULT_OWNER_ICONS
+from .circles_ui import MENU_ACTIONS, emoji, markup, menu
 from .models import IdempotencyRecord, Outbox, utcnow
 from .payments import _invoice_markup, enabled, enqueue, usd
 
 MOSCOW = ZoneInfo("Europe/Moscow")
 KINDS = {"views": "просмотров", "reveals": "раскрытий"}
-MENU = [
-    [("Смотреть кружки", "next"), ("Анкеты", "authors:0")],
-    [("Лента", "feed"), ("Профиль", "profile")],
-    [("Задания", "tasks:0"), ("Магазин", "shop:views:0")],
-]
 PAGE = 10
 
 
@@ -28,16 +23,15 @@ def number(value: str) -> int:
     return int(value) if value.isascii() and value.isdigit() and len(value) <= 18 else 0
 
 
-def markup(rows):
-    return {"inline_keyboard": [[{**button(label, "program", data=f"circles:{action}"),
-                                  "icon_custom_emoji_id": DEFAULT_OWNER_ICONS["program"]}
-                                 for label, action in row] for row in rows]}
-
-
-def send(session, keyring, buyer, text, rows=()):
-    enqueue(session, keyring, None, buyer, "sendMessage", {
-        "chat_id": buyer, "text": text, "parse_mode": "HTML", "reply_markup": markup([*rows, *MENU]),
-    })
+def send(session, keyring, buyer, text, rows=(), *, welcome=False, edit=None):
+    payload = {"chat_id": buyer, "text": text, "parse_mode": "HTML"}
+    if welcome:
+        payload["reply_markup"] = menu()
+    elif rows:
+        payload["reply_markup"] = markup(rows)
+    if edit:
+        payload["message_id"] = edit
+    enqueue(session, keyring, None, buyer, "editMessageText" if edit else "sendMessage", payload)
 
 
 def next_daily(at: datetime) -> datetime:
@@ -75,14 +69,23 @@ async def customer(session, actor, is_test, at, ref):
     return user
 
 
-async def shop(session, keyring, user, kind, page=0, note=""):
+async def shop(session, keyring, user, kind, page=0, note="", *, edit=None):
     packs = list(await session.scalars(select(Pack).where(Pack.published, Pack.kind == kind)
         .order_by(Pack.units).offset(page * PAGE).limit(PAGE + 1)))
-    rows = [[(f"{p.units} {KINDS[kind]} · ${usd(p.price_cents)}", f"buy:{p.id}:{uuid4().hex}")] for p in packs[:PAGE]]
+    offers = [f"{p.units} {KINDS[kind]} — ${usd(p.price_cents)}" for p in packs[:PAGE]]
+    rows = [[(label, f"buy:{p.id}:{uuid4().hex}")] for p, label in zip(packs[:PAGE], offers, strict=True)]
     rows.extend(pager(f"shop:{kind}", page, len(packs)))
-    rows.append([("Раскрытия автора", "shop:reveals:0")] if kind == "views" else [("Просмотры", "shop:views:0")])
-    send(session, keyring, user.telegram_id, f"<b>Магазин</b>\n{note}" +
-         ("" if packs else "\nПакеты пока не опубликованы."), rows)
+    rows.append([
+        ("Просмотры", "shop:views:0", "video", "primary" if kind == "views" else None),
+        ("Узнать автора", "shop:reveals:0", "authors", "primary" if kind == "reveals" else None),
+    ])
+    balance = user.views if kind == "views" else user.reveals
+    balance_label = "Просмотров кружков" if kind == "views" else "Раскрытий авторов"
+    listing = "\n".join(f"• <b>{label}</b>" for label in offers) if offers else "Пакеты пока не опубликованы."
+    text = f"{emoji('shop')} <b>Магазин</b>\n\n{emoji('balance')} {balance_label}: <b>{balance}</b>"
+    if note:
+        text += f"\n{note}"
+    send(session, keyring, user.telegram_id, f"{text}\n\n{listing}\n\nОплата через Crypto Pay.", rows, edit=edit)
 
 
 def pager(route, page, count):
@@ -119,23 +122,29 @@ async def view(session, keyring, user, clip_id=None, *, author_id=None):
         access = ClipAccess(customer_id=user.id, clip_id=clip.id)
         session.add(access)
         await session.flush()
+    send(session, keyring, user.telegram_id,
+         f"{emoji('video')} <b>Кружок от автора</b>\n{escape(clip.title)}")
     enqueue(session, keyring, None, user.telegram_id, "sendVideoNote", {
         "chat_id": user.telegram_id, "circles_clip_id": clip.id, "customer_id": user.id,
+        "reply_markup": await clip_markup(session, user, clip, access.reaction),
     })
-    await clip_actions(session, keyring, user, clip)
 
 
-async def clip_actions(session, keyring, user, clip):
+async def clip_markup(session, user, clip, reaction):
     counts = dict((await session.execute(select(ClipAccess.reaction, func.count()).where(
         ClipAccess.clip_id == clip.id, ClipAccess.reaction != 0).group_by(ClipAccess.reaction))).all())
-    send(session, keyring, user.telegram_id, escape(clip.title), [
-        [(f"👍 {counts.get(1, 0)}", f"like:{clip.id}"), (f"👎 {counts.get(-1, 0)}", f"dislike:{clip.id}")],
-        [("Анкета автора", f"author:{clip.author_id}"), ("Другие кружки автора", f"more:{clip.author_id}")],
-        [("Следующий кружок", "next")],
+    author_access = await session.get(AuthorAccess, (user.id, clip.author_id))
+    return markup([
+        [(str(counts.get(1, 0)), f"like:{clip.id}", "like", "primary" if reaction == 1 else None),
+         (str(counts.get(-1, 0)), f"dislike:{clip.id}", "dislike", "primary" if reaction == -1 else None)],
+        [("Анкета автора" if author_access else "Узнать автора", f"author:{clip.author_id}",
+          "authors" if author_access else "lock", None)],
+        [("Кружки автора", f"more:{clip.author_id}")],
+        [("Следующий кружок", "next", "next", "success")],
     ])
 
 
-async def author_screen(session, keyring, user, author_id, *, reveal=False):
+async def author_screen(session, keyring, user, author_id, *, reveal=False, page=None):
     author = await session.get(Author, author_id)
     access = await session.get(AuthorAccess, (user.id, author_id))
     if not author or not (author.published or access):
@@ -148,9 +157,28 @@ async def author_screen(session, keyring, user, author_id, *, reveal=False):
         user.reveals -= 1
         access = AuthorAccess(customer_id=user.id, author_id=author.id)
         session.add(access)
-    text = f"<b>{escape(author.name)}</b>\n{escape(author.profile)}" if access else escape(author.teaser)
-    rows = [] if access else [[("Раскрыть автора · 1 раскрытие", f"reveal:{author.id}")]]
-    send(session, keyring, user.telegram_id, text, [*rows, [("Кружки автора", f"more:{author.id}")]])
+    clips = await session.scalar(select(func.count()).select_from(Clip).join(Author)
+        .where(Clip.author_id == author.id, *visible()))
+    text = f"{emoji('authors')} <b>Анкета автора</b>\n\n"
+    text += f"<b>{escape(author.name)}</b>\n{escape(author.profile)}" if access else escape(author.teaser)
+    text += f"\n\n{emoji('video')} <b>Кружков у автора:</b> {clips}"
+    rows = [] if access else [[("Узнать автора", f"reveal:{author.id}", "authors", "success")]]
+    if not access:
+        text += f"\n\n{emoji('info')} <i>Полная анкета стоит одно раскрытие.</i>"
+    rows.append([("Кружки автора", f"more:{author.id}")])
+    if page is not None:
+        rows.append([("Следующий профиль", f"authors:{page}", "next", None)])
+    send(session, keyring, user.telegram_id, text, rows)
+
+
+async def browse_authors(session, keyring, user, page):
+    ids = list(await session.scalars(select(Author.id).where(Author.published)
+        .order_by(Author.id).offset(page).limit(2)))
+    if not ids:
+        send(session, keyring, user.telegram_id, f"{emoji('authors')} <b>Анкеты</b>\n\nАнкет пока нет.")
+        return
+    next_page = page + 1 if len(ids) == 2 else 0 if page else None
+    await author_screen(session, keyring, user, ids[0], page=next_page)
 
 
 async def task_progress(session, user, task):
@@ -211,7 +239,6 @@ async def buy(session, settings, keyring, user, pack_id, attempt):
 
 async def list_screen(session, keyring, user, action, page):
     query = {
-        "authors": select(Author).where(Author.published).order_by(Author.id),
         "reveals": select(Author).join(AuthorAccess).where(AuthorAccess.customer_id == user.id)
                                 .order_by(Author.id.desc()),
         "history": select(Clip).join(ClipAccess).where(ClipAccess.customer_id == user.id)
@@ -222,9 +249,7 @@ async def list_screen(session, keyring, user, action, page):
     items = list(await session.scalars(query.offset(page * PAGE).limit(PAGE + 1)))
     rows, lines = [], []
     for item in items[:PAGE]:
-        if action == "authors":
-            rows.append([(item.teaser[:48], f"author:{item.id}")])
-        elif action == "reveals":
+        if action == "reveals":
             rows.append([(item.name[:48], f"author:{item.id}")])
         elif action == "history":
             rows.append([(item.title[:48], f"clip:{item.id}")])
@@ -234,11 +259,17 @@ async def list_screen(session, keyring, user, action, page):
         else:
             claimed = await session.get(TaskClaim, (user.id, item.id))
             progress = min(item.target, await task_progress(session, user, item))
-            lines.append(f"{escape(item.title)} · {progress}/{item.target}" + (" · получено" if claimed else ""))
             if progress == item.target and not claimed:
-                rows.append([(f"Получить · {item.title[:36]}", f"claim:{item.id}")])
-    title = {"authors": "Анкеты", "reveals": "Открытые анкеты", "history": "История просмотров",
+                rows.append([(f"Получить · {item.title[:42]}", f"claim:{item.id}", "tasks", "primary")])
+            else:
+                rows.append([(item.title[:52], f"task:{item.id}", "tasks" if claimed else "lock", None)])
+    title = {"reveals": "Открытые анкеты", "history": "История просмотров",
              "purchases": "Мои покупки", "tasks": "Задания"}[action]
+    if action == "tasks":
+        total = await session.scalar(select(func.count()).select_from(Task).where(Task.published))
+        complete = await session.scalar(select(func.count()).select_from(TaskClaim).join(Task)
+                                       .where(TaskClaim.customer_id == user.id, Task.published))
+        title = f"{emoji('tasks')} {title} — выполнено {complete}/{total}"
     send(session, keyring, user.telegram_id, f"<b>{title}</b>" +
         ("\n\n" + "\n".join(lines) if lines else "\n\nЗдесь пока пусто." if not rows else ""),
         [*rows, *pager(action, page, len(items))])
@@ -252,14 +283,21 @@ async def handle(session, settings, keyring, event, update):
     if (chat.get("type") != "private" or type(actor.get("id")) is not int
             or not 0 < actor["id"] < 2**63 or chat.get("id") != actor["id"]):
         return
-    command, _, argument = str((message or {}).get("text") or "").partition(" ")
+    message_text = str((message or {}).get("text") or "").strip()
+    command, _, argument = message_text.partition(" ")
     command = command.partition("@")[0]
     raw = (callback or {}).get("data")
+    callback_message_id = (message or {}).get("message_id") if callback else None
     if callback:
         enqueue(session, keyring, None, actor["id"], "answerCallbackQuery", {"callback_query_id": callback["id"]})
-    action, *args = raw.split(":")[1:] if isinstance(raw, str) and raw.startswith("circles:") else [
-        {"/stop": "off", "/notifications": "notices", "/paysupport": "support", "/catalog": "feed",
-         "/purchases": "purchases"}.get(command, "home")]
+    if isinstance(raw, str) and raw.startswith("circles:"):
+        action, *args = raw.split(":")[1:]
+    else:
+        route = MENU_ACTIONS.get(message_text.casefold()) or {
+            "/stop": "off", "/notifications": "notices", "/paysupport": "support",
+            "/catalog": "feed", "/purchases": "purchases",
+        }.get(command, "home")
+        action, *args = route.split(":")
     user = await customer(session, actor, settings.payment_environment == "test", event.created_at,
                           argument.strip() if command == "/start" and not callback else "")
     value = number(args[0]) if args else 0
@@ -295,32 +333,76 @@ async def handle(session, settings, keyring, event, update):
         if access and clip:
             access.reaction = 1 if action == "like" else -1
             await session.flush()
-            await clip_actions(session, keyring, user, clip)
+            if callback_message_id:
+                enqueue(session, keyring, None, user.telegram_id, "editMessageReplyMarkup", {
+                    "chat_id": user.telegram_id, "message_id": callback_message_id,
+                    "reply_markup": await clip_markup(session, user, clip, access.reaction),
+                })
     elif action in {"feed", "filter"}:
         if args and args[0] in {"all", "female", "male"}:
             user.gender = args[0]
-        label = {"all": "Все", "female": "Женские", "male": "Мужские"}[user.gender]
-        send(session, keyring, user.telegram_id, f"<b>Лента</b> · {label}", [
-            [("Все", "filter:all"), ("Мужские", "filter:male"), ("Женские", "filter:female")],
-            [("Следующий кружок", "next")],
-        ])
+        labels = (("all", "Любые", "invite"), ("male", "Мужские", "male"), ("female", "Женские", "female"))
+        active = next(label for gender, label, _ in labels if gender == user.gender)
+        filters = [(("• " if gender == user.gender else "") + label, f"filter:{gender}", icon, None)
+                   for gender, label, icon in labels]
+        send(session, keyring, user.telegram_id,
+             f"{emoji('feed')} <b>Настройка ленты</b>\n\nПол: <b>{active}</b>",
+             [filters, [("Закрыть", "close")]], edit=callback_message_id if action == "filter" else None)
+    elif action == "close":
+        if callback_message_id:
+            enqueue(session, keyring, None, user.telegram_id, "deleteMessage",
+                    {"chat_id": user.telegram_id, "message_id": callback_message_id})
+    elif action == "reminder":
+        send(session, keyring, user.telegram_id, "Продолжим просмотр?",
+             [[("Смотреть кружки", "next", "watch", "success")]])
+    elif action == "authors":
+        await browse_authors(session, keyring, user, min(value, 9_999))
     elif action == "shop" and args and args[0] in KINDS:
-        await shop(session, keyring, user, args[0], min(number(args[1]), 999) if len(args) > 1 else 0)
+        await shop(session, keyring, user, args[0], min(number(args[1]), 999) if len(args) > 1 else 0,
+                   edit=callback_message_id)
     elif action == "buy" and value and len(args) == 2:
         await buy(session, settings, keyring, user, value, args[1])
-    elif action in {"authors", "reveals", "history", "purchases", "tasks"}:
+    elif action in {"reveals", "history", "purchases", "tasks"}:
         await list_screen(session, keyring, user, action, min(value, 999))
     elif action == "claim" and value:
         await claim_task(session, keyring, user, value)
+    elif action == "task" and value:
+        task = await session.get(Task, value)
+        if task and task.published:
+            done = await session.get(TaskClaim, (user.id, task.id))
+            progress = min(task.target, await task_progress(session, user, task))
+            send(session, keyring, user.telegram_id,
+                 f"{emoji('tasks')} <b>{escape(task.title)}</b>\n\nПрогресс: <b>{progress}/{task.target}</b>\n"
+                 f"Награда: {task.reward} {KINDS[task.reward_kind]}" + (" · получена" if done else ""),
+                 [[("Задания", "tasks:0")]])
     elif action == "profile":
         invited = await session.scalar(select(func.count()).select_from(Customer).where(
             Customer.inviter_id == user.id, Customer.qualified_at.is_not(None)))
-        link = f"\nhttps://t.me/{escape(settings.interface_bot_username.lstrip('@'))}?start=ref_{user.id}" if settings.interface_bot_username else ""
         send(session, keyring, user.telegram_id,
-             f"<b>Профиль</b>\nПросмотры · {user.views}\nРаскрытия · {user.reveals}\nПриглашения · {invited}{link}",
-             [[("История", "history:0"), ("Мои покупки", "purchases:0")],
-              [("Открытые анкеты", "reveals:0")],
-              [("Уведомления", "notices"), ("Поддержка", "support")]])
+             f"{emoji('profile')} <b>Профиль</b>\n\n<b>Баланс</b>\n"
+             f"{emoji('authors')} Раскрытий авторов: <b>{user.reveals}</b>\n"
+             f"{emoji('balance')} Просмотров кружков: <b>{user.views}</b>\n"
+             f"{emoji('invite')} Приглашено друзей: <b>{invited}</b>",
+             [[(f"Просмотры: {user.views}", "shop:views:0", "shop", "success")],
+              [("Мои кружки", "history:0"), ("Лента", "feed")],
+              [("Пригласить друга", "invite"), ("Мои покупки", "purchases:0")],
+              [("FAQ", "faq"), ("Правила", "rules")],
+              [("Открытые анкеты", "reveals:0"), ("Уведомления", "notices")],
+              [("Купить просмотры", "shop:views:0", "shop", "success")],
+              [("Поддержка", "support")]])
+    elif action == "invite":
+        username = settings.interface_bot_username.lstrip("@")
+        link = f"https://t.me/{escape(username)}?start=ref_{user.id}" if username else ""
+        send(session, keyring, user.telegram_id,
+             f"{emoji('invite')} <b>Пригласить друга</b>\n\n{link}" if link else "Ссылка пока недоступна.")
+    elif action in {"faq", "rules"}:
+        terms = settings.payment_terms_url
+        details = ("Просмотр нового кружка стоит один просмотр. Полная анкета стоит одно раскрытие. "
+                   "Повторный доступ бесплатный. Просмотры и раскрытия можно получить в магазине или за задания.")
+        if action == "rules" and terms.startswith("https://"):
+            details += f'\n\n<a href="{escape(terms, quote=True)}">Условия покупок</a>'
+        send(session, keyring, user.telegram_id,
+             f"{emoji('info')} <b>{'FAQ' if action == 'faq' else 'Правила'}</b>\n\n{details}")
     elif not callback and settings.legal_documents_enabled and command in LEGAL_COMMANDS:
         if command == "/help":
             text = legal_document_links()
@@ -334,9 +416,15 @@ async def handle(session, settings, keyring, event, update):
         if command == "/start" and settings.circles_sticker_file_id:
             enqueue(session, keyring, None, user.telegram_id, "sendSticker",
                     {"chat_id": user.telegram_id, "sticker": settings.circles_sticker_file_id})
-        icon = DEFAULT_OWNER_ICONS["program"]
-        send(session, keyring, user.telegram_id, f'<tg-emoji emoji-id="{icon}">🎬</tg-emoji> <b>Кружочки</b>'
-             "\n\nОткройте ленту или выберите пакет в магазине.")
+        name = escape(str(actor.get("first_name") or "")[:128])
+        greeting = f'Привет, <a href="tg://user?id={user.telegram_id}">{name}</a>!' if name else "Привет!"
+        send(session, keyring, user.telegram_id,
+             f"{emoji('welcome')} <b>{greeting} Я — бот «Кружочки»</b>\n\n"
+             f"{emoji('video')} <i>Смотри кружки и открывай анкеты авторов</i>\n"
+             f"{emoji('see')} <i>Первый просмотр списывает один просмотр, повторный бесплатный</i>\n"
+             f"{emoji('react')} <i>Ставь реакции и находи интересных авторов</i>\n\n"
+             f"<b>Хочешь начать?</b>\nНажми «Смотреть кружки» в меню {emoji('down')}", welcome=True)
+
 
 
 async def delivery_media(session, settings, chat_id, payload):

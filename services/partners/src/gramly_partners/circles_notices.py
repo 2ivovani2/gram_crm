@@ -3,8 +3,9 @@ from datetime import timedelta
 
 from sqlalchemy import or_, select
 
-from .circles_bot import markup, next_daily, visible
+from .circles_bot import next_daily, visible
 from .circles_models import Author, Clip, Customer
+from .circles_ui import emoji, markup
 from .models import InboxEvent, Outbox, utcnow
 from .payments import enqueue
 
@@ -24,19 +25,21 @@ async def tick(sessions, settings, keyring):
             user.idle_due = None
             kind = "idle"
             condition = ()
-            message = "👀 Продолжим просмотр?"
+            message = f"{emoji('see')} Продолжим просмотр?"
+            button = ("Открыть", "reminder", "open", "success")
         else:
             scheduled = user.daily_due
             user.daily_due = next_daily(now)
             kind = "daily"
             condition = (Clip.published_at > scheduled - timedelta(days=1), Clip.published_at <= scheduled)
-            message = "🎬 В ленте появились новые кружки."
+            message = f"{emoji('video')} В ленте появились новые кружки."
+            button = ("Открыть ленту", "reminder", "feed", "success")
         if now - scheduled > timedelta(minutes=15) or not await session.scalar(
             select(Clip.id).join(Author).where(*visible(), *condition).limit(1)
         ):
             return True
         payload = {"chat_id": user.telegram_id, "text": message, "reply_markup": markup([
-            [("Открыть ленту", "feed"), ("Не напоминать", "off")],
+            [button], [("Не напоминать", "off")],
         ]), "_circles_notice": {"kind": kind, "customer_id": user.id, "revision": user.notice_revision,
                                "scheduled": scheduled.isoformat()}}
         sticker_id = settings.circles_digest_sticker_file_id if kind == "daily" else settings.circles_sticker_file_id
@@ -45,6 +48,8 @@ async def tick(sessions, settings, keyring):
             payload["sticker"] = sticker_id
             payload["_sticker_fallback"] = payload.pop("text")
             method = "sendSticker"
+        else:
+            payload["parse_mode"] = "HTML"
         enqueue(session, keyring, None, user.telegram_id, method, payload)
     return True
 

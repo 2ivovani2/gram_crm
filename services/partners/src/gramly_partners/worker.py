@@ -58,7 +58,7 @@ RETENTION_REMOVED = Counter("partners_retention_removed_total", "Expired technic
 CONTENT_DEFICIT = Gauge("partners_content_deficit", "Outstanding bundle slots in pending cycles")
 logger = logging.getLogger(__name__)
 SEND_METHODS = ("sendMessage", "sendPhoto", "sendVideoNote", "sendSticker")
-ORDERED_METHODS = (*SEND_METHODS, RENDER_METHOD, "editMessageText")
+ORDERED_METHODS = (*SEND_METHODS, RENDER_METHOD, "editMessageText", "editMessageReplyMarkup")
 SHUTDOWN_WARNING_SECONDS = 80
 
 
@@ -485,14 +485,18 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                         return
                     if bot is not None:
                         token = keyring.decrypt(bot.token_ciphertext)
-                result = await telegram.call(token, method, {"chat_id": chat_id, "protect_content": True}, video=video)
+                fields = {"chat_id": chat_id, "protect_content": True}
+                if payload.get("reply_markup"):
+                    fields["reply_markup"] = payload["reply_markup"]
+                result = await telegram.call(token, method, fields, video=video)
         else:
             try:
                 result = await telegram.call(token, method, payload)
             except TelegramError as exc:
                 if method == "sendSticker" and sticker_fallback and exc.code == "telegram_rejected":
                     result = await telegram.call(token, "sendMessage", {
-                        "chat_id": chat_id, "text": sticker_fallback, "reply_markup": payload.get("reply_markup"),
+                        "chat_id": chat_id, "text": sticker_fallback, "parse_mode": "HTML",
+                        "reply_markup": payload.get("reply_markup"),
                     })
                 elif method != "editMessageText" or metadata is None or exc.code != "edit_target_missing":
                     raise
@@ -517,15 +521,6 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
         not isinstance(result, dict) or type(result.get("message_id")) is not int
     ):
         raise TelegramError("owner_message_id_missing", ambiguous=True)
-    async def allowed_media(session, bot, chat_id, payload):
-        if "circles_clip_id" in payload and bot is None:
-            from .circles_bot import delivery_media
-
-            return await delivery_media(session, settings, chat_id, payload) if settings.circles_enabled else None
-        from .buyer import media_for_delivery
-
-        return await media_for_delivery(session, settings, bot, chat_id, payload)
-
     async with sessions() as session, session.begin():
         row = await session.scalar(select(Outbox).where(Outbox.id == identifier, Outbox.lease_token == lease)
                                    .with_for_update())
