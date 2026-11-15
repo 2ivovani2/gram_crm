@@ -18,6 +18,7 @@ MENU = (
     (("Магазин", "shop:views:0", "shop", "success"),),
 )
 MENU_ACTIONS = {label.casefold(): action for row in MENU for label, action, _, _ in row}
+MENU_ACTIONS["мои покупки"] = "purchases:0"
 
 # Custom emoji IDs checked against the Telegram sets supplied for the storefront.
 EMOJI = {
@@ -71,9 +72,10 @@ def keyboard_button(label, icon=None, style=None):
     return result
 
 
-def menu():
+def menu(*, direct=False):
     return {
-        "keyboard": [[keyboard_button(label, icon, style) for label, _, icon, style in row] for row in MENU],
+        "keyboard": [[keyboard_button("Мои покупки", "shop", style) if direct and label == "Задания"
+                      else keyboard_button(label, icon, style) for label, _, icon, style in row] for row in MENU],
         "resize_keyboard": True, "is_persistent": True,
     }
 

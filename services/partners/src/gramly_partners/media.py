@@ -55,7 +55,7 @@ async def download_video(settings, media: Media, target) -> None:
                     target.write(chunk)
     except (httpx.HTTPError, TimeoutError):
         raise TelegramError("media_unavailable", retry_after=10) from None
-    expected = re.search(r"/([a-f0-9]{64})\.mp4$", media.storage_key)
+    expected = re.search(r"/([a-f0-9]{64})\.(?:mp4|jpg|png)$", media.storage_key)
     if size != media.size_bytes or (expected and digest.hexdigest() != expected[1]):
         raise TelegramError("media_integrity_invalid")
     target.seek(0)
@@ -115,13 +115,40 @@ async def validate_video(path: str) -> None:
         raise HTTPException(422, "Нужен квадратный MP4/H.264 длительностью до 60 секунд") from None
 
 
+async def validate_photo(path: str) -> tuple[str, str]:
+    with open(path, "rb") as handle:
+        magic = handle.read(8)
+    allowed = ("jpg", "image/jpeg", "mjpeg") if magic.startswith(b"\xff\xd8\xff") else (
+        ("png", "image/png", "png") if magic == b"\x89PNG\r\n\x1a\n" else None)
+    if allowed:
+        process = await asyncio.create_subprocess_exec(
+            "ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe", "-show_entries",
+            "stream=codec_name,width,height", "-of", "json", path,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
+        try:
+            stdout, _ = await asyncio.wait_for(process.communicate(), timeout=10)
+        except BaseException:
+            process.kill()
+            await process.wait()
+            raise
+        streams = json.loads(stdout).get("streams", []) if process.returncode == 0 else []
+        if len(streams) == 1:
+            width, height = streams[0].get("width", 0), streams[0].get("height", 0)
+            if (streams[0].get("codec_name") == allowed[2] and 0 < min(width, height)
+                    and width + height <= 10000 and max(width, height) <= 20 * min(width, height)):
+                return allowed[:2]
+    raise HTTPException(422, "Добавьте фотографию JPEG или PNG подходящего размера")
+
+
 @router.post("")
 async def upload(request: Request, admin: MutationAdminDep, session: SessionDep,
-                 settings: SettingsDep) -> dict:
+                 settings: SettingsDep, kind: str = "video") -> dict:
+    if kind not in {"video", "photo"}:
+        raise HTTPException(422, "Неизвестный тип файла")
     # Bound the complete multipart body before Starlette parses/spools it.
     declared = request.headers.get("content-length", "")
     if declared.isdigit() and int(declared) > settings.media_max_bytes + 65536:
-        raise HTTPException(413, "Файл больше 20 МиБ")
+        raise HTTPException(413, "Файл превышает допустимый размер")
     slots = getattr(request.app.state, "partners_media_slots", None)
     if slots is None:
         # Assignment occurs before yielding, so all requests in this app share the configured bulkhead.
@@ -129,12 +156,13 @@ async def upload(request: Request, admin: MutationAdminDep, session: SessionDep,
     try:
         async with asyncio.timeout(120):
             async with slots:
-                return await _upload(request, admin, session, settings)
+                return await _upload(request, admin, session, settings, kind=kind)
     except TimeoutError:
         raise HTTPException(408, "Загрузка заняла слишком долго") from None
 
 
-async def _upload(request, admin, session, settings) -> dict:
+async def _upload(request, admin, session, settings, *, kind="video") -> dict:
+    limit = min(settings.media_max_bytes, 8 * 1024 * 1024) if kind == "photo" else settings.media_max_bytes
     # Bound chunked multipart input while Starlette spools files to disk.
     original_receive = request._receive
     received = 0
@@ -142,29 +170,33 @@ async def _upload(request, admin, session, settings) -> dict:
         nonlocal received
         message = await original_receive()
         received += len(message.get("body", b""))
-        if received > settings.media_max_bytes + 65536:
-            raise HTTPException(413, "Файл больше 20 МиБ")
+        if received > limit + 65536:
+            raise HTTPException(413, "Файл превышает допустимый размер")
         return message
     request._receive = bounded_receive
-    async with request.form(max_files=1, max_fields=0, max_part_size=settings.media_max_bytes) as form:
+    async with request.form(max_files=1, max_fields=0, max_part_size=limit) as form:
         file = form.get("file")
         if not isinstance(file, UploadFile) and not (hasattr(file, "read") and hasattr(file, "filename")):
-            raise HTTPException(422, "Добавьте один видеофайл")
+            raise HTTPException(422, "Добавьте один файл")
         size = 0
         digest = hashlib.sha256()
         with tempfile.NamedTemporaryFile(suffix=".mp4") as handle:
             while chunk := await file.read(256 * 1024):
                 size += len(chunk)
-                if size > settings.media_max_bytes:
-                    raise HTTPException(413, "Файл больше 20 МиБ")
+                if size > limit:
+                    raise HTTPException(413, "Файл превышает допустимый размер")
                 digest.update(chunk)
                 handle.write(chunk)
             handle.flush()
             if not size:
                 raise HTTPException(422, "Пустой файл")
-            await validate_video(handle.name)
+            if kind == "photo":
+                extension, mime = await validate_photo(handle.name)
+            else:
+                await validate_video(handle.name)
+                extension, mime = "mp4", "video/mp4"
             content_hash = digest.hexdigest()
-            scope, body = f"admin:{admin.username}", {"sha256": content_hash}
+            scope, body = f"admin:{admin.username}", {"sha256": content_hash, "kind": kind} if kind == "photo" else {"sha256": content_hash}
             key = request.headers.get("Idempotency-Key", "")
             if not 8 <= len(key) <= 128 or any(ord(c) < 32 for c in key):
                 raise HTTPException(422, "Требуется Idempotency-Key длиной 8–128 символов")
@@ -180,18 +212,18 @@ async def _upload(request, admin, session, settings) -> dict:
                     return receipt[1]
                 # A retry writes identical bytes; a conflicting payload cannot overwrite accepted media.
                 media_id = str(uuid5(NAMESPACE_URL, json.dumps([scope, key], separators=(",", ":"))))
-                storage_key = f"partners/catalog/{media_id}/{content_hash}.mp4"
+                storage_key = f"partners/catalog/{media_id}/{content_hash}.{extension}"
                 async def operation() -> dict:
                     session.add(Media(id=media_id, storage_key=storage_key, size_bytes=size,
-                                      content_type="video/mp4", uploaded_by=admin.username))
+                                      content_type=mime, uploaded_by=admin.username))
                     prefix = "/api/admin/v1/partners"
                     return {"id": media_id, "preview_url": f"{prefix}/media/{media_id}",
-                            "size_bytes": size, "content_type": "video/mp4"}
+                            "size_bytes": size, "content_type": mime}
                 client = storage(settings)
                 handle.seek(0)
                 upload_task = asyncio.create_task(asyncio.to_thread(
                     client.upload_fileobj, handle, settings.s3_bucket_name, storage_key,
-                    ExtraArgs={"ContentType": "video/mp4"}))
+                    ExtraArgs={"ContentType": mime}))
                 try:
                     await asyncio.shield(upload_task)
                 except BaseException:
@@ -213,7 +245,7 @@ async def preview(media_id: str, admin: AdminDep, session: SessionDep, settings:
     row = await session.get(Media, media_id)
     if not row:
         raise HTTPException(404, "Файл не найден")
-    storage_key = row.storage_key
+    storage_key, content_type = row.storage_key, row.content_type
     await session.close()
     client = storage(settings)
     get_task = asyncio.create_task(asyncio.to_thread(client.get_object, Bucket=settings.s3_bucket_name, Key=storage_key))
@@ -252,5 +284,5 @@ async def preview(media_id: str, admin: AdminDep, session: SessionDep, settings:
                 yield chunk
         finally:
             close()
-    return StreamingResponse(chunks(), media_type="video/mp4", background=BackgroundTask(close),
+    return StreamingResponse(chunks(), media_type=content_type, background=BackgroundTask(close),
         headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Disposition": "inline"})

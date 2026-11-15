@@ -50,7 +50,7 @@ type OwnerDetail = {
 const sections:Array<{name:Section;label:string;hint:string;group?:string}> = [
   {name:"Обзор",group:"Рабочее пространство",label:"Обзор продукта",hint:"Ключевые показатели и здоровье продукта"},
   {name:"GramlyView",label:"GramlyView",hint:"Аккаунты сбора и алерты"},
-  {name:"GramlyPartners",label:"Кружочки",hint:"Пользователи, покупки, кружки и задания"},
+  {name:"GramlyPartners",label:"Кружочки",hint:"Пользователи, покупки, кружки и уведомления"},
   {name:"Пользователи",group:"Клиенты и рост",label:"Пользователи",hint:"Аккаунты, использование и подписки"},
   {name:"Инвойсы",label:"Оплаты и инвойсы",hint:"Платежи, статусы и сверка"},
   {name:"Кампании",label:"Кампании",hint:"Deep links, атрибуция и выручка"},
@@ -67,7 +67,7 @@ const learningChapterNames:Record<string,string> = {
 };
 
 const sectionCopy:Record<Section,{eyebrow:string;title:string;body:string;steps:string[]}> = {
-  "GramlyPartners":{eyebrow:"Магазин в Telegram",title:"Кружочки",body:"Пользователи, покупки, кружки и задания.",steps:[]},
+  "GramlyPartners":{eyebrow:"Магазин в Telegram",title:"Кружочки",body:"Пользователи, покупки, кружки и уведомления.",steps:[]},
   "GramlyView":{eyebrow:"Аналитика View",title:"Аккаунты аналитики",body:"Контролируйте технические аккаунты сбора. Если рабочих сессий меньше трёх, новые запросы аналитики останавливаются и получатели получают уведомление.",steps:[]},
   "Шаблоны":{eyebrow:"",title:"Шаблоны цепочек",body:"Добавляйте приветствия и прощания в общий каталог. Клиент получает независимую копию: изменение или скрытие шаблона не меняет его цепочки и доставки.",steps:["Создайте скрытую версию","Проверьте тексты, задержки и ссылки","Опубликуйте или уберите из каталога без потери истории"]},
   "Обзор":{eyebrow:"Показатели продукта",title:"Обзор продуктов",body:"Пользователи, использование и надёжность Gramly Hello и View.",steps:[]},

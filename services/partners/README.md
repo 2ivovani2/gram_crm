@@ -188,3 +188,22 @@ Rollback uses compatible images; financial/access history is never downgraded aw
 5. To suspend sales, turn `PARTNERS_CIRCLES_CHECKOUT_ENABLED` off and keep the worker and
    provider reconciliation running. Previously issued buyer rights, refunds and payouts
    stay in the existing ledger. The migration retains history and has no destructive downgrade.
+
+
+### Direct purchases
+
+- Run the isolated database suite and the existing migration rehearsal through revision
+  0010. Exercise both payment flows in Crypto Pay testnet, then verify an actual
+  Telegram photo card, its replacement and access from purchase history.
+- Apply 0010 before starting new API or worker images. Publish and check both static
+  documents first. Start the API and worker with direct sales, direct checkout and
+  reactivation disabled. Verify legacy payment reconciliation and readiness.
+- Enable PARTNERS_CIRCLES_DIRECT_SALES for the new catalogue and three trial views.
+  Reconcile the bot command list. Enable PARTNERS_CIRCLES_DIRECT_CHECKOUT_ENABLED only
+  after verifying the test purchase and approved commercial configuration.
+- Enable PARTNERS_CIRCLES_REACTIVATION_ENABLED separately. Configure the text and
+  cadence in Hello-admin and explicitly enable the campaign there. Trial browsing,
+  paid access, and payment settlement do not depend on reactivation.
+- To pause new sales, disable PARTNERS_CIRCLES_DIRECT_CHECKOUT_ENABLED. Keep direct
+  sales enabled so purchase history and already granted access remain visible.
+  Keep reconciliation running. Reverting the schema would remove purchased rights.

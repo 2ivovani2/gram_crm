@@ -533,8 +533,8 @@ test("admin creates a draft with opaque media ID and publishes with revision", a
   await expect(page.getByText("Опубликован · порядок 0",{exact:true})).toBeVisible();
 });
 
-test("Кружочки replaces the partner tools and lets operators configure a task", async ({ page }) => {
-  const tasks = [];
+test("Кружочки replaces the partner tools and lets operators configure reactivation", async ({ page }) => {
+  let notice = {enabled: false, interval_hours: 4, message: "В «Кружочках» тебя ждут анкеты и видео 👀"};
   await page.setViewportSize({ width: 390, height: 820 });
   await page.route("**/api/admin/v1/**", async route => {
     const request = route.request();
@@ -543,25 +543,28 @@ test("Кружочки replaces the partner tools and lets operators configure a
       return route.fulfill({json: {username: "editor", permissions: ["content.view", "content.edit"],
         owner_allowed: false, is_super_admin: false, ledger_mode: "test", circles_enabled: true}});
     }
-    if (path === "/circles/tasks" && request.method() === "POST") {
-      const record = request.postDataJSON();
-      expect(request.headers()["x-gramly-admin-request"]).toBe("1");
-      expect(request.headers()["idempotency-key"]).toBeTruthy();
-      tasks.push({id: 1, ...record, completed: 0});
-      return route.fulfill({json: tasks[0]});
+    if (path === "/circles/notifications") {
+      if (request.method() === "PUT") {
+        expect(request.headers()["x-gramly-admin-request"]).toBe("1");
+        expect(request.headers()["idempotency-key"]).toBeTruthy();
+        notice = request.postDataJSON();
+      }
+      return route.fulfill({json: notice});
     }
-    return route.fulfill({json: {items: path === "/circles/tasks" ? tasks : [], page: 1, has_more: false}});
+    return route.fulfill({json: {items: [], page: 1, has_more: false}});
   });
   await page.goto(`${origin}/admin.html`);
   await page.getByRole("navigation", {name: "Разделы администрирования"}).getByRole("button", {name: /^Кружочки/}).click();
   const nav = page.getByRole("navigation", {name: "Разделы магазина"});
   await expect(nav.getByRole("button", {name: "Покупки"})).toHaveCount(0);
-  await nav.getByRole("button", {name: "Задания"}).click();
-  await page.getByRole("button", {name: "Добавить задание"}).click();
-  await page.getByLabel("Название", {exact:true}).fill("Первый просмотр");
-  await page.getByLabel("Размер награды").fill("2");
-  await page.getByLabel("Опубликовать").check();
-  await page.getByRole("button", {name: "Сохранить", exact:true}).click();
-  await expect(page.getByRole("row", {name: /Первый просмотр.*Опубликовано/})).toBeVisible();
+  await nav.getByRole("button", {name: "Уведомления", exact: true}).click();
+  await page.getByLabel("Включить рассылку неактивным").check();
+  await page.getByLabel("Расписание по Москве").selectOption("3");
+  await page.getByLabel("Текст уведомления").fill("В ленте есть анкеты");
+  const saved = page.waitForResponse(response => response.url().endsWith("/circles/notifications") &&
+    response.request().method() === "PUT");
+  await page.getByRole("button", {name: "Сохранить", exact: true}).click();
+  await saved;
+  expect(notice).toEqual({enabled: true, interval_hours: 3, message: "В ленте есть анкеты"});
   await expect(nav.getByRole("button", {name: "Выплаты"})).toHaveCount(0);
 });

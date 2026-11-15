@@ -80,12 +80,20 @@ class Telegram:
             raise TelegramError("token_missing")
         request: dict[str, Any] = {"json": payload or {}}
         if video is not None:
-            if method != "sendVideoNote":
+            fields = dict(payload or {})
+            if method == "sendVideoNote":
+                field, filename, mime = "video_note", "circle.mp4", "video/mp4"
+            elif method in {"sendPhoto", "editMessageMedia"}:
+                field, filename, mime = "photo", "author", fields.pop("_photo_mime")
+                if method == "editMessageMedia":
+                    fields["media"] = {"type": "photo", "media": "attach://photo",
+                                       "caption": fields.pop("caption"), "parse_mode": fields.pop("parse_mode")}
+            else:
                 raise TelegramError("unsupported_upload")
             video.seek(0)
             request = {"data": {key: value if isinstance(value, str) else json.dumps(value)
-                                for key, value in (payload or {}).items()},
-                       "files": {"video_note": ("circle.mp4", video, "video/mp4")}}
+                                for key, value in fields.items()},
+                       "files": {field: (filename, video, mime)}}
         elif profile_photo is not None:
             if method != "setMyProfilePhoto":
                 raise TelegramError("unsupported_upload")
@@ -125,11 +133,11 @@ class Telegram:
         if code == 403:
             raise TelegramError("telegram_forbidden")
         description = str(body.get("description", "")).lower()
-        if code == 400 and method in {"deleteMessage", "editMessageText", "editMessageReplyMarkup"} and any(
+        if code == 400 and method in {"deleteMessage", "editMessageText", "editMessageReplyMarkup", "editMessageMedia"} and any(
             item in description for item in ("message to delete not found", "message is not modified")
         ):
             return True
-        if code == 400 and method == "editMessageText" and any(
+        if code == 400 and method in {"editMessageText", "editMessageMedia"} and any(
             item in description for item in ("message to edit not found", "message can't be edited", "there is no text")
         ):
             raise TelegramError("edit_target_missing")
@@ -137,7 +145,7 @@ class Telegram:
             plain = plain_payload(payload)
             if plain != payload and any(word in description for word in ("emoji", "parse entities", "button", "style")):
                 return await self._call(token, method, plain, video=video)
-            if method == "sendPhoto" and any(word in description for word in ("photo", "file", "http url")):
+            if method == "sendPhoto" and video is None and any(word in description for word in ("photo", "file", "http url")):
                 return await self._call(token, "sendMessage", {
                     key: value for key, value in {**plain, "text": plain.get("caption", "")}.items()
                     if key not in {"photo", "caption"}

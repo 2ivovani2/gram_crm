@@ -26,7 +26,7 @@ DELIVERY_LAG = Histogram(
 BUSINESS_OPERATIONS = frozenset({"owner", "onboard", "configure", "detach", "client", "payment", "media", "reply"})
 TELEGRAM_OPERATIONS = frozenset(f"telegram.{method}" for method in (
     "getMe", "getWebhookInfo", "setWebhook", "deleteWebhook", "setMyCommands", "setChatMenuButton",
-    "getCustomEmojiStickers", "getChatMember", "sendMessage", "sendPhoto", "sendVideoNote",
+    "getCustomEmojiStickers", "getChatMember", "sendMessage", "sendPhoto", "editMessageMedia", "sendVideoNote",
     "editMessageText", "deleteMessage", "answerCallbackQuery", "answerPreCheckoutQuery",
     "createInvoiceLink", "getStarTransactions", "refundStarPayment",
 ))

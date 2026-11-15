@@ -34,7 +34,7 @@ from .content_models import ContentCycle
 from .crypto import TokenKeyring
 from .db import build_session_factory
 from .metrics import DELIVERY_LAG, LOOP_HEARTBEAT, OWNER_RESPONSE, observe_operation
-from .models import InboxEvent, ManagedBot, Outbox, Owner, OwnerState, PayoutRequest, utcnow
+from .models import InboxEvent, ManagedBot, Media, Outbox, Owner, OwnerState, PayoutRequest, utcnow
 from .owner_ui import (
     RENDER_METHOD,
     cleanup_input,
@@ -58,7 +58,7 @@ RETENTION_REMOVED = Counter("partners_retention_removed_total", "Expired technic
 CONTENT_DEFICIT = Gauge("partners_content_deficit", "Outstanding bundle slots in pending cycles")
 logger = logging.getLogger(__name__)
 SEND_METHODS = ("sendMessage", "sendPhoto", "sendVideoNote", "sendSticker")
-ORDERED_METHODS = (*SEND_METHODS, RENDER_METHOD, "editMessageText", "editMessageReplyMarkup")
+ORDERED_METHODS = (*SEND_METHODS, RENDER_METHOD, "editMessageText", "editMessageReplyMarkup", "editMessageMedia")
 SHUTDOWN_WARNING_SECONDS = 80
 
 
@@ -400,10 +400,12 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                 return
             token = keyring.decrypt(bot.token_ciphertext)
         payload = json.loads(keyring.decrypt(row.payload_ciphertext))
+        notice = None
         if row.circles_notice:
             from .circles_notices import eligible as circles_notice_eligible
 
-            if not await circles_notice_eligible(session, settings, row, payload.pop("_circles_notice")):
+            notice = payload.pop("_circles_notice")
+            if not await circles_notice_eligible(session, settings, row, notice):
                 finish_outbox(row, keyring, "cancelled")
                 return
         if row.notification_state_id is not None:
@@ -454,6 +456,16 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
             row.payload_ciphertext = keyring.encrypt(json.dumps(payload))
         method, bot_id, chat_id = row.method, row.bot_id, row.chat_id
         created_at, due_at = row.created_at, row.due_at
+        replace_card = payload.pop("_circles_replace", None)
+        editable_card = payload.pop("_circles_card", False)
+        photo_id = payload.pop("_circles_photo", None)
+        author_id = payload.pop("_circles_author", None)
+        photo = None
+        if photo_id:
+            from .circles_models import Author
+            photo = await session.scalar(select(Media).join(Author, Author.photo_id == Media.id)
+                .where(Media.id == photo_id, Author.id == author_id, Author.resale_allowed,
+                       Media.content_type.in_(("image/jpeg", "image/png"))))
         metadata = payload.pop("_ui", None)
         sticker_fallback = payload.pop("_sticker_fallback", None)
         if metadata and metadata.get("started_at"):
@@ -468,7 +480,35 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
     if not await owns_outbox_lease(sessions, identifier, lease):
         return
     try:
-        if method == "sendVideoNote":
+        if photo_id:
+            from .media import download_video
+            try:
+                if photo is None:
+                    raise TelegramError("photo_unavailable")
+                with tempfile.TemporaryFile() as image:
+                    await download_video(settings, photo, image)
+                    if not await owns_outbox_lease(sessions, identifier, lease):
+                        return
+                    result = await telegram.call(token, method, {**payload, "_photo_mime": photo.content_type}, video=image)
+            except TelegramError as exc:
+                if exc.code not in {"edit_target_missing", "photo_unavailable", "telegram_rejected"}:
+                    raise
+                if exc.code == "edit_target_missing":
+                    fallback = {key: value for key, value in payload.items() if key != "message_id"}
+                    fallback.update(_circles_photo=photo_id, _circles_author=author_id, _circles_replace=replace_card, protect_content=True)
+                    fallback_method = "sendPhoto"
+                else:
+                    fallback = {"chat_id": chat_id, "text": payload["caption"], "parse_mode": "HTML",
+                                "reply_markup": payload.get("reply_markup"), "_circles_replace": replace_card, "protect_content": True}
+                    fallback_method = "sendMessage"
+                async with sessions() as session, session.begin():
+                    row = await session.scalar(select(Outbox).where(
+                        Outbox.id == identifier, Outbox.lease_token == lease).with_for_update())
+                    if row:
+                        row.method, row.payload_ciphertext = fallback_method, keyring.encrypt(json.dumps(fallback))
+                        row.status, row.lease_token, row.lease_until = "pending", None, None
+                return
+        elif method == "sendVideoNote":
             from .media import download_video
             with tempfile.TemporaryFile() as video:
                 await download_video(settings, media, video)
@@ -498,7 +538,7 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                         "chat_id": chat_id, "text": sticker_fallback, "parse_mode": "HTML",
                         "reply_markup": payload.get("reply_markup"),
                     })
-                elif method != "editMessageText" or metadata is None or exc.code != "edit_target_missing":
+                elif method != "editMessageText" or not (metadata or editable_card) or exc.code != "edit_target_missing":
                     raise
                 else:
                     # Persist the non-idempotent fallback before sending.
@@ -507,11 +547,21 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                             Outbox.id == identifier, Outbox.lease_token == lease).with_for_update())
                         if row is None:
                             return
+                        replace_card = payload.pop("message_id", None) if editable_card else None
                         payload.pop("message_id", None)
                         row.method = method = "sendMessage"
-                        row.payload_ciphertext = keyring.encrypt(json.dumps({**payload, "_ui": metadata}))
+                        if editable_card:
+                            payload["protect_content"] = True
+                        row.payload_ciphertext = keyring.encrypt(json.dumps(
+                            {**payload, "_ui": metadata, "_circles_replace": replace_card}))
                     result = await telegram.call(token, method, payload)
-    except TelegramError:
+    except TelegramError as exc:
+        if notice and exc.code == "telegram_forbidden":
+            from .circles_models import Customer
+            async with sessions() as session, session.begin():
+                await session.execute(update(Customer).where(
+                    Customer.id == notice["customer_id"], Customer.notice_revision == notice["revision"]
+                ).values(delivery_blocked=True, idle_due=None, daily_due=None))
         if metadata:
             OWNER_RESPONSE.labels("failed").observe(max(0, (utcnow() - created_at).total_seconds()))
         if method == "sendVideoNote":
@@ -542,6 +592,10 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                         cleanup_input(session, keyring, chat_id, previous)
             OWNER_RESPONSE.labels("edited" if method == "editMessageText" else "sent").observe(
                 max(0, (utcnow() - created_at).total_seconds()))
+        if replace_card and method in {"sendMessage", "sendPhoto"} and isinstance(result, dict) and result.get("message_id"):
+            from .payments import enqueue as enqueue_operation
+            enqueue_operation(session, keyring, None, chat_id, "deleteMessage",
+                              {"chat_id": chat_id, "message_id": replace_card})
         if method == "sendVideoNote":
             DELIVERY_LAG.labels("sent").observe(max(0, (utcnow() - due_at).total_seconds()))
         finish_outbox(row, keyring)
