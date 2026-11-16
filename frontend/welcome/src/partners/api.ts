@@ -219,9 +219,12 @@ export async function partnersApi<T>(
         ...options,
         headers,
         credentials: "same-origin",
+        ...(admin === true && mutation ? {redirect: "manual" as const} : {}),
         signal: controller.signal,
       },
     );
+    if (response.type === "opaqueredirect")
+      throw new PartnersError(401, "Сессия админки истекла. Войдите снова в соседней вкладке и повторите сохранение.");
     if (!response.ok) {
       const body = await response.json().catch(() => ({}));
       if (admin && response.status === 403 && path !== "/session") window.dispatchEvent(new Event("gramly:partners-admin-expired"));
