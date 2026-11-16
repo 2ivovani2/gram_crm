@@ -113,7 +113,7 @@ async def video_info(path: str) -> tuple[dict, float, dict]:
         "ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
         "-format_whitelist", VIDEO_FORMATS, "-show_entries",
         "format=format_name,duration:format_tags=major_brand:stream=codec_type,codec_name,width,height,pix_fmt:"
-        "stream_side_data=rotation:stream_disposition=attached_pic",
+        "side_data=rotation:stream_disposition=attached_pic",
         "-of", "json", path, timeout=10)
     try:
         info = json.loads(stdout)
