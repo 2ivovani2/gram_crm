@@ -166,14 +166,15 @@ jobs:
           const all = list(), production = list('--grep-invert', grep), source = list('--grep', grep);
           const ids = rows => new Set(rows.map(row => row.id));
           const a = ids(all), p = ids(production), d = ids(source);
-          if (all.length !== 118 || production.length !== 111 || source.length !== 7 || a.size !== 118 ||
-              p.size !== 111 || d.size !== 7 || [...p].some(id => d.has(id)) ||
+          if (!production.length || source.length !== titles.length || a.size !== all.length ||
+              p.size !== production.length || d.size !== source.length || [...p].some(id => d.has(id)) ||
               [...a].some(id => !p.has(id) && !d.has(id)) || [...p, ...d].some(id => !a.has(id)) ||
-              new Set(source.map(row => row.title)).size !== 7 || source.some(row => !titles.includes(row.title))) {
-            throw new Error('Browser partition must preserve the exact 118 = 111 + 7 tests');
+              new Set(source.map(row => row.title)).size !== titles.length ||
+              source.some(row => !titles.includes(row.title))) {
+            throw new Error('Browser partitions must cover every listed test exactly once');
           }
           writeFileSync(output, grep);
-          console.log('Browser partition verified: 111 production + 7 source; disjoint complete union of 118');
+          console.log('Browser partition verified:', production.length, 'production +', source.length, 'source =', all.length);
           NODE
           SOURCE_CONTRACT_GREP=$(cat "$PARTITION_FILE")
           WELCOME_CATALOG_TEST_URL=http://127.0.0.1:5187 npx playwright test "${SPECS[@]}" --project=chromium --workers=1 --grep-invert "$SOURCE_CONTRACT_GREP" --output=test-results/production

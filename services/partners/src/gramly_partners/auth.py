@@ -182,7 +182,8 @@ async def current_admin(request: Request, settings: SettingsDep, session: Sessio
     if settings.circles_enabled and resource not in {"session", "circles", "media", "payouts"}:
         raise HTTPException(410, "Партнёрский режим закрыт")
     if request.method == "GET" and (
-        (resource == "programs" and "bots.manage" in identity.permissions)
+        (suffix == "/circles/packs" and "pricing.manage" in identity.permissions)
+        or (resource == "programs" and "bots.manage" in identity.permissions)
         or (resource == "payouts" and "payouts.manage" in identity.permissions)
         or (resource == "notifications" and bool(identity.permissions.intersection({"analytics.view", "payouts.manage"})))
         or (resource == "bots" and bool(identity.permissions.intersection({"content.view", "analytics.view"})))

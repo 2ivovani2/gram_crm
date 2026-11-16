@@ -1,5 +1,5 @@
-import React, { useEffect, useState } from "react";
-import { Button } from "@santi020k/lumen-react";
+import React, { useEffect, useRef, useState } from "react";
+import { Button, Dialog } from "@santi020k/lumen-react";
 import { allowed, date, TeamIdentity } from "./partners/api";
 import { Confirm, Empty, ErrorNotice, Loading, useMutation, useResource } from "./partners/shared";
 import "./admin-circles.css";
@@ -14,7 +14,7 @@ type Guard = (go: () => void) => void;
 type ItemType = "clips" | "authors" | "packs" | "tasks";
 const tabs = [
   ["Пользователи", "analytics.view"], ["Покупки", "analytics.view"],
-  ["Кружки", "content.view"], ["Уведомления", "content.view"],
+  ["Кружки", "content.view"], ["Тарифы", "pricing.manage"], ["Уведомления", "content.view"],
 ] as const;
 const labels = {
   clips: ["Кружки", "кружок"], authors: ["Анкеты авторов", "анкету"],
@@ -88,14 +88,14 @@ function Customers({ isTest }: { isTest: boolean }) {
   const res = useResource<PageData>(`/circles/customers?is_test=${isTest}&page=${page}&q=${encodeURIComponent(query)}`, true);
   if (selected) return <CustomerDetail id={selected} isTest={isTest} close={() => select("")} />;
   return <section>
-    <form className="partners-actions" onSubmit={event => {
+    <form noValidate className="partners-actions" onSubmit={event => {
       event.preventDefault(); setQuery(input.trim()); setPage(1);
     }}>
       <label>Имя, @username или Telegram ID <input value={input} maxLength={64} onChange={event => setInput(event.target.value)} /></label>
       <Button type="submit">Найти</Button>
     </form>
     <Results resource={res}><div className="partners-table-scroll"><table className="partners-table">
-      <thead><tr><th>Пользователь</th><th>Бесплатные</th><th>Старые просмотры</th><th>Старые раскрытия</th><th>Последний визит</th></tr></thead>
+      <thead><tr><th>Пользователь</th><th>Бесплатные</th><th>Просмотры</th><th>Старые раскрытия</th><th>Последний визит</th></tr></thead>
       <tbody>{res.data?.items.map(row => <tr key={row.id}>
         <td><Button variant="ghost" onClick={() => select(String(row.id))}>
           {String(row.name || row.username || row.telegram_id)}</Button>
@@ -151,6 +151,37 @@ function LegacyRows({ isTest, kind, page, change }: { isTest: boolean; kind: str
   </li>)}</ul></Results><More page={page} hasMore={res.data?.has_more} change={change} /></>;
 }
 
+type ClipMedia = {id: string; preview_url: string; duration_seconds: number; was_trimmed: boolean; size_bytes: number};
+
+function VideoDropZone({ file, select }: { file: File | null; select: (file: File) => void }) {
+  const [dragging, setDragging] = useState(false);
+  return <label className="circles-dropzone" data-dragging={dragging} onDragOver={event => {
+    event.preventDefault(); setDragging(true);
+  }} onDragLeave={() => setDragging(false)} onDrop={event => {
+    event.preventDefault(); setDragging(false);
+    const dropped = event.dataTransfer.files[0];
+    if (dropped) select(dropped);
+  }}>
+    <strong>{file?.name ?? "Перетащите видео сюда"}</strong>
+    <span>или выберите файл до 40 МБ</span>
+    <input aria-label="Выбрать видео" type="file" accept="video/*,.mp4,.mov,.webm,.mkv,.avi"
+      onChange={event => { const chosen = event.target.files?.[0]; if (chosen) select(chosen); }} />
+  </label>;
+}
+
+function ClipPreview({ url, duration, trimmed, size }: {
+  url: string; duration: unknown; trimmed: unknown; size: unknown;
+}) {
+  return <figure className="circles-preview">
+    <video aria-label="Предпросмотр кружка" controls playsInline preload="metadata" src={url} />
+    <figcaption>
+      {typeof duration === "number" && <span>{Math.round(duration * 10) / 10} с</span>}
+      {typeof size === "number" && <span>{(size / 1024 / 1024).toFixed(1)} МБ</span>}
+      {trimmed === true && <span>Видео обрезано</span>}
+    </figcaption>
+  </figure>;
+}
+
 function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
   kind: ItemType; row?: RecordRow; author?: RecordRow; canPrice: boolean; done: () => void; cancel: () => void; setDirty: (dirty: boolean) => void;
 }) {
@@ -165,7 +196,9 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
   const [photoURL, setPhotoURL] = useState(String(row?.photo_url ?? ""));
   const [photoReset, resetPhoto] = useState(0);
   const [media, setMedia] = useState(String(row?.media_id ?? ""));
-  const [reuse, setReuse] = useState(false);
+  const [prepared, setPrepared] = useState<ClipMedia>();
+  const [archive, setArchive] = useState(false);
+  const formRef = useRef<HTMLFormElement>(null);
   const [localError, setLocalError] = useState("");
   const [preview, setPreview] = useState(String(row?.preview_url ?? ""));
   const [localPreview, setLocalPreview] = useState("");
@@ -181,13 +214,31 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
     <label>{title}<input name={name} type={type} min={type === "number" ? "0" : undefined}
       defaultValue={String(row?.[name] ?? fallback)} required={required} /></label>;
   const choices = (name: string, title: string, options: [string, string][]) =>
-    <label>{title}<select name={name} defaultValue={String(row?.[name] ?? options[0][0])}>
+    <label>{title}<select name={name} aria-label={title} defaultValue={String(row?.[name] ?? options[0][0])}>
       {options.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
     </select></label>;
   const units: [string, string][] = [["views", "Просмотры"], ["reveals", "Раскрытия"]];
-  return <form className="partners-form" onChange={() => setDirty(true)} onSubmit={async event => {
-    event.preventDefault();
-    const form = new FormData(event.currentTarget);
+  const selectVideo = (selected: File) => {
+    if (upload.busy) return;
+    if (selected.size > 40 * 1024 * 1024) {
+      setLocalError("Выберите файл размером до 40 МБ.");
+      return;
+    }
+    setLocalError(""); setDirty(true); setFile(selected);
+    setPrepared(undefined); setMedia(""); setPreview("");
+  };
+  const prepareVideo = async () => {
+    if (!file || upload.busy) return;
+    setLocalError("");
+    const data = new FormData();
+    data.append("file", file);
+    const saved = await upload.run<ClipMedia>("/media?kind=circle", data);
+    if (saved) {
+      setPrepared(saved); setMedia(saved.id); setPreview(saved.preview_url);
+    }
+  };
+  const submit = async (form: FormData) => {
+    if (busy || upload.busy) return;
     const value = (name: string) => String(form.get(name) ?? "");
     setBusy(true); setLocalError("");
     try {
@@ -198,18 +249,9 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
       }
       const pricing = canPrice ? {price_cents: normalized ? Math.round(Number(normalized) * 100) : null} : {};
       if (kind === "clips") {
-        let mediaId = reuse ? value("media_id") : media;
-        if (!mediaId && file) {
-          const video = new FormData();
-          video.append("file", file);
-          const saved = await upload.run<{ id: string; preview_url: string }>("/media", video);
-          if (!saved) return;
-          mediaId = saved.id;
-          setMedia(mediaId); setPreview(saved.preview_url);
-        }
-        if (!mediaId) { setLocalError("Выберите MP4 или укажите ID ранее загруженного файла."); return; }
+        if (!media) { setLocalError("Загрузите и проверьте видео перед сохранением."); return; }
         if (!selectedAuthor) { setLocalError("Выберите автора."); return; }
-        body = { title: value("title"), author_id: Number(selectedAuthor), media_id: mediaId,
+        body = { title: value("title"), author_id: Number(selectedAuthor), media_id: media,
           sort_order: Number(value("sort_order")), status: value("status"), ...pricing };
       } else if (kind === "authors") {
         let photoId = photo;
@@ -229,7 +271,7 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
           telegram_username: value("telegram_username").trim().replace(/^@/, "") || null,
           resale_allowed: published || Boolean(row?.resale_allowed), profile: value("profile"), published, ...pricing };
       } else if (kind === "packs") {
-        body = { kind: value("kind"), units: Number(value("units")),
+        body = { kind: row?.kind ?? value("kind"), units: row ? Number(row.units) : Number(value("units")),
           price_cents: normalized ? Math.round(Number(normalized) * 100) : null, published: form.has("published") };
       } else {
         body = { title: value("title"), kind: value("kind"), target: Number(value("target")),
@@ -238,9 +280,17 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
       }
       if (await mutation.run(`/circles/${kind}${row ? `/${row.id}` : ""}`, body, row ? "PUT" : "POST")) done();
     } finally { setBusy(false); }
+  };
+  return <form noValidate ref={formRef} className="partners-form" onChange={() => setDirty(true)} onSubmit={event => {
+    event.preventDefault();
+    const invalid = event.currentTarget.querySelector<HTMLElement>(":invalid");
+    if (invalid) { invalid.focus(); setLocalError("Проверьте обязательные поля и допустимые значения."); return; }
+    const form = new FormData(event.currentTarget);
+    if (kind === "clips" && form.get("status") === "archived" && row?.status !== "archived") setArchive(true);
+    else void submit(form);
   }}>
-    <h3>{row ? `Редактировать ${labels[kind][1]}` : `Добавить ${labels[kind][1]}`}</h3>
-    <fieldset disabled={busy} className="partners-form">
+    {kind !== "clips" && <h3>{row ? `Редактировать ${labels[kind][1]}` : `Добавить ${labels[kind][1]}`}</h3>}
+    <fieldset disabled={busy || upload.busy} className="partners-form">
       {kind === "authors" && <>
         {field("name", "Имя автора")}
         {choices("gender", "Категория", [["female", "Женская"], ["male", "Мужская"]])}
@@ -254,7 +304,7 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
             Удалить фото
           </Button>
         </>}
-        <label>Полная анкета <textarea name="profile" required maxLength={2000} rows={4}
+        <label>Полная анкета <textarea name="profile" className="resize-none" required maxLength={2000} rows={6}
           defaultValue={String(row?.profile || "")} /></label>
       </>}
       {kind === "clips" && <>
@@ -276,20 +326,25 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
         </>}
         {field("sort_order", "Порядок в ленте", "number", "0")}
         {choices("status", "Состояние", Object.entries(statuses).filter(([key]) => ["draft", "published", "archived"].includes(key)))}
-        {!row && <>
-          <label><input type="checkbox" checked={reuse} onChange={event => setReuse(event.target.checked)} /> Использовать загруженное видео</label>
-          {reuse ? field("media_id", "ID видео", "text", "", false) :
-            <label>Видео MP4 <input type="file" accept="video/mp4,.mp4" onChange={event => {
-              setFile(event.target.files?.[0] ?? null); setMedia(""); setPreview("");
-            }} /></label>}
+        {(!row || !row.published_at) && <>
+          <VideoDropZone file={file} select={selectVideo} />
+          <div className="circles-upload-actions">
+            {!prepared && <Button type="button" variant="outline" disabled={!file || upload.busy}
+              onClick={() => void prepareVideo()}>{upload.error ? "Повторить загрузку" : "Загрузить и обработать"}</Button>}
+            <span role="status">{upload.busy ? "Загружаем и обрабатываем видео…" :
+              prepared ? "Готово к проверке" : upload.error ? "Ошибка обработки" : ""}</span>
+          </div>
         </>}
-        {(preview || localPreview) && <video controls preload="metadata" width={240} src={preview || localPreview} />}
+        {preview && <ClipPreview url={preview} duration={prepared?.duration_seconds ?? row?.duration_seconds}
+          size={prepared?.size_bytes ?? row?.size_bytes} trimmed={prepared?.was_trimmed ?? row?.was_trimmed} />}
       </>}
       {(kind === "authors" || kind === "clips") && canPrice &&
         <label>Цена, USD <input inputMode="decimal" placeholder="Без цены не продаётся"
           value={price} onChange={event => setPrice(event.target.value)} /></label>}
       {kind === "packs" && <>
-        {choices("kind", "Тип", units)}{field("units", "Количество", "number")}
+        {row ? <p>{kindLabel(row.kind)} · {String(row.units)}</p> : <>
+          <input type="hidden" name="kind" value="views" />{field("units", "Количество просмотров", "number")}
+        </>}
         <label>Цена, USD <input inputMode="decimal" value={price} onChange={event => setPrice(event.target.value)} /></label>
       </>}
       {kind === "tasks" && <>
@@ -303,10 +358,15 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
         <input name="published" type="checkbox" defaultChecked={Boolean(row?.published)} /> Опубликовать
         {kind === "authors" && <small>Публикуйте только анкеты, для которых автор разрешил показ фото, продажу видео и раскрытие контакта.</small>}
       </label>}
-      <div className="partners-actions"><Button type="submit" disabled={busy}>{busy ? "Сохраняем…" : "Сохранить"}</Button>
+      <div className="partners-actions"><Button type="submit" disabled={busy || upload.busy || (kind === "clips" && !media)}>{busy ? "Сохраняем…" : "Сохранить"}</Button>
         <Button type="button" variant="outline" disabled={busy} onClick={cancel}>Отмена</Button></div>
     </fieldset>
     {(localError || mutation.error || upload.error) && <ErrorNotice error={localError || mutation.error || upload.error} />}
+    {archive && <Confirm title="Архивировать кружок?" busy={busy} confirmLabel="Архивировать"
+      onCancel={() => setArchive(false)} onConfirm={async () => {
+        if (formRef.current) await submit(new FormData(formRef.current));
+        setArchive(false);
+      }}><p>Кружок исчезнет из ленты. Покупатели сохранят доступ через историю.</p></Confirm>}
   </form>;
 }
 
@@ -315,25 +375,89 @@ function Catalogue({ kind, access, dirty, guard, author, openClips }: {
 }) {
   const [page, setPage] = useState(1);
   const [edit, setEdit] = useState<RecordRow | "create" | null>(null);
-  const res = useResource<PageData>("/circles/" + kind + "?page=" + page + (author ? "&author_id=" + author.id : ""), true);
+  const [query, setQuery] = useState("");
+  const [committedQuery, setCommittedQuery] = useState("");
+  const [status, setStatus] = useState("");
+  const [processing, setProcessing] = useState("");
+  const [sort, setSort] = useState("newest");
+  const searchInput = useRef<HTMLInputElement>(null);
+  const trigger = useRef<HTMLElement | null>(null);
+  const clips = kind === "clips";
+  const params = new URLSearchParams({page: String(page)});
+  if (author) params.set("author_id", String(author.id));
+  if (clips) {
+    if (committedQuery) params.set("q", committedQuery);
+    if (status) params.set("status", status);
+    if (processing) params.set("processing", processing);
+    params.set("sort", sort);
+  }
+  const res = useResource<PageData>(`/circles/${kind}?${params}`, true);
   const writable = allowed(access, kind === "packs" ? "pricing.manage" : "content.edit");
-  const finish = () => { setEdit(null); dirty(false); };
+  const finish = () => {
+    setEdit(null); dirty(false);
+    requestAnimationFrame(() => { if (trigger.current?.isConnected) trigger.current.focus({preventScroll: true}); });
+  };
+  const open = (row: RecordRow | "create") => {
+    trigger.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    dirty(false); setEdit(row);
+  };
+  const editor = edit && <Editor key={edit === "create" ? "create" : edit.id} kind={kind}
+    row={edit === "create" ? undefined : edit} setDirty={dirty} author={author} canPrice={allowed(access, "pricing.manage")}
+    done={() => { finish(); res.reload(); }} cancel={() => guard(finish)} />;
+  const selectedIndex = edit && edit !== "create" ? res.data?.items.findIndex(item => item.id === edit.id) ?? -1 : -1;
+  const next = selectedIndex >= 0 ? res.data?.items[selectedIndex + 1] : undefined;
   return <section>
-    {edit && <Editor key={edit === "create" ? "create" : edit.id} kind={kind}
-      row={edit === "create" ? undefined : edit} setDirty={dirty} author={author} canPrice={allowed(access, "pricing.manage")}
-      done={() => { finish(); res.reload(); }} cancel={() => guard(finish)} />}
-    {!edit && writable && <Button onClick={() => setEdit("create")}>Добавить {labels[kind][1]}</Button>}
+    {clips && <div className="circles-filters">
+      <form noValidate onSubmit={event => {event.preventDefault(); setCommittedQuery(query.trim()); setPage(1);}}>
+        <label>Автор
+          <span className="circles-search">
+            <input ref={searchInput} type="search" value={query} maxLength={64}
+              onChange={event => setQuery(event.target.value)} />
+            {!!query && <Button type="button" variant="ghost" aria-label="Очистить поиск автора" onClick={() => {
+              setQuery(""); setCommittedQuery(""); setPage(1); searchInput.current?.focus();
+            }}>×</Button>}
+          </span>
+        </label>
+        <Button type="submit" variant="outline">Найти</Button>
+      </form>
+      <label>Публикация <select value={status} aria-label="Публикация" onChange={event => {setStatus(event.target.value); setPage(1);}}>
+        <option value="">Все статусы</option><option value="draft">Черновики</option>
+        <option value="published">Опубликованные</option><option value="archived">Архив</option>
+      </select></label>
+      <label>Обработка <select value={processing} aria-label="Обработка" onChange={event => {setProcessing(event.target.value); setPage(1);}}>
+        <option value="">Все видео</option><option value="processed">Готовы к проверке</option>
+        <option value="legacy">Без данных обработки</option>
+      </select></label>
+      <label>По дате <select value={sort} aria-label="По дате" onChange={event => {setSort(event.target.value); setPage(1);}}>
+        <option value="newest">Сначала новые</option><option value="oldest">Сначала старые</option>
+      </select></label>
+    </div>}
+    {edit && (clips ? <Dialog open aria-label="Модерация кружка" className="partners-dialog circles-sheet"
+      onOpenChange={visible => { if (!visible) guard(finish); }}>
+      <header className="circles-sheet-header"><h3>{edit === "create" ? "Добавить кружок" : String(edit.title)}</h3>
+        <Button variant="ghost" onClick={() => guard(finish)}>Закрыть</Button></header>
+      {writable ? editor : edit !== "create" && <ClipPreview url={String(edit.preview_url)}
+        duration={edit.duration_seconds} size={edit.size_bytes} trimmed={edit.was_trimmed} />}
+      {next && <Button variant="outline" onClick={() => guard(() => setEdit(next))}>Следующий кружок</Button>}
+    </Dialog> : editor)}
+    {(!edit || clips) && writable && <Button onClick={() => open("create")}>Добавить {labels[kind][1]}</Button>}
     <Results resource={res}><div className="partners-table-scroll"><table className="partners-table">
-      <thead><tr><th>ID</th><th>{labels[kind][0]}</th><th>Состояние</th>{writable && <th>Действия</th>}</tr></thead>
+      <thead><tr>{!clips && <th>ID</th>}<th>{labels[kind][0]}</th>
+        {clips && <><th>Автор</th><th>Загружен</th><th>Длительность</th><th>Обработка</th></>}
+        <th>Публикация</th>{(writable || clips) && <th>Действия</th>}</tr></thead>
       <tbody>{res.data?.items.map(row => <tr key={row.id}>
-        <td>{row.id}</td><td>{kind === "packs" ? `${kindLabel(row.kind)} · ${row.units} · ${amount(row.price_cents)}`
+        {!clips && <td>{row.id}</td>}<td>{kind === "packs" ? `${kindLabel(row.kind)} · ${row.units} · ${amount(row.price_cents)}`
           : String(row.title ?? row.name)}
           {kind === "tasks" ? <small> · выполнено {String(row.completed ?? 0)}</small> : null}
-          {kind === "clips" ? <small> · {String(row.author_name ?? "")} · {amount(row.price_cents)}</small> : null}
+          {clips && !!row.price_cents && <small> · {amount(row.price_cents)}</small>}
           {kind === "authors" && <Button variant="ghost" onClick={() => guard(() => openClips(row))}>Кружки автора</Button>}</td>
-        <td>{row.status ? statuses[String(row.status)] : row.published ? "Опубликовано" : "Черновик"}</td>
-        {writable && <td><Button variant="outline" onClick={() => guard(() => { dirty(false); setEdit(row); })}>
-          Редактировать</Button></td>}
+        {clips && <><td>{String(row.author_name ?? "—")}</td><td>{displayDate(row.created_at)}</td>
+          <td>{typeof row.duration_seconds === "number" ? Math.round(row.duration_seconds) + " с" : "—"}</td>
+          <td>{row.duration_seconds ? "Готов к проверке" : "Без данных"}</td></>}
+        <td><span className="circles-status" data-status={String(row.status ?? "")}>
+          {row.status ? statuses[String(row.status)] : row.published ? "Опубликовано" : "Черновик"}</span></td>
+        {(writable || clips) && <td><Button variant="outline" onClick={() => guard(() => open(row))}>
+          {clips ? "Проверить" : "Редактировать"}</Button></td>}
       </tr>)}</tbody>
     </table></div></Results>
     <More page={page} hasMore={res.data?.has_more} change={next => guard(() => { finish(); setPage(next); })} />
@@ -346,11 +470,11 @@ function Notices({writable, setDirty}: {writable: boolean; setDirty: (value: boo
   if (resource.error) return <ErrorNotice error={resource.error} retry={resource.reload} />;
   if (!resource.data) return <Loading />;
   const policy = resource.data;
-  return <form className="partners-form" onChange={() => setDirty(true)} onSubmit={async event => {
+  return <form noValidate className="partners-form" onChange={() => setDirty(true)} onSubmit={async event => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     if (await mutation.run("/circles/notifications", {
-      enabled: form.has("enabled"), interval_hours: Number(form.get("interval")), message: form.get("message"),
+      enabled: form.has("enabled"), interval_hours: Number(form.get("interval")), message: String(form.get("message") ?? "").trim(),
     }, "PUT")) { setDirty(false); resource.reload(); }
   }}>
     <fieldset disabled={!writable || mutation.busy}>
@@ -359,7 +483,7 @@ function Notices({writable, setDirty}: {writable: boolean; setDirty: (value: boo
         <option value="4">Каждые 4 часа · 10:00, 14:00, 18:00, 22:00</option>
         <option value="3">Каждые 3 часа · 10:00, 13:00, 16:00, 19:00</option>
       </select></label>
-      <label>Текст уведомления <textarea name="message" defaultValue={policy.message} required maxLength={500} /></label>
+      <label>Текст уведомления <textarea name="message" className="resize-none" rows={5} defaultValue={policy.message} required maxLength={500} /></label>
       {writable && <Button type="submit">Сохранить</Button>}
     </fieldset>
     {mutation.error && <ErrorNotice error={mutation.error} />}
@@ -406,6 +530,8 @@ export default function AdminCircles({ access, onLeaveGuard }: {
       <Catalogue key={kind + String(author?.id ?? "")} kind={kind} access={access} dirty={setDirty} guard={guard}
         author={author} openClips={row => {setAuthor(row); setKind("clips");}} />
     </>}
+    {tab === "Тарифы" && <Catalogue key="packs" kind="packs" access={access} dirty={setDirty} guard={guard}
+      openClips={() => {}} />}
     {tab === "Уведомления" && <Notices writable={allowed(access, "content.edit")} setDirty={setDirty} />}
     {leave && <Confirm title="Выйти без сохранения?" busy={false} onCancel={() => setLeave(null)}
       onConfirm={() => { setLeave(null); setDirty(false); leave(); }}>

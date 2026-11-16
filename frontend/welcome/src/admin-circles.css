@@ -24,7 +24,7 @@
 }
 .circles-admin textarea {
   width: min(100%, 38rem);
-  resize: vertical;
+  resize: none;
 }
 .circles-admin video {
   aspect-ratio: 1;
@@ -42,4 +42,96 @@
   font-variant-numeric: tabular-nums;
   margin: 0;
   font-size: 1.4rem;
+}
+
+.circles-filters,
+.circles-filters form,
+.circles-search,
+.circles-upload-actions,
+.circles-sheet-header,
+.circles-preview figcaption {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.circles-filters,
+.circles-filters form {
+  align-items: flex-end;
+}
+.circles-filters {
+  padding-block: 8px;
+  gap: 16px;
+}
+.circles-search input {
+  width: min(100%, 13rem);
+}
+.circles-search input::-webkit-search-cancel-button {
+  appearance: none;
+}
+.circles-search {
+  flex-wrap: nowrap;
+}
+.circles-status {
+  display: inline-block;
+  padding: 3px 8px;
+  border-radius: 12px;
+  background: var(--partners-soft-bg, #eee);
+  white-space: nowrap;
+}
+.circles-status[data-status="published"] {
+  background: #e5f5d3;
+  color: #233612;
+}
+.partners-dialog.circles-sheet {
+  position: fixed;
+  inset: 0 0 0 auto;
+  margin: 0;
+  width: min(100%, 36rem);
+  max-width: 100%;
+  max-height: 100dvh;
+  height: 100dvh;
+  overflow: auto;
+  border-radius: 20px 0 0 20px;
+  padding: clamp(16px, 4vw, 28px);
+}
+.partners-dialog.circles-sheet[open] {
+  transform: none;
+}
+.circles-sheet-header {
+  align-items: center;
+  justify-content: space-between;
+}
+.circles-sheet-header h3 {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.circles-sheet .circles-dropzone {
+  display: grid;
+  gap: 6px;
+  padding: 16px;
+  border: 1px dashed currentColor;
+  border-radius: 12px;
+  cursor: pointer;
+  overflow-wrap: anywhere;
+}
+.circles-dropzone[data-dragging="true"],
+.circles-dropzone:focus-within {
+  outline: 2px solid currentColor;
+  outline-offset: 2px;
+}
+.circles-preview {
+  display: grid;
+  justify-items: start;
+  gap: 8px;
+  margin: 0;
+}
+.circles-preview video {
+  aspect-ratio: 1;
+  width: min(100%, 14rem);
+  border-radius: 50%;
+  object-fit: cover;
+  background: #171926;
+}
+.circles-upload-actions {
+  align-items: center;
 }

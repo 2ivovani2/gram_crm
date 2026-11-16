@@ -182,20 +182,38 @@ async def save_notifications(body: NoticeInput, request: Request, admin: Mutatio
 @router.get("/{resource}")
 async def catalogue(resource: Literal["authors", "clips", "packs", "tasks"], admin: AdminDep,
                     session: SessionDep, page: Page = 1,
-                    q: Annotated[str, Query(max_length=64)] = "", author_id: int | None = None):
+                    q: Annotated[str, Query(max_length=64)] = "", author_id: int | None = None,
+                    status: Literal["draft", "published", "archived"] | None = None,
+                    processing: Literal["processed", "legacy"] | None = None,
+                    sort: Literal["newest", "oldest"] = "newest"):
     model = TABLES[resource]
     query = select(model)
     if resource == "authors" and q.strip():
         query = query.where(Author.name.icontains(q.strip(), autoescape=True))
-    if resource == "clips" and author_id:
-        query = query.where(Clip.author_id == author_id)
+    if resource == "clips":
+        query = select(Clip, Author.name, Media).join(Author).join(Media, Media.id == Clip.media_id)
+        if author_id:
+            query = query.where(Clip.author_id == author_id)
+        if q.strip():
+            query = query.where(Author.name.icontains(q.strip(), autoescape=True))
+        if status:
+            query = query.where({
+                "draft": (Clip.published_at.is_(None) & Clip.archived_at.is_(None)),
+                "published": (Clip.published_at.is_not(None) & Clip.archived_at.is_(None)),
+                "archived": Clip.archived_at.is_not(None),
+            }[status])
+        if processing:
+            query = query.where(Media.duration_seconds.is_not(None) if processing == "processed"
+                                else Media.duration_seconds.is_(None))
+        order = (Media.created_at.asc(), Clip.id.asc()) if sort == "oldest" else (
+            Media.created_at.desc(), Clip.id.desc())
+        rows = (await session.execute(query.order_by(*order).offset((page - 1) * PAGE).limit(PAGE + 1))).all()
+        return list_result(rows, page, lambda row: {
+            **serialize(resource, row[0]), "author_name": row[1],
+            **mapping(row[2], "created_at size_bytes duration_seconds was_trimmed"),
+        })
     rows = await page_rows(session, query.order_by(model.id.desc()), page)
     result = list_result(rows, page, lambda row: serialize(resource, row))
-    if resource == "clips" and result["items"]:
-        names = dict((await session.execute(select(Author.id, Author.name).where(
-            Author.id.in_({item["author_id"] for item in result["items"]})))).all())
-        for item in result["items"]:
-            item["author_name"] = names.get(item["author_id"])
     if resource == "tasks" and result["items"]:
         counts = dict((await session.execute(select(TaskClaim.task_id, func.count())
             .where(TaskClaim.task_id.in_([item["id"] for item in result["items"]]))
@@ -231,8 +249,6 @@ async def save(request, admin, session, resource, item_id, body):
             if values["published"] and price and not contact:
                 raise HTTPException(422, "Для продажи укажите @username автора")
         if resource == "packs":
-            if body.kind == "views" and body.units not in {10, 50, 200, 500, 1000}:
-                raise HTTPException(422, "Доступны пакеты на 10, 50, 200, 500 и 1000 просмотров")
             if body.published and body.price_cents is None:
                 raise HTTPException(422, "Укажите цену")
             if row and (body.kind, body.units) != (row.kind, row.units):
@@ -244,8 +260,10 @@ async def save(request, admin, session, resource, item_id, body):
             media = await session.get(Media, body.media_id)
             if not author or not media or media.content_type != "video/mp4":
                 raise HTTPException(422, "Выберите автора и загруженный файл")
-            if row and (body.media_id, body.author_id) != (row.media_id, row.author_id):
-                raise HTTPException(409, "Для другого видео или автора создайте новую запись")
+            if row and body.author_id != row.author_id:
+                raise HTTPException(409, "Для другого автора создайте новую запись")
+            if row and row.published_at and body.media_id != row.media_id:
+                raise HTTPException(409, "Для замены опубликованного видео создайте новый кружок")
             if body.status == "published" and not author.published:
                 raise HTTPException(422, "Сначала опубликуйте анкету автора")
             if row and row.published_at and body.status == "draft":

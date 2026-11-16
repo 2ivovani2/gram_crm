@@ -6,6 +6,8 @@ import re
 import ssl
 import tempfile
 from collections.abc import AsyncIterator
+from contextlib import ExitStack
+from math import isfinite
 from urllib.parse import quote
 from uuid import NAMESPACE_URL, uuid5
 
@@ -24,6 +26,9 @@ from .auth import AdminDep, MutationAdminDep, SessionDep, SettingsDep
 from .models import IdempotencyRecord, Media
 from .services import mutate
 from .telegram import TelegramError
+
+CIRCLES_INPUT_LIMIT = 40 * 1024 * 1024
+VIDEO_FORMATS = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpeg,mpegts,flv,ogg"
 
 router = APIRouter(prefix="/api/admin/v1/partners/media", tags=["partners-media"])
 
@@ -87,32 +92,89 @@ async def _drain_s3(task: asyncio.Task) -> None:
             task.exception()
 
 
-async def validate_video(path: str) -> None:
+async def media_process(program: str, *args: str, timeout: int) -> tuple[int, bytes]:
     try:
         process = await asyncio.create_subprocess_exec(
-            "ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe", "-show_entries",
-            "format=format_name,duration:stream=codec_type,codec_name,width,height", "-of", "json", path,
-            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL,
-        )
+            program, *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.DEVNULL)
     except OSError:
-        raise HTTPException(503, "Проверка видео временно недоступна") from None
+        raise HTTPException(503, "Обработка видео временно недоступна") from None
     try:
-        stdout, _ = await asyncio.wait_for(process.communicate(), timeout=10)
+        stdout, _ = await asyncio.wait_for(process.communicate(), timeout=timeout)
     except BaseException:
-        process.kill()
+        if process.returncode is None:
+            process.kill()
         await process.wait()
         raise
+    return process.returncode, stdout
+
+
+async def video_info(path: str) -> tuple[dict, float, dict]:
+    code, stdout = await media_process(
+        "ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
+        "-format_whitelist", VIDEO_FORMATS, "-show_entries",
+        "format=format_name,duration:format_tags=major_brand:stream=codec_type,codec_name,width,height,pix_fmt:"
+        "stream_disposition=attached_pic",
+        "-of", "json", path, timeout=10)
     try:
         info = json.loads(stdout)
-        videos = [stream for stream in info.get("streams", []) if stream.get("codec_type") == "video"]
+        videos = [stream for stream in info["streams"] if stream.get("codec_type") == "video"
+                  and not stream.get("disposition", {}).get("attached_pic")]
+        video = videos[0]
         duration = float(info["format"]["duration"])
-        if (process.returncode or "mp4" not in info["format"]["format_name"].split(",")
-                or len(videos) != 1 or not 0 < duration <= 60
-                or videos[0].get("width", 0) <= 0 or videos[0].get("width") != videos[0].get("height")
-                or videos[0].get("codec_name") != "h264"):
+        if (code or not isfinite(duration) or duration <= 0 or
+                not 0 < video["width"] * video["height"] <= 4096 * 4096):
             raise ValueError
-    except (ValueError, TypeError, KeyError):
-        raise HTTPException(422, "Нужен квадратный MP4/H.264 длительностью до 60 секунд") from None
+        return video, duration, info
+    except (ValueError, TypeError, KeyError, IndexError):
+        raise HTTPException(422, "Не удалось прочитать видео. Проверьте файл и попробуйте снова.") from None
+
+
+def telegram_video(video: dict, duration: float, info: dict) -> bool:
+    return ("mp4" in info["format"]["format_name"].split(",") and duration <= 60
+            and len(info["streams"]) <= 2 and sum(s["codec_type"] == "video" for s in info["streams"]) == 1
+            and video["width"] == video["height"] and video["codec_name"] == "h264")
+
+
+async def validate_video(path: str) -> None:
+    if not telegram_video(*await video_info(path)):
+        raise HTTPException(422, "Нужен квадратный MP4/H.264 длительностью до 60 секунд")
+
+
+async def normalize_circle(source, output, size: int, limit: int) -> tuple[bool, float, bool]:
+    video, duration, info = await video_info(source)
+    compatible = all(s["codec_type"] == "video" or (s["codec_type"], s["codec_name"]) == ("audio", "aac")
+                     for s in info["streams"])
+    brand = info["format"].get("tags", {}).get("major_brand", "").lower()
+    if (size <= limit and video["width"] <= 640 and compatible and video.get("pix_fmt") == "yuv420p"
+            and (brand.startswith(("isom", "mp4", "iso")) or brand == "avc1")
+            and telegram_video(video, duration, info)):
+        return False, duration, False
+
+    # Budget video and audio together for the full output, with room for the MP4 container.
+    bitrate = min(3600, int(limit * 8 * .90 / min(duration, 60) / 1000) - 96)
+    if bitrate <= 0:
+        raise HTTPException(422, "Не удалось сжать видео до допустимого размера")
+    audio = next((i for i, stream in enumerate(info["streams"]) if stream["codec_type"] == "audio"), None)
+    # ffprobe returns streams in input order, including attached thumbnails.
+    index = info["streams"].index(video)
+    filters = ("crop='min(iw,ih)':'min(iw,ih)',"
+               "scale='min(640,trunc(iw/2)*2)':-2,setsar=1,fps=30")
+    code, _ = await media_process(
+        "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
+        "-protocol_whitelist", "file,pipe", "-format_whitelist", VIDEO_FORMATS, "-threads", "2", "-i", source,
+        "-map", f"0:{index}", *(("-map", f"0:{audio}") if audio is not None else ()),
+        "-t", "60", "-filter_threads", "1", "-vf", filters,
+        "-c:v", "libx264", "-threads", "2", "-preset", "veryfast", "-crf", "19",
+        "-maxrate", f"{bitrate}k", "-bufsize", f"{bitrate}k",
+        "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "96k", "-map_metadata", "-1",
+        "-movflags", "+faststart", output, timeout=70)
+    if code or not 0 < os.path.getsize(output) <= limit:
+        raise HTTPException(422, "Не удалось подготовить кружок. Попробуйте файл меньшего размера.")
+    processed = await video_info(output)
+    if not telegram_video(*processed):
+        raise HTTPException(422, "Не удалось подготовить видео в формате кружка")
+    _, processed_duration, _ = processed
+    return True, processed_duration, duration > 60
 
 
 async def validate_photo(path: str) -> tuple[str, str]:
@@ -143,11 +205,11 @@ async def validate_photo(path: str) -> tuple[str, str]:
 @router.post("")
 async def upload(request: Request, admin: MutationAdminDep, session: SessionDep,
                  settings: SettingsDep, kind: str = "video") -> dict:
-    if kind not in {"video", "photo"}:
+    if kind not in {"video", "photo", "circle"}:
         raise HTTPException(422, "Неизвестный тип файла")
     # Bound the complete multipart body before Starlette parses/spools it.
     declared = request.headers.get("content-length", "")
-    if declared.isdigit() and int(declared) > settings.media_max_bytes + 65536:
+    if declared.isdigit() and int(declared) > input_limit(settings, kind) + 65536:
         raise HTTPException(413, "Файл превышает допустимый размер")
     slots = getattr(request.app.state, "partners_media_slots", None)
     if slots is None:
@@ -161,8 +223,14 @@ async def upload(request: Request, admin: MutationAdminDep, session: SessionDep,
         raise HTTPException(408, "Загрузка заняла слишком долго") from None
 
 
+def input_limit(settings, kind):
+    if kind == "circle":
+        return CIRCLES_INPUT_LIMIT
+    return min(settings.media_max_bytes, 8 * 1024 * 1024) if kind == "photo" else settings.media_max_bytes
+
+
 async def _upload(request, admin, session, settings, *, kind="video") -> dict:
-    limit = min(settings.media_max_bytes, 8 * 1024 * 1024) if kind == "photo" else settings.media_max_bytes
+    limit = input_limit(settings, kind)
     # Bound chunked multipart input while Starlette spools files to disk.
     original_receive = request._receive
     received = 0
@@ -180,7 +248,8 @@ async def _upload(request, admin, session, settings, *, kind="video") -> dict:
             raise HTTPException(422, "Добавьте один файл")
         size = 0
         digest = hashlib.sha256()
-        with tempfile.NamedTemporaryFile(suffix=".mp4") as handle:
+        with ExitStack() as temporary:
+            handle = temporary.enter_context(tempfile.NamedTemporaryFile(suffix=".input" if kind == "circle" else ".mp4"))
             while chunk := await file.read(256 * 1024):
                 size += len(chunk)
                 if size > limit:
@@ -193,10 +262,13 @@ async def _upload(request, admin, session, settings, *, kind="video") -> dict:
             if kind == "photo":
                 extension, mime = await validate_photo(handle.name)
             else:
-                await validate_video(handle.name)
+                if kind == "video":
+                    await validate_video(handle.name)
                 extension, mime = "mp4", "video/mp4"
             content_hash = digest.hexdigest()
-            scope, body = f"admin:{admin.username}", {"sha256": content_hash, "kind": kind} if kind == "photo" else {"sha256": content_hash}
+            scope, body = f"admin:{admin.username}", {"sha256": content_hash}
+            if kind != "video":
+                body["kind"] = kind
             key = request.headers.get("Idempotency-Key", "")
             if not 8 <= len(key) <= 128 or any(ord(c) < 32 for c in key):
                 raise HTTPException(422, "Требуется Idempotency-Key длиной 8–128 символов")
@@ -210,15 +282,25 @@ async def _upload(request, admin, session, settings, *, kind="video") -> dict:
                     if receipt[0] != fingerprint:
                         raise HTTPException(409, "Этот ключ уже использован для другого действия")
                     return receipt[1]
-                # A retry writes identical bytes; a conflicting payload cannot overwrite accepted media.
+                metadata = {}
+                if kind == "circle":
+                    output = temporary.enter_context(tempfile.NamedTemporaryFile(suffix=".mp4"))
+                    converted, duration, trimmed = await normalize_circle(
+                        handle.name, output.name, size, settings.media_max_bytes)
+                    if converted:
+                        handle = output
+                        size = os.path.getsize(output.name)
+                        content_hash = hashlib.file_digest(handle, "sha256").hexdigest()
+                    metadata = {"duration_seconds": duration, "was_trimmed": trimmed}
+                # A distinct digest keeps retries from overwriting an accepted object.
                 media_id = str(uuid5(NAMESPACE_URL, json.dumps([scope, key], separators=(",", ":"))))
                 storage_key = f"partners/catalog/{media_id}/{content_hash}.{extension}"
                 async def operation() -> dict:
                     session.add(Media(id=media_id, storage_key=storage_key, size_bytes=size,
-                                      content_type=mime, uploaded_by=admin.username))
+                                      content_type=mime, uploaded_by=admin.username, **metadata))
                     prefix = "/api/admin/v1/partners"
                     return {"id": media_id, "preview_url": f"{prefix}/media/{media_id}",
-                            "size_bytes": size, "content_type": mime}
+                            "size_bytes": size, "content_type": mime, **metadata}
                 client = storage(settings)
                 handle.seek(0)
                 upload_task = asyncio.create_task(asyncio.to_thread(
@@ -233,7 +315,7 @@ async def _upload(request, admin, session, settings, *, kind="video") -> dict:
                     client.close()
                 return await mutate(request, session, scope, body, operation,
                                     actor=admin.username, resource="media")
-            except HTTPException:
+            except (HTTPException, TimeoutError):
                 raise
             except Exception:
                 # The commit can be unknown: keep the object and replay the same key.
