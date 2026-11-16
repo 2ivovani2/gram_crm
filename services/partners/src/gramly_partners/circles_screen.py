@@ -62,13 +62,8 @@ def finish_screen(session, keyring, user, row_id, metadata, message_id, kind, pr
     state = user.screen
     old_id = state.get("message_id")
     if old_id and old_id != message_id:
-        payload = {"chat_id": user.telegram_id, "message_id": old_id}
-        if state.get("kind") == "video":
-            payload["reply_markup"] = {"inline_keyboard": []}
-            enqueue(session, keyring, None, user.telegram_id, "editMessageReplyMarkup", payload)
-        else:
-            payload["_circles_cleanup"] = True
-            enqueue(session, keyring, None, user.telegram_id, "deleteMessage", payload)
+        enqueue(session, keyring, None, user.telegram_id, "deleteMessage",
+                {"chat_id": user.telegram_id, "message_id": old_id, "_circles_cleanup": True})
 
     inputs = [metadata.get("input_id")]
     pending = state.get("pending", {})

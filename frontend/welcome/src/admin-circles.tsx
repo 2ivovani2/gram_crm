@@ -214,15 +214,20 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
       } else if (kind === "authors") {
         let photoId = photo;
         if (file) {
+          if (file.size > 8 * 1024 * 1024) {
+            setLocalError("Выберите фото JPEG или PNG размером до 8 МБ.");
+            return;
+          }
           const data = new FormData();
           data.append("file", file);
           const saved = await upload.run<{id: string; preview_url: string}>("/media?kind=photo", data);
           if (!saved) return;
           photoId = saved.id; setPhoto(photoId); setPhotoURL(saved.preview_url); setFile(null);
         }
+        const published = form.has("published");
         body = { name: value("name"), gender: value("gender"), teaser: value("teaser"), photo_id: photoId || null,
           telegram_username: value("telegram_username").trim().replace(/^@/, "") || null,
-          resale_allowed: form.has("resale_allowed"), profile: value("profile"), published: form.has("published"), ...pricing };
+          resale_allowed: published || Boolean(row?.resale_allowed), profile: value("profile"), published, ...pricing };
       } else if (kind === "packs") {
         body = { kind: value("kind"), units: Number(value("units")),
           price_cents: normalized ? Math.round(Number(normalized) * 100) : null, published: form.has("published") };
@@ -249,9 +254,6 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
             Удалить фото
           </Button>
         </>}
-        <label><input name="resale_allowed" type="checkbox" defaultChecked={Boolean(row?.resale_allowed)} />
-          Автор разрешил показывать фото, продавать видео и раскрывать контакт
-        </label>
         <label>Полная анкета <textarea name="profile" required maxLength={2000} rows={4}
           defaultValue={String(row?.profile || "")} /></label>
       </>}
@@ -299,6 +301,7 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
       </>}
       {kind !== "clips" && <label>
         <input name="published" type="checkbox" defaultChecked={Boolean(row?.published)} /> Опубликовать
+        {kind === "authors" && <small>Публикуйте только анкеты, для которых автор разрешил показ фото, продажу видео и раскрытие контакта.</small>}
       </label>}
       <div className="partners-actions"><Button type="submit" disabled={busy}>{busy ? "Сохраняем…" : "Сохранить"}</Button>
         <Button type="button" variant="outline" disabled={busy} onClick={cancel}>Отмена</Button></div>

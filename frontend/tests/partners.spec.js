@@ -568,3 +568,42 @@ test("Кружочки replaces the partner tools and lets operators configure r
   expect(notice).toEqual({enabled: true, interval_hours: 3, message: "В ленте есть анкеты"});
   await expect(nav.getByRole("button", {name: "Выплаты"})).toHaveCount(0);
 });
+
+test("Кружочки saves an author photo and publishes with a single confirmation", async ({ page }) => {
+  const author = {id: 1, name: "Автор", gender: "female", teaser: "Публичное описание",
+    profile: "Полная анкета", published: true, resale_allowed: false};
+  let savedAuthor;
+  await page.route("**/api/admin/v1/**", async route => {
+    const request = route.request();
+    const { pathname, search } = new URL(request.url());
+    const path = pathname.replace("/api/admin/v1/partners", "");
+    if (path === "/session") {
+      return route.fulfill({json: {username: "editor", permissions: ["content.view", "content.edit", "pricing.manage"],
+        owner_allowed: false, is_super_admin: false, ledger_mode: "test", circles_enabled: true}});
+    }
+    if (path === "/media" && search === "?kind=photo") {
+      expect(request.method()).toBe("POST");
+      expect(request.headers()["content-type"]).toContain("multipart/form-data");
+      return route.fulfill({json: {id: "photo-1", preview_url: "/api/admin/v1/partners/media/photo-1"}});
+    }
+    if (path === "/circles/authors/1") {
+      savedAuthor = request.postDataJSON();
+      return route.fulfill({json: {...author, ...savedAuthor}});
+    }
+    return route.fulfill({json: {items: path === "/circles/authors" ? [author] : [], page: 1, has_more: false}});
+  });
+  await page.goto(`${origin}/admin.html`);
+  await page.getByRole("navigation", {name: "Разделы администрирования"}).getByRole("button", {name: /^Кружочки/}).click();
+  await page.getByRole("button", {name: "Анкеты авторов", exact: true}).click();
+  await page.getByRole("button", {name: "Редактировать", exact: true}).click();
+  await expect(page.locator('input[name="resale_allowed"]')).toHaveCount(0);
+  await expect(page.getByRole("checkbox", {name: /Опубликовать/})).toBeChecked();
+  await page.getByLabel("Фото автора").setInputFiles({name: "photo.png", mimeType: "image/png",
+    buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO/a5z8AAAAASUVORK5CYII=", "base64")});
+  await expect(page.getByAltText("Предпросмотр фото автора")).toBeVisible();
+  await page.getByLabel("Контакт автора в Telegram").fill("@AuthorContact");
+  await page.getByRole("button", {name: "Сохранить", exact: true}).click();
+  await expect(page.getByRole("heading", {name: "Редактировать анкету"})).toHaveCount(0);
+  expect(savedAuthor).toMatchObject({photo_id:"photo-1", telegram_username:"AuthorContact",
+    published:true, resale_allowed:true});
+});

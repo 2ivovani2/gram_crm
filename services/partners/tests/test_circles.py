@@ -220,6 +220,28 @@ async def test_reminders_and_first_view_attribution(app):
         assert [notice.status for notice in notices] == ["cancelled", "cancelled"]
 
 
+async def test_direct_store_idle_reminder_is_default_and_respects_opt_out(app, monkeypatch):
+    sessions, settings, keyring = context(app)
+    settings.circles_direct_sales = True
+    await tap(sessions, settings, keyring, 301)
+    async with sessions() as session:
+        customer = await session.scalar(select(Customer))
+        assert customer.opted_in
+        due = customer.last_activity_at + timedelta(minutes=3)
+        assert customer.idle_due == due
+    monkeypatch.setattr(circles_notices, "utcnow", lambda: due - timedelta(seconds=1))
+    assert not await circles_notices.tick(sessions, settings, keyring)
+    monkeypatch.setattr(circles_notices, "utcnow", lambda: due)
+    assert await circles_notices.tick(sessions, settings, keyring)
+    assert not await circles_notices.tick(sessions, settings, keyring)
+    await tap(sessions, settings, keyring, 301, "notices:off")
+    await tap(sessions, settings, keyring, 301)
+    async with sessions() as session:
+        customer = await session.scalar(select(Customer))
+        assert not customer.opted_in and customer.idle_due is None
+        assert await session.scalar(select(Outbox.status).where(Outbox.circles_notice)) == "cancelled"
+
+
 async def test_scheduled_reminders_follow_moscow_slots(app, monkeypatch):
     sessions, settings, keyring = context(app)
     day = datetime(2026, 11, 16, 10, tzinfo=circles_bot.MOSCOW)
@@ -370,6 +392,14 @@ async def test_direct_store_trials_and_immutable_purchases(app):
                 await payments.verify_crypto(session, keyring, raw, is_test=True)
 
         await asyncio.gather(confirm(), confirm())
+        async with sessions() as session:
+            receipts = [json.loads(keyring.decrypt(row.payload_ciphertext)) for row in
+                        await session.scalars(select(Outbox).where(Outbox.method == "sendMessage"))]
+            matching = [receipt for receipt in receipts if receipt.get("text", "").startswith("Оплачено.")
+                        and f"circles:bought:{order.id}" in json.dumps(receipt.get("reply_markup"))]
+            assert len(matching) == 1
+            assert "@PrivateContact" in matching[0]["text"]
+            assert matching[0]["protect_content"] is True
 
     fourth, fifth = other[2], other[3]
     single = await checkout("clip", fourth)
@@ -433,7 +463,7 @@ async def test_reactivation_skips_recent_activity_blocked_chats_and_duplicates(a
         assert json.loads(keyring.decrypt(rows[0].payload_ciphertext))["text"] == "Вернись"
 
 
-async def test_active_screen_replaces_controls_and_keeps_video_history(app, monkeypatch):
+async def test_active_screen_removes_replaced_messages_and_preserves_access(app, monkeypatch):
     sessions, settings, keyring = context(app)
     settings.circles_direct_sales = True
     _, author_id, _, _ = await catalog(sessions)
@@ -514,9 +544,11 @@ async def test_active_screen_replaces_controls_and_keeps_video_history(app, monk
     second = await screen()
     assert second["kind"] == "video" and first["message_id"] != second["message_id"]
     assert [method for method, _ in calls].count("sendVideoNote") == 2
-    assert first["message_id"] not in deletions()
-    assert ("editMessageReplyMarkup", {"chat_id": 601, "message_id": first["message_id"],
-                                     "reply_markup": {"inline_keyboard": []}}) in calls
+    assert first["message_id"] in deletions()
+    assert max(i for i, (method, _) in enumerate(calls) if method == "sendVideoNote") < next(
+        i for i, (method, payload) in enumerate(calls)
+        if method == "deleteMessage" and payload["message_id"] == first["message_id"]
+    )
     async with sessions() as session:
         assert await session.scalar(select(func.count()).select_from(ClipAccess)) == 2
 
@@ -525,11 +557,12 @@ async def test_active_screen_replaces_controls_and_keeps_video_history(app, monk
     await tap(sessions, settings, keyring, 601, author_action, message_id=second["message_id"])
     await drain()
     assert (await screen())["message_id"] == second["message_id"]
+    assert second["message_id"] not in deletions()
     assert not any(method == "editMessageReplyMarkup" and p["message_id"] == second["message_id"] for method, p in calls)
     await tap(sessions, settings, keyring, 601, author_action, message_id=second["message_id"])
     await drain()
     photo = await screen()
-    assert photo["kind"] == "photo" and second["message_id"] not in deletions()
+    assert photo["kind"] == "photo" and second["message_id"] in deletions()
     await tap(sessions, settings, keyring, 601, f"author:{author_id}~{photo['version']}", message_id=photo["message_id"])
     await drain()
     assert (await screen())["message_id"] == photo["message_id"]
@@ -554,5 +587,4 @@ async def test_active_screen_replaces_controls_and_keeps_video_history(app, monk
     await tap(sessions, settings, keyring, 601, text="Обычное сообщение", message_id=14)
     await drain()
     assert not {9, 13, 14, receipt_id}.intersection(deletions())
-    assert all(p.get("message_id") not in {first["message_id"], second["message_id"]}
-               for method, p in calls if method == "deleteMessage")
+    assert deletions().count(first["message_id"]) == deletions().count(second["message_id"]) == 1
