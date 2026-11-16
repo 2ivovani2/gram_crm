@@ -463,7 +463,7 @@ async def test_reactivation_skips_recent_activity_blocked_chats_and_duplicates(a
         assert json.loads(keyring.decrypt(rows[0].payload_ciphertext))["text"] == "Вернись"
 
 
-async def test_active_screen_replaces_controls_and_keeps_video_history(app, monkeypatch):
+async def test_active_screen_removes_replaced_messages_and_preserves_access(app, monkeypatch):
     sessions, settings, keyring = context(app)
     settings.circles_direct_sales = True
     _, author_id, _, _ = await catalog(sessions)
@@ -544,9 +544,11 @@ async def test_active_screen_replaces_controls_and_keeps_video_history(app, monk
     second = await screen()
     assert second["kind"] == "video" and first["message_id"] != second["message_id"]
     assert [method for method, _ in calls].count("sendVideoNote") == 2
-    assert first["message_id"] not in deletions()
-    assert ("editMessageReplyMarkup", {"chat_id": 601, "message_id": first["message_id"],
-                                     "reply_markup": {"inline_keyboard": []}}) in calls
+    assert first["message_id"] in deletions()
+    assert max(i for i, (method, _) in enumerate(calls) if method == "sendVideoNote") < next(
+        i for i, (method, payload) in enumerate(calls)
+        if method == "deleteMessage" and payload["message_id"] == first["message_id"]
+    )
     async with sessions() as session:
         assert await session.scalar(select(func.count()).select_from(ClipAccess)) == 2
 
@@ -555,11 +557,12 @@ async def test_active_screen_replaces_controls_and_keeps_video_history(app, monk
     await tap(sessions, settings, keyring, 601, author_action, message_id=second["message_id"])
     await drain()
     assert (await screen())["message_id"] == second["message_id"]
+    assert second["message_id"] not in deletions()
     assert not any(method == "editMessageReplyMarkup" and p["message_id"] == second["message_id"] for method, p in calls)
     await tap(sessions, settings, keyring, 601, author_action, message_id=second["message_id"])
     await drain()
     photo = await screen()
-    assert photo["kind"] == "photo" and second["message_id"] not in deletions()
+    assert photo["kind"] == "photo" and second["message_id"] in deletions()
     await tap(sessions, settings, keyring, 601, f"author:{author_id}~{photo['version']}", message_id=photo["message_id"])
     await drain()
     assert (await screen())["message_id"] == photo["message_id"]
