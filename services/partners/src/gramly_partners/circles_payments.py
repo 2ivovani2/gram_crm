@@ -7,7 +7,7 @@ from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
 from .circles_bot import KINDS
-from .circles_models import AuthorAccess, ClipAccess, Customer, Order
+from .circles_models import Author, AuthorAccess, ClipAccess, Customer, Order
 from .circles_ui import markup
 from .crypto_pay import CryptoPayError, decimal_value
 from .models import utcnow
@@ -56,7 +56,12 @@ async def settle(session, keyring, raw: dict, *, is_test: bool) -> None:
         if order.kind == "author":
             await session.execute(insert(AuthorAccess).values(customer_id=user.id, author_id=order.target_id)
                                   .on_conflict_do_nothing())
-        receipt.update(text="Оплачено. Покупка доступна в истории.",
+        author_id = order.purchase.get("author_id")
+        author = await session.get(Author, author_id) if type(author_id) is int else None
+        message = "Оплачено. Покупка доступна в истории."
+        if author and author.resale_allowed and author.telegram_username:
+            message += f"\nКонтакт автора: @{author.telegram_username}"
+        receipt.update(text=message, protect_content=True,
                        reply_markup=markup([[("Открыть покупку", f"bought:{order.id}")]]))
     else:
         setattr(user, order.kind, getattr(user, order.kind) + order.units)

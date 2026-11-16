@@ -220,6 +220,28 @@ async def test_reminders_and_first_view_attribution(app):
         assert [notice.status for notice in notices] == ["cancelled", "cancelled"]
 
 
+async def test_direct_store_idle_reminder_is_default_and_respects_opt_out(app, monkeypatch):
+    sessions, settings, keyring = context(app)
+    settings.circles_direct_sales = True
+    await tap(sessions, settings, keyring, 301)
+    async with sessions() as session:
+        customer = await session.scalar(select(Customer))
+        assert customer.opted_in
+        due = customer.last_activity_at + timedelta(minutes=3)
+        assert customer.idle_due == due
+    monkeypatch.setattr(circles_notices, "utcnow", lambda: due - timedelta(seconds=1))
+    assert not await circles_notices.tick(sessions, settings, keyring)
+    monkeypatch.setattr(circles_notices, "utcnow", lambda: due)
+    assert await circles_notices.tick(sessions, settings, keyring)
+    assert not await circles_notices.tick(sessions, settings, keyring)
+    await tap(sessions, settings, keyring, 301, "notices:off")
+    await tap(sessions, settings, keyring, 301)
+    async with sessions() as session:
+        customer = await session.scalar(select(Customer))
+        assert not customer.opted_in and customer.idle_due is None
+        assert await session.scalar(select(Outbox.status).where(Outbox.circles_notice)) == "cancelled"
+
+
 async def test_scheduled_reminders_follow_moscow_slots(app, monkeypatch):
     sessions, settings, keyring = context(app)
     day = datetime(2026, 11, 16, 10, tzinfo=circles_bot.MOSCOW)
@@ -370,6 +392,14 @@ async def test_direct_store_trials_and_immutable_purchases(app):
                 await payments.verify_crypto(session, keyring, raw, is_test=True)
 
         await asyncio.gather(confirm(), confirm())
+        async with sessions() as session:
+            receipts = [json.loads(keyring.decrypt(row.payload_ciphertext)) for row in
+                        await session.scalars(select(Outbox).where(Outbox.method == "sendMessage"))]
+            matching = [receipt for receipt in receipts if receipt.get("text", "").startswith("Оплачено.")
+                        and f"circles:bought:{order.id}" in json.dumps(receipt.get("reply_markup"))]
+            assert len(matching) == 1
+            assert "@PrivateContact" in matching[0]["text"]
+            assert matching[0]["protect_content"] is True
 
     fourth, fifth = other[2], other[3]
     single = await checkout("clip", fourth)
