@@ -113,7 +113,7 @@ async def video_info(path: str) -> tuple[dict, float, dict]:
         "ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
         "-format_whitelist", VIDEO_FORMATS, "-show_entries",
         "format=format_name,duration:format_tags=major_brand:stream=codec_type,codec_name,width,height,pix_fmt:"
-        "side_data=rotation:stream_disposition=attached_pic",
+        "stream_disposition=attached_pic",
         "-of", "json", path, timeout=10)
     try:
         info = json.loads(stdout)
@@ -147,7 +147,7 @@ async def normalize_circle(source, output, size: int, limit: int) -> tuple[bool,
     brand = info["format"].get("tags", {}).get("major_brand", "").lower()
     if (size <= limit and video["width"] <= 640 and compatible and video.get("pix_fmt") == "yuv420p"
             and (brand.startswith(("isom", "mp4", "iso")) or brand == "avc1")
-            and not video.get("side_data_list") and telegram_video(video, duration, info)):
+            and telegram_video(video, duration, info)):
         return False, duration, False
 
     # Budget video and audio together for the full output, with room for the MP4 container.
