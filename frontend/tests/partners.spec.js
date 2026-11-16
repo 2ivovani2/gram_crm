@@ -607,3 +607,59 @@ test("Кружочки saves an author photo and publishes with a single confirm
   expect(savedAuthor).toMatchObject({photo_id:"photo-1", telegram_username:"AuthorContact",
     published:true, resale_allowed:true});
 });
+
+test("Кружочки opens video moderation without losing filters and retries preparation", async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 820 });
+  const author = {id: 1, name: "Анна"};
+  const clip = {id: 7, author_id: 1, author_name: "Анна", title: "Пример", media_id: "media-7",
+    preview_url: "/example.mp4", duration_seconds: 60, was_trimmed: true, size_bytes: 1048576,
+    created_at: "2026-11-16T12:00:00Z", status: "draft"};
+  const attempts = [];
+  let filter;
+  await page.route("**/api/admin/v1/**", async route => {
+    const request = route.request();
+    const url = new URL(request.url());
+    const path = url.pathname.replace("/api/admin/v1/partners", "");
+    if (path === "/session") return route.fulfill({json: {username: "editor",
+      permissions: ["content.view", "content.edit"], owner_allowed: false,
+      is_super_admin: false, ledger_mode: "test", circles_enabled: true}});
+    if (path === "/media") {
+      attempts.push(request.headers()["idempotency-key"]);
+      return attempts.length === 1
+        ? route.fulfill({status: 503, json: {detail: "Не удалось обработать видео"}})
+        : route.fulfill({json: {id: "media-8", preview_url: "/example.mp4",
+          duration_seconds: 60, was_trimmed: true, size_bytes: 1048576}});
+    }
+    if (path === "/circles/clips/7") {
+      expect(request.postDataJSON()).toMatchObject({status: "published", media_id: "media-8", author_id: 1});
+      return route.fulfill({json: {...clip, status: "published"}});
+    }
+    if (path === "/circles/clips") filter = url.searchParams;
+    return route.fulfill({json: {page: 1, has_more: false,
+      items: path === "/circles/clips" ? [clip] : path === "/circles/authors" ? [author] : []}});
+  });
+  await page.goto(`${origin}/admin.html`);
+  await page.getByRole("navigation", {name: "Разделы администрирования"})
+    .getByRole("button", {name: /^Кружочки/}).click();
+  await page.getByRole("searchbox", {name: "Автор"}).fill("Анна");
+  await page.getByRole("button", {name: "Найти", exact: true}).click();
+  await page.getByLabel("Публикация", {exact: true}).selectOption("draft");
+  await expect.poll(() => filter?.get("status")).toBe("draft");
+  expect(filter.get("q")).toBe("Анна");
+  const button = page.getByRole("button", {name: "Проверить", exact: true});
+  await button.focus();
+  await page.keyboard.press("Enter");
+  const sheet = page.getByRole("dialog", {name: "Модерация кружка"});
+  await expect(sheet.getByText("Видео обрезано")).toBeVisible();
+  await sheet.getByLabel("Выбрать видео").setInputFiles({name: "wide.mov", mimeType: "video/quicktime", buffer: Buffer.from("fixture")});
+  await sheet.getByRole("button", {name: "Загрузить и обработать"}).click();
+  await expect(sheet.getByRole("alert")).toContainText("Не удалось обработать видео");
+  await sheet.getByRole("button", {name: "Повторить загрузку"}).click();
+  await expect(sheet.getByText("Готово к проверке")).toBeVisible();
+  expect(attempts.length).toBe(2);
+  expect(attempts[0]).toBe(attempts[1]);
+  await sheet.getByLabel("Состояние").selectOption("published");
+  await sheet.getByRole("button", {name: "Сохранить", exact: true}).click();
+  await expect(sheet).toHaveCount(0);
+  await expect(page.getByLabel("Публикация", {exact: true})).toHaveValue("draft");
+});
