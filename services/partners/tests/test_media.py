@@ -163,3 +163,9 @@ async def test_circle_normalizes_landscape_and_trims_to_sixty_seconds(clip, tmp_
     assert (await media.video_info(str(output)))[0]["width"] == 64
     assert await media.normalize_circle(
         str(clip), str(output), clip.stat().st_size, 20 * 1024 * 1024) == (False, 1, False)
+
+    quicktime = tmp_path / "square.mov"
+    subprocess.run(["ffmpeg", "-v", "error", "-i", str(clip), "-c", "copy", str(quicktime)],
+                   check=True, capture_output=True)
+    assert await media.normalize_circle(
+        str(quicktime), str(output), quicktime.stat().st_size, 20 * 1024 * 1024) == (True, 1, False)

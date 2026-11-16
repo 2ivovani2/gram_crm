@@ -110,7 +110,8 @@ async def shop(session, keyring, user, kind, page=0, note="", *, direct=False):
     packs = list(await session.scalars(select(Pack).where(Pack.published, Pack.price_cents.is_not(None), Pack.kind == kind)
         .order_by(Pack.units).offset(page * PAGE).limit(PAGE + 1)))
     offers = [f"{p.units} {KINDS[kind]} · {usd(p.price_cents)} USD" for p in packs[:PAGE]]
-    rows = [[(label, f"buy:{p.id}:{uuid4().hex}")] for p, label in zip(packs[:PAGE], offers, strict=True)]
+    rows = [[(label, f"buy:{p.id}:{pack_attempt(p.price_cents) if direct else uuid4().hex}")]
+            for p, label in zip(packs[:PAGE], offers, strict=True)]
     rows.extend(pager(f"shop:{kind}", page, len(packs)))
     if direct:
         rows.append([("Назад", "close")])
@@ -410,6 +411,10 @@ async def claim_task(session, keyring, user, task_id):
     send(session, keyring, user.telegram_id, "Награда начислена." if inserted else "Награда уже получена.")
 
 
+def pack_attempt(price_cents):
+    return uuid4().hex[:24] + f"{price_cents:08x}"
+
+
 async def buy(session, settings, keyring, user, pack_id, attempt):
     if len(attempt) != 32 or any(char not in "0123456789abcdef" for char in attempt):
         return
@@ -428,6 +433,9 @@ async def buy(session, settings, keyring, user, pack_id, attempt):
             or pack.price_cents is None or (settings.circles_direct_sales and pack.kind != "views")):
         send(session, keyring, user.telegram_id, "Оплата этого пакета пока недоступна.")
         return
+    if settings.circles_direct_sales and not original and int(attempt[-8:], 16) != pack.price_cents:
+        await shop(session, keyring, user, "views", note="Цена изменилась. Выберите пакет ещё раз.", direct=True)
+        return
     order = original or await session.scalar(select(Order).where(Order.customer_id == user.id, Order.pack_id == pack.id,
         Order.status.in_(("queued", "creating", "pending", "invoice_unknown"))).order_by(Order.created_at.desc())
         .limit(1))
@@ -442,7 +450,8 @@ async def buy(session, settings, keyring, user, pack_id, attempt):
                                       response={"order_id": order.id}))
     if order.invoice_url and order.expires_at > utcnow() and order.status == "pending":
         enqueue(session, keyring, None, user.telegram_id, "sendMessage", {
-            "chat_id": user.telegram_id, "text": "Счёт готов.", "reply_markup": _invoice_markup(order.invoice_url),
+            "chat_id": user.telegram_id, "text": f"Счёт готов. К оплате {usd(order.price_cents)} USD.",
+            "reply_markup": _invoice_markup(order.invoice_url),
         })
     else:
         send(session, keyring, user.telegram_id, "Подготавливаем или проверяем счёт. Ссылка появится здесь.")

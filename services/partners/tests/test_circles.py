@@ -373,8 +373,11 @@ async def test_direct_store_trials_and_immutable_purchases(app):
         assert any("У вас закончились просмотры" in msg["text"] for msg in messages)
         assert all("PrivateContact" not in msg["text"] for msg in messages)
 
-    await asyncio.gather(*(tap(sessions, settings, keyring, 301, f"buy:{pack_id}:{nonce * 32}")
-                           for nonce in "ab"))
+    await tap(sessions, settings, keyring, 301, f"buy:{pack_id}:{circles_bot.pack_attempt(500)}")
+    async with sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(Order)) == 0
+    await asyncio.gather(*(tap(sessions, settings, keyring, 301, f"buy:{pack_id}:{circles_bot.pack_attempt(750)}")
+                           for _ in range(2)))
     async with sessions() as session:
         order = (await session.scalars(select(Order).where(Order.kind == "views"))).one()
         assert (order.pack_id, order.units) == (pack_id, 10)

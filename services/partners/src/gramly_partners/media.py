@@ -112,7 +112,7 @@ async def video_info(path: str) -> tuple[dict, float, dict]:
     code, stdout = await media_process(
         "ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
         "-format_whitelist", VIDEO_FORMATS, "-show_entries",
-        "format=format_name,duration:stream=codec_type,codec_name,width,height:"
+        "format=format_name,duration:format_tags=major_brand:stream=codec_type,codec_name,width,height,pix_fmt:"
         "stream_side_data=rotation:stream_disposition=attached_pic",
         "-of", "json", path, timeout=10)
     try:
@@ -144,7 +144,10 @@ async def normalize_circle(source, output, size: int, limit: int) -> tuple[bool,
     video, duration, info = await video_info(source)
     compatible = all(s["codec_type"] == "video" or (s["codec_type"], s["codec_name"]) == ("audio", "aac")
                      for s in info["streams"])
-    if size <= limit and video["width"] <= 640 and compatible and telegram_video(video, duration, info):
+    brand = info["format"].get("tags", {}).get("major_brand", "").lower()
+    if (size <= limit and video["width"] <= 640 and compatible and video.get("pix_fmt") == "yuv420p"
+            and (brand.startswith(("isom", "mp4", "iso")) or brand == "avc1")
+            and not video.get("side_data_list") and telegram_video(video, duration, info)):
         return False, duration, False
 
     # Budget video and audio together for the full output, with room for the MP4 container.
