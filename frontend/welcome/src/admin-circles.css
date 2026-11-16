@@ -24,7 +24,7 @@
 }
 .circles-admin textarea {
   width: min(100%, 38rem);
-  resize: vertical;
+  resize: none;
 }
 .circles-admin video {
   aspect-ratio: 1;
@@ -93,6 +93,9 @@
   overflow: auto;
   border-radius: 20px 0 0 20px;
   padding: clamp(16px, 4vw, 28px);
+}
+.partners-dialog.circles-sheet[open] {
+  transform: none;
 }
 .circles-sheet-header {
   align-items: center;

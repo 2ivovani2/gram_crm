@@ -88,7 +88,7 @@ function Customers({ isTest }: { isTest: boolean }) {
   const res = useResource<PageData>(`/circles/customers?is_test=${isTest}&page=${page}&q=${encodeURIComponent(query)}`, true);
   if (selected) return <CustomerDetail id={selected} isTest={isTest} close={() => select("")} />;
   return <section>
-    <form className="partners-actions" onSubmit={event => {
+    <form noValidate className="partners-actions" onSubmit={event => {
       event.preventDefault(); setQuery(input.trim()); setPage(1);
     }}>
       <label>Имя, @username или Telegram ID <input value={input} maxLength={64} onChange={event => setInput(event.target.value)} /></label>
@@ -214,7 +214,7 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
     <label>{title}<input name={name} type={type} min={type === "number" ? "0" : undefined}
       defaultValue={String(row?.[name] ?? fallback)} required={required} /></label>;
   const choices = (name: string, title: string, options: [string, string][]) =>
-    <label>{title}<select name={name} defaultValue={String(row?.[name] ?? options[0][0])}>
+    <label>{title}<select name={name} aria-label={title} defaultValue={String(row?.[name] ?? options[0][0])}>
       {options.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
     </select></label>;
   const units: [string, string][] = [["views", "Просмотры"], ["reveals", "Раскрытия"]];
@@ -281,8 +281,10 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
       if (await mutation.run(`/circles/${kind}${row ? `/${row.id}` : ""}`, body, row ? "PUT" : "POST")) done();
     } finally { setBusy(false); }
   };
-  return <form ref={formRef} className="partners-form" onChange={() => setDirty(true)} onSubmit={event => {
+  return <form noValidate ref={formRef} className="partners-form" onChange={() => setDirty(true)} onSubmit={event => {
     event.preventDefault();
+    const invalid = event.currentTarget.querySelector<HTMLElement>(":invalid");
+    if (invalid) { invalid.focus(); setLocalError("Проверьте обязательные поля и допустимые значения."); return; }
     const form = new FormData(event.currentTarget);
     if (kind === "clips" && form.get("status") === "archived" && row?.status !== "archived") setArchive(true);
     else void submit(form);
@@ -302,7 +304,7 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
             Удалить фото
           </Button>
         </>}
-        <label>Полная анкета <textarea name="profile" required maxLength={2000} rows={4}
+        <label>Полная анкета <textarea name="profile" className="resize-none" required maxLength={2000} rows={6}
           defaultValue={String(row?.profile || "")} /></label>
       </>}
       {kind === "clips" && <>
@@ -406,7 +408,7 @@ function Catalogue({ kind, access, dirty, guard, author, openClips }: {
   const next = selectedIndex >= 0 ? res.data?.items[selectedIndex + 1] : undefined;
   return <section>
     {clips && <div className="circles-filters">
-      <form onSubmit={event => {event.preventDefault(); setCommittedQuery(query.trim()); setPage(1);}}>
+      <form noValidate onSubmit={event => {event.preventDefault(); setCommittedQuery(query.trim()); setPage(1);}}>
         <label>Автор
           <span className="circles-search">
             <input ref={searchInput} type="search" value={query} maxLength={64}
@@ -418,15 +420,15 @@ function Catalogue({ kind, access, dirty, guard, author, openClips }: {
         </label>
         <Button type="submit" variant="outline">Найти</Button>
       </form>
-      <label>Публикация <select value={status} onChange={event => {setStatus(event.target.value); setPage(1);}}>
+      <label>Публикация <select value={status} aria-label="Публикация" onChange={event => {setStatus(event.target.value); setPage(1);}}>
         <option value="">Все статусы</option><option value="draft">Черновики</option>
         <option value="published">Опубликованные</option><option value="archived">Архив</option>
       </select></label>
-      <label>Обработка <select value={processing} onChange={event => {setProcessing(event.target.value); setPage(1);}}>
+      <label>Обработка <select value={processing} aria-label="Обработка" onChange={event => {setProcessing(event.target.value); setPage(1);}}>
         <option value="">Все видео</option><option value="processed">Готовы к проверке</option>
         <option value="legacy">Без данных обработки</option>
       </select></label>
-      <label>По дате <select value={sort} onChange={event => {setSort(event.target.value); setPage(1);}}>
+      <label>По дате <select value={sort} aria-label="По дате" onChange={event => {setSort(event.target.value); setPage(1);}}>
         <option value="newest">Сначала новые</option><option value="oldest">Сначала старые</option>
       </select></label>
     </div>}
@@ -468,11 +470,11 @@ function Notices({writable, setDirty}: {writable: boolean; setDirty: (value: boo
   if (resource.error) return <ErrorNotice error={resource.error} retry={resource.reload} />;
   if (!resource.data) return <Loading />;
   const policy = resource.data;
-  return <form className="partners-form" onChange={() => setDirty(true)} onSubmit={async event => {
+  return <form noValidate className="partners-form" onChange={() => setDirty(true)} onSubmit={async event => {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     if (await mutation.run("/circles/notifications", {
-      enabled: form.has("enabled"), interval_hours: Number(form.get("interval")), message: form.get("message"),
+      enabled: form.has("enabled"), interval_hours: Number(form.get("interval")), message: String(form.get("message") ?? "").trim(),
     }, "PUT")) { setDirty(false); resource.reload(); }
   }}>
     <fieldset disabled={!writable || mutation.busy}>
@@ -481,7 +483,7 @@ function Notices({writable, setDirty}: {writable: boolean; setDirty: (value: boo
         <option value="4">Каждые 4 часа · 10:00, 14:00, 18:00, 22:00</option>
         <option value="3">Каждые 3 часа · 10:00, 13:00, 16:00, 19:00</option>
       </select></label>
-      <label>Текст уведомления <textarea name="message" defaultValue={policy.message} required maxLength={500} /></label>
+      <label>Текст уведомления <textarea name="message" className="resize-none" rows={5} defaultValue={policy.message} required maxLength={500} /></label>
       {writable && <Button type="submit">Сохранить</Button>}
     </fieldset>
     {mutation.error && <ErrorNotice error={mutation.error} />}
