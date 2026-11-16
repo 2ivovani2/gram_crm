@@ -14,6 +14,7 @@ from sqlalchemy import (
     UniqueConstraint,
     text,
 )
+from sqlalchemy.dialects.postgresql import JSONB
 from sqlalchemy.orm import Mapped, mapped_column
 
 from .models import Base, utcnow
@@ -23,6 +24,7 @@ class Customer(Base):
     __tablename__ = "circles_customer"
     __table_args__ = (
         UniqueConstraint("telegram_id", "is_test"),
+        CheckConstraint("trial_remaining BETWEEN 0 AND 3", name="circles_customer_trial_remaining_check"),
         CheckConstraint("views >= 0 AND reveals >= 0", name="circles_customer_credit_check"),
         Index("circles_customer_idle", "idle_due", postgresql_where=text("idle_due IS NOT NULL")),
         Index("circles_customer_daily", "daily_due", postgresql_where=text("daily_due IS NOT NULL")),
@@ -32,6 +34,8 @@ class Customer(Base):
     is_test: Mapped[bool]
     username: Mapped[str] = mapped_column(String(64), default="")
     name: Mapped[str] = mapped_column(String(160), default="")
+    trial_remaining: Mapped[int] = mapped_column(default=0, server_default=text("0"))
+    delivery_blocked: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     views: Mapped[int] = mapped_column(BigInteger, default=0)
     reveals: Mapped[int] = mapped_column(BigInteger, default=0)
     gender: Mapped[str] = mapped_column(String(8), default="all")
@@ -39,7 +43,7 @@ class Customer(Base):
     qualified_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     visit_day: Mapped[date | None] = mapped_column(Date)
     streak: Mapped[int] = mapped_column(default=0)
-    opted_in: Mapped[bool] = mapped_column(default=False)
+    opted_in: Mapped[bool] = mapped_column(default=True)
     last_activity_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     idle_due: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     daily_due: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -48,8 +52,15 @@ class Customer(Base):
 
 class Author(Base):
     __tablename__ = "circles_author"
-    __table_args__ = (CheckConstraint("gender IN ('female','male')", name="circles_author_gender_check"),)
+    __table_args__ = (
+        CheckConstraint("gender IN ('female','male')", name="circles_author_gender_check"),
+        CheckConstraint("price_cents > 0", name="circles_author_price_cents_check"),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
+    telegram_username: Mapped[str | None] = mapped_column(String(32))
+    photo_id: Mapped[str | None] = mapped_column(ForeignKey("partners_media.id"))
+    price_cents: Mapped[int | None] = mapped_column(BigInteger)
+    resale_allowed: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     name: Mapped[str] = mapped_column(String(128))
     gender: Mapped[str] = mapped_column(String(8))
     teaser: Mapped[str] = mapped_column(String(256))
@@ -59,11 +70,15 @@ class Author(Base):
 
 class Clip(Base):
     __tablename__ = "circles_clip"
-    __table_args__ = (Index("circles_clip_feed", "published_at", "sort_order", "id"),)
+    __table_args__ = (
+        Index("circles_clip_feed", "published_at", "sort_order", "id"),
+        CheckConstraint("price_cents > 0", name="circles_clip_price_cents_check"),
+    )
     id: Mapped[int] = mapped_column(primary_key=True)
     author_id: Mapped[int] = mapped_column(ForeignKey("circles_author.id"), index=True)
     media_id: Mapped[str] = mapped_column(ForeignKey("partners_media.id"), unique=True)
     title: Mapped[str] = mapped_column(String(128))
+    price_cents: Mapped[int | None] = mapped_column(BigInteger)
     sort_order: Mapped[int] = mapped_column(default=0)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -103,13 +118,20 @@ class Order(Base):
     __tablename__ = "circles_order"
     __table_args__ = (
         UniqueConstraint("is_test", "provider_invoice_id"),
-        CheckConstraint("kind IN ('views','reveals') AND units > 0 AND price_cents > 0", name="circles_order_snapshot_check"),
+        CheckConstraint("units > 0 AND price_cents > 0 AND ("
+            "(kind IN ('views','reveals') AND pack_id IS NOT NULL AND target_id IS NULL AND purchase IS NULL) OR "
+            "(kind IN ('clip','author') AND pack_id IS NULL AND target_id IS NOT NULL AND purchase IS NOT NULL))",
+            name="circles_order_snapshot_check"),
+        Index("circles_order_direct_lookup", "customer_id", "kind", "target_id", "status",
+              postgresql_where=text("target_id IS NOT NULL")),
         Index("circles_order_claim", "status", "due_at"),
         Index("circles_order_customer", "customer_id", "created_at"),
     )
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     customer_id: Mapped[int] = mapped_column(ForeignKey("circles_customer.id"))
-    pack_id: Mapped[int] = mapped_column(ForeignKey("circles_pack.id"))
+    pack_id: Mapped[int | None] = mapped_column(ForeignKey("circles_pack.id"))
+    target_id: Mapped[int | None]
+    purchase: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     kind: Mapped[str] = mapped_column(String(8))
     units: Mapped[int]
     price_cents: Mapped[int] = mapped_column(BigInteger)
@@ -149,3 +171,15 @@ class TaskClaim(Base):
     reward_kind: Mapped[str] = mapped_column(String(8))
     reward: Mapped[int]
     claimed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class NoticeConfig(Base):
+    __tablename__ = "circles_notice_config"
+    __table_args__ = (
+        CheckConstraint("id = 1", name="circles_notice_config_id_check"),
+        CheckConstraint("interval_hours IN (3,4)", name="circles_notice_config_interval_hours_check"),
+    )
+    id: Mapped[int] = mapped_column(primary_key=True)
+    enabled: Mapped[bool]
+    interval_hours: Mapped[int]
+    message: Mapped[str] = mapped_column(String(500))

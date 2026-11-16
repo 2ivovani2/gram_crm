@@ -172,12 +172,14 @@ Rollback uses compatible images; financial/access history is never downgraded aw
    bot username, payment terms URL and purchase support contact.
 2. Enable `PARTNERS_CIRCLES_ENABLED` and exercise an admin MP4 upload, published author and
    package, testnet invoice, paid credit and Telegram video note. Check a repeated invoice
-   event and video open, author reveal, task reward, `/stop` and old buyer access. Trial
+   event and video open, author reveal, task reward, the profile notification toggle and
+   old buyer access. Trial
    purchases stay separate from live purchase totals. The five view packs start as drafts.
 3. Before the live cutover, check the open orders, payouts and grants in the admin purchase
    archive. Apply `0009` before starting the new image. For catalogue preparation, use
    `PARTNERS_CIRCLES_ADMIN_ENABLED=true`. Publish only reviewed content and priced packs.
-4. Start storefront mode with `PARTNERS_CIRCLES_CHECKOUT_ENABLED=false`. With the existing
+4. Publish the storefront privacy and terms pages under `/partners/circles/` before updating
+   the bot. Start storefront mode with `PARTNERS_CIRCLES_CHECKOUT_ENABLED=false`. With the existing
    bot token and its current username, apply the profile through
    `python -m gramly_partners.webhook_admin --apply --avatar /app/assets/circles-avatar.png`.
    Register `circles-play.tgs` and `circles-new.tgs` in Telegram and configure
@@ -186,3 +188,22 @@ Rollback uses compatible images; financial/access history is never downgraded aw
 5. To suspend sales, turn `PARTNERS_CIRCLES_CHECKOUT_ENABLED` off and keep the worker and
    provider reconciliation running. Previously issued buyer rights, refunds and payouts
    stay in the existing ledger. The migration retains history and has no destructive downgrade.
+
+
+### Direct purchases
+
+- Run the isolated database suite and the existing migration rehearsal through revision
+  0010. Exercise both payment flows in Crypto Pay testnet, then verify an actual
+  Telegram photo card, its replacement and access from purchase history.
+- Apply 0010 before starting new API or worker images. Publish and check both static
+  documents first. Start the API and worker with direct sales, direct checkout and
+  reactivation disabled. Verify legacy payment reconciliation and readiness.
+- Enable PARTNERS_CIRCLES_DIRECT_SALES for the new catalogue and three trial views.
+  Reconcile the bot command list. Enable PARTNERS_CIRCLES_DIRECT_CHECKOUT_ENABLED only
+  after verifying the test purchase and approved commercial configuration.
+- Enable PARTNERS_CIRCLES_REACTIVATION_ENABLED separately. Configure the text and
+  cadence in Hello-admin and explicitly enable the campaign there. Trial browsing,
+  paid access, and payment settlement do not depend on reactivation.
+- To pause new sales, disable PARTNERS_CIRCLES_DIRECT_CHECKOUT_ENABLED. Keep direct
+  sales enabled so purchase history and already granted access remain visible.
+  Keep reconciliation running. Reverting the schema would remove purchased rights.

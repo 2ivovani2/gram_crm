@@ -26,6 +26,9 @@ class Settings(BaseSettings):
     owner_ui_enabled: bool = True
     circles_admin_enabled: bool = False
     circles_enabled: bool = False
+    circles_direct_sales: bool = False
+    circles_direct_checkout_enabled: bool = False
+    circles_reactivation_enabled: bool = False
     circles_checkout_enabled: bool = False
     circles_sticker_file_id: str = ""
     circles_digest_sticker_file_id: str = ""

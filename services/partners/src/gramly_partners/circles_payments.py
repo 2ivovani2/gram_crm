@@ -4,9 +4,11 @@ from decimal import Decimal
 from urllib.parse import urlsplit
 
 from sqlalchemy import select
+from sqlalchemy.dialects.postgresql import insert
 
 from .circles_bot import KINDS
-from .circles_models import Customer, Order
+from .circles_models import AuthorAccess, ClipAccess, Customer, Order
+from .circles_ui import markup
 from .crypto_pay import CryptoPayError, decimal_value
 from .models import utcnow
 from .payments import _claim, _defer, _invoice_markup, enabled, enqueue, payment_time, provider_ready, usd
@@ -46,11 +48,22 @@ async def settle(session, keyring, raw: dict, *, is_test: bool) -> None:
         return
     user = (await session.scalars(select(Customer).where(Customer.id == order.customer_id,
         Customer.is_test == is_test).with_for_update())).one()
-    setattr(user, order.kind, getattr(user, order.kind) + order.units)
+    receipt = {"chat_id": user.telegram_id}
+    if order.purchase:
+        await session.execute(insert(ClipAccess).values([
+            {"customer_id": user.id, "clip_id": item["id"]} for item in order.purchase["clips"]
+        ]).on_conflict_do_nothing())
+        if order.kind == "author":
+            await session.execute(insert(AuthorAccess).values(customer_id=user.id, author_id=order.target_id)
+                                  .on_conflict_do_nothing())
+        receipt.update(text="Оплачено. Покупка доступна в истории.",
+                       reply_markup=markup([[("Открыть покупку", f"bought:{order.id}")]]))
+    else:
+        setattr(user, order.kind, getattr(user, order.kind) + order.units)
+        receipt["text"] = f"Оплачено. Начислено {order.units} {KINDS[order.kind]}."
     order.status, order.paid_at, order.provider_invoice_id = "paid", paid, reference(raw)
     order.last_error_code = None
-    enqueue(session, keyring, None, user.telegram_id, "sendMessage",
-            {"chat_id": user.telegram_id, "text": f"Оплачено. Начислено {order.units} {KINDS[order.kind]}."})
+    enqueue(session, keyring, None, user.telegram_id, "sendMessage", receipt)
 
 
 def show_invoice(session, keyring, user, order, raw):
@@ -80,7 +93,10 @@ async def step(sessions, settings, crypto, keyring):
             order = await locked_order(session, claimed)
             if not order or order.status == "paid":
                 return True
-            if not settings.circles_enabled or not settings.circles_checkout_enabled or not enabled(settings, "crypto_pay"):
+            direct = order.kind in {"clip", "author"}
+            checkout = (settings.circles_direct_sales and settings.circles_direct_checkout_enabled) if direct else (
+                settings.circles_checkout_enabled and not settings.circles_direct_sales)
+            if not settings.circles_enabled or not checkout or not enabled(settings, "crypto_pay"):
                 order.status = "cancelled"
                 order.lease_token = order.lease_until = None
                 return True
@@ -92,8 +108,11 @@ async def step(sessions, settings, crypto, keyring):
             order.status = "creating"
     try:
         if creating:
+            label = {"clip": "Кружок и контакт автора", "author": "Анкета и кружки автора"}.get(claimed.kind)
+            if label is None:
+                label = f"{claimed.units} {KINDS[claimed.kind]}"
             raw = await crypto.create_invoice(usd(claimed.price_cents), PREFIX + claimed.id,
-                f"Кружочки · {claimed.units} {KINDS[claimed.kind]}", settings.payment_invoice_ttl_seconds)
+                f"Кружочки · {label}", settings.payment_invoice_ttl_seconds)
             matches = [raw]
             invoices = matches
         else:

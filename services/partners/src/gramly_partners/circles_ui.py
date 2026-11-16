@@ -1,5 +1,16 @@
 """Telegram keyboard and emoji for the buyer storefront."""
 
+LEGAL_DOCUMENTS = {
+    "/privacy": ("Политика конфиденциальности", "https://partners.gramly.tech/partners/circles/privacy.html"),
+    "/terms": ("Пользовательское соглашение", "https://partners.gramly.tech/partners/circles/terms.html"),
+}
+
+
+def legal_document_links(command: str | None = None) -> str:
+    documents = (LEGAL_DOCUMENTS[command],) if command else LEGAL_DOCUMENTS.values()
+    return "\n".join(f'<a href="{url}">{title}</a>' for title, url in documents)
+
+
 MENU = (
     (("Смотреть кружки", "next", "watch", "success"),),
     (("Смотреть анкеты", "authors:0", "authors", None), ("Профиль", "profile", "profile", None)),
@@ -7,6 +18,7 @@ MENU = (
     (("Магазин", "shop:views:0", "shop", "success"),),
 )
 MENU_ACTIONS = {label.casefold(): action for row in MENU for label, action, _, _ in row}
+MENU_ACTIONS["мои покупки"] = "purchases:0"
 
 # Custom emoji IDs checked against the Telegram sets supplied for the storefront.
 EMOJI = {
@@ -60,9 +72,10 @@ def keyboard_button(label, icon=None, style=None):
     return result
 
 
-def menu():
+def menu(*, direct=False):
     return {
-        "keyboard": [[keyboard_button(label, icon, style) for label, _, icon, style in row] for row in MENU],
+        "keyboard": [[keyboard_button("Мои покупки", "shop", style) if direct and label == "Задания"
+                      else keyboard_button(label, icon, style) for label, _, icon, style in row] for row in MENU],
         "resize_keyboard": True, "is_persistent": True,
     }
 

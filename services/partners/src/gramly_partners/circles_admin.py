@@ -4,10 +4,11 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import func, or_, select, text
+from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 
-from .auth import AdminDep, MutationAdminDep, SessionDep
-from .circles_models import Author, Clip, ClipAccess, Customer, Order, Pack, Task, TaskClaim
+from .auth import AdminDep, MutationAdminDep, SessionDep, require_permission
+from .circles_models import Author, Clip, ClipAccess, Customer, NoticeConfig, Order, Pack, Task, TaskClaim
 from .models import Media, PayoutRequest, utcnow
 from .payment_models import PaymentOrder
 from .services import mutate, usd
@@ -26,6 +27,10 @@ class AuthorInput(BaseModel):
     teaser: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)]
     profile: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
     published: bool = False
+    telegram_username: str | None = Field(default=None, pattern=r"^[A-Za-z][A-Za-z0-9_]{4,31}$")
+    photo_id: str | None = Field(default=None, min_length=1, max_length=36)
+    price_cents: int | None = Field(default=None, gt=0, le=100_000_000)
+    resale_allowed: bool = False
 
 
 class ClipInput(BaseModel):
@@ -34,6 +39,7 @@ class ClipInput(BaseModel):
     media_id: str = Field(min_length=1, max_length=36)
     sort_order: int = Field(default=0, ge=0, le=1_000_000)
     status: Literal["draft", "published", "archived"] = "draft"
+    price_cents: int | None = Field(default=None, gt=0, le=100_000_000)
 
 
 class PackInput(BaseModel):
@@ -58,11 +64,13 @@ def mapping(row, keys):
 
 def serialize(resource, row):
     if resource == "clips":
-        return {**mapping(row, "id title author_id media_id sort_order published_at archived_at"),
+        return {**mapping(row, "id title author_id media_id sort_order published_at archived_at price_cents"),
                 "status": "archived" if row.archived_at else "published" if row.published_at else "draft",
                 "preview_url": f"/api/admin/v1/partners/media/{row.media_id}"}
+    if resource == "authors":
+        return {**mapping(row, "id name gender teaser profile published telegram_username resale_allowed photo_id price_cents"),
+                "photo_url": f"/api/admin/v1/partners/media/{row.photo_id}" if row.photo_id else None}
     return mapping(row, {
-        "authors": "id name gender teaser profile published",
         "packs": "id kind units price_cents published",
         "tasks": "id title kind target reward_kind reward published",
     }[resource])
@@ -88,7 +96,7 @@ async def customers(admin: AdminDep, session: SessionDep, is_test: bool = False,
         query = query.where(or_(*filters))
     rows = await page_rows(session, query.order_by(Customer.id.desc()), page)
     return list_result(rows, page, lambda row: mapping(
-        row, "id telegram_id name username views reveals last_activity_at opted_in"))
+        row, "id telegram_id name username views reveals trial_remaining last_activity_at opted_in"))
 
 
 @router.get("/customers/{customer_id}")
@@ -109,7 +117,7 @@ async def customer_detail(customer_id: int, admin: AdminDep, session: SessionDep
 
 
 def order_json(row):
-    return mapping(row, "id customer_id kind units price_cents status created_at paid_at last_error_code")
+    return mapping(row, "id customer_id kind units price_cents status created_at paid_at last_error_code purchase target_id")
 
 
 @router.get("/purchases")
@@ -144,12 +152,50 @@ async def legacy(admin: AdminDep, session: SessionDep, page: Page = 1, is_test: 
     return list_result(rows, page, lambda row: mapping(row, fields))
 
 
+class NoticeInput(BaseModel):
+    enabled: bool
+    interval_hours: Literal[3, 4]
+    message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
+
+
+@router.get("/notifications")
+async def notifications(admin: AdminDep, session: SessionDep):
+    row = await session.get(NoticeConfig, 1)
+    return mapping(row, "enabled interval_hours message") if row else {
+        "enabled": False, "interval_hours": 4, "message": "В «Кружочках» тебя ждут анкеты и видео 👀",
+    }
+
+
+@router.put("/notifications")
+async def save_notifications(body: NoticeInput, request: Request, admin: MutationAdminDep, session: SessionDep):
+    values = body.model_dump()
+
+    async def operation():
+        await session.execute(insert(NoticeConfig).values(id=1, **values).on_conflict_do_update(
+            index_elements=[NoticeConfig.id], set_=values))
+        return values
+
+    return await mutate(request, session, f"admin:{admin.username}", values, operation,
+                        actor=admin.username, resource="circles_notifications")
+
+
 @router.get("/{resource}")
 async def catalogue(resource: Literal["authors", "clips", "packs", "tasks"], admin: AdminDep,
-                    session: SessionDep, page: Page = 1):
+                    session: SessionDep, page: Page = 1,
+                    q: Annotated[str, Query(max_length=64)] = "", author_id: int | None = None):
     model = TABLES[resource]
-    rows = await page_rows(session, select(model).order_by(model.id.desc()), page)
+    query = select(model)
+    if resource == "authors" and q.strip():
+        query = query.where(Author.name.icontains(q.strip(), autoescape=True))
+    if resource == "clips" and author_id:
+        query = query.where(Clip.author_id == author_id)
+    rows = await page_rows(session, query.order_by(model.id.desc()), page)
     result = list_result(rows, page, lambda row: serialize(resource, row))
+    if resource == "clips" and result["items"]:
+        names = dict((await session.execute(select(Author.id, Author.name).where(
+            Author.id.in_({item["author_id"] for item in result["items"]})))).all())
+        for item in result["items"]:
+            item["author_name"] = names.get(item["author_id"])
     if resource == "tasks" and result["items"]:
         counts = dict((await session.execute(select(TaskClaim.task_id, func.count())
             .where(TaskClaim.task_id.in_([item["id"] for item in result["items"]]))
@@ -166,6 +212,24 @@ async def save(request, admin, session, resource, item_id, body):
         if item_id is not None and row is None:
             raise HTTPException(404, "Запись не найдена")
         values = body.model_dump()
+        if resource in {"authors", "clips"}:
+            for optional in {"price_cents", "photo_id", "telegram_username", "resale_allowed"} - body.model_fields_set:
+                values.pop(optional, None)
+            if "price_cents" in values and values["price_cents"] != (row.price_cents if row else None):
+                require_permission(admin, "pricing.manage")
+        if resource == "authors":
+            picture_id = values.get("photo_id", row.photo_id if row else None)
+            price = values.get("price_cents", row.price_cents if row else None)
+            consent = values.get("resale_allowed", row.resale_allowed if row else False)
+            contact = values.get("telegram_username", row.telegram_username if row else None)
+            if picture_id:
+                picture = await session.get(Media, picture_id)
+                if not picture or picture.content_type not in {"image/jpeg", "image/png"}:
+                    raise HTTPException(422, "Выберите загруженную фотографию")
+            if values["published"] and (picture_id or price) and not consent:
+                raise HTTPException(422, "Подтвердите разрешение автора")
+            if values["published"] and price and not contact:
+                raise HTTPException(422, "Для продажи укажите @username автора")
         if resource == "packs":
             if body.kind == "views" and body.units not in {10, 50, 200, 500, 1000}:
                 raise HTTPException(422, "Доступны пакеты на 10, 50, 200, 500 и 1000 просмотров")
@@ -177,7 +241,8 @@ async def save(request, admin, session, resource, item_id, body):
             raise HTTPException(422, "Укажите награду")
         if resource == "clips":
             author = await session.get(Author, body.author_id)
-            if not author or not await session.get(Media, body.media_id):
+            media = await session.get(Media, body.media_id)
+            if not author or not media or media.content_type != "video/mp4":
                 raise HTTPException(422, "Выберите автора и загруженный файл")
             if row and (body.media_id, body.author_id) != (row.media_id, row.author_id):
                 raise HTTPException(409, "Для другого видео или автора создайте новую запись")
