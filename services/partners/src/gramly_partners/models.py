@@ -186,6 +186,8 @@ class Media(Base):
     storage_key: Mapped[str] = mapped_column(String(256), unique=True)
     size_bytes: Mapped[int] = mapped_column(BigInteger)
     content_type: Mapped[str] = mapped_column(String(64), default="video/mp4")
+    duration_seconds: Mapped[float | None]
+    was_trimmed: Mapped[bool | None]
     uploaded_by: Mapped[str] = mapped_column(String(256))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

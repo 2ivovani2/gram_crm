@@ -105,7 +105,6 @@ class Pack(Base):
     __table_args__ = (
         UniqueConstraint("kind", "units"),
         CheckConstraint("kind IN ('views','reveals') AND units > 0 AND "
-                        "(kind = 'reveals' OR units IN (10,50,200,500,1000)) AND "
                         "(price_cents IS NULL OR price_cents > 0) AND (NOT published OR price_cents IS NOT NULL)", name="circles_pack_catalog_check"),
     )
     id: Mapped[int] = mapped_column(primary_key=True)

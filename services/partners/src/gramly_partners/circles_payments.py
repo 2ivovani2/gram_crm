@@ -99,8 +99,10 @@ async def step(sessions, settings, crypto, keyring):
             if not order or order.status == "paid":
                 return True
             direct = order.kind in {"clip", "author"}
-            checkout = (settings.circles_direct_sales and settings.circles_direct_checkout_enabled) if direct else (
-                settings.circles_checkout_enabled and not settings.circles_direct_sales)
+            if settings.circles_direct_sales:
+                checkout = settings.circles_direct_checkout_enabled and (direct or order.kind == "views")
+            else:
+                checkout = settings.circles_checkout_enabled and not direct
             if not settings.circles_enabled or not checkout or not enabled(settings, "crypto_pay"):
                 order.status = "cancelled"
                 order.lease_token = order.lease_until = None

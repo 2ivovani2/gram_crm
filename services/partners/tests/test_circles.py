@@ -339,7 +339,7 @@ async def test_admin_author_upload_publication_and_search(app, monkeypatch):
 async def test_direct_store_trials_and_immutable_purchases(app):
     sessions, settings, keyring = context(app)
     settings.circles_direct_sales = settings.circles_direct_checkout_enabled = True
-    first, author_id, _, task = await catalog(sessions)
+    first, author_id, pack_id, task = await catalog(sessions)
 
     async def add_clip(session, name):
         file = Media(id=name, storage_key=name, size_bytes=1, content_type="video/mp4", uploaded_by="test")
@@ -370,8 +370,22 @@ async def test_direct_store_trials_and_immutable_purchases(app):
         messages = [json.loads(keyring.decrypt(row.payload_ciphertext)) for row in
                     await session.scalars(select(Outbox).where(Outbox.method == "sendMessage"))]
         assert any("3 бесплатных кружка" in msg["text"] for msg in messages)
-        assert any("Купить кружок и контакт" in msg["text"] for msg in messages)
+        assert any("У вас закончились просмотры" in msg["text"] for msg in messages)
         assert all("PrivateContact" not in msg["text"] for msg in messages)
+
+    await asyncio.gather(*(tap(sessions, settings, keyring, 301, f"buy:{pack_id}:{nonce * 32}")
+                           for nonce in "ab"))
+    async with sessions() as session:
+        order = (await session.scalars(select(Order).where(Order.kind == "views"))).one()
+        assert (order.pack_id, order.units) == (pack_id, 10)
+    raw = {"invoice_id": 811, "payload": circles_payments.PREFIX + order.id, "currency_type": "fiat",
+           "fiat": "USD", "amount": str(Decimal(order.price_cents) / 100), "status": "paid",
+           "paid_asset": "USDT", "paid_amount": "1", "paid_at": utcnow().isoformat()}
+    for _ in range(2):
+        async with sessions() as session, session.begin():
+            await payments.verify_crypto(session, keyring, raw, is_test=True)
+    async with sessions() as session:
+        assert await session.scalar(select(Customer.views)) == 10
 
     async def checkout(kind, target):
         async with sessions() as session:
@@ -418,7 +432,7 @@ async def test_direct_store_trials_and_immutable_purchases(app):
     await settle(bundle, 813)
     await tap(sessions, settings, keyring, 301, f"bought:{bundle.id}")
     async with sessions() as session:
-        assert await session.scalar(select(func.count()).select_from(Order).where(Order.status == "paid")) == 2
+        assert await session.scalar(select(func.count()).select_from(Order).where(Order.status == "paid")) == 3
         assert await session.scalar(select(func.count()).select_from(ClipAccess)) == 5
         assert not await session.scalar(select(ClipAccess).where(ClipAccess.clip_id == late))
         assert await session.scalar(select(AuthorAccess.author_id)) == author_id

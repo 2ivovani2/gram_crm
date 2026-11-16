@@ -150,3 +150,16 @@ async def test_upload_timeout_includes_waiting_for_a_slot(client, app, clip, mon
     assert response.status_code == 408
     async with app.state.sessions() as session:
         assert await session.scalar(select(func.count(Media.id))) == 0
+
+
+async def test_circle_normalizes_landscape_and_trims_to_sixty_seconds(clip, tmp_path):
+    source = tmp_path / "wide.mkv"
+    output = tmp_path / "normalized.mp4"
+    subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "color=s=96x64:r=2:d=62",
+                    "-c:v", "mpeg4", str(source)], check=True, capture_output=True)
+    converted, duration, trimmed = await media.normalize_circle(
+        str(source), str(output), source.stat().st_size, 20 * 1024 * 1024)
+    assert converted and trimmed and 59 <= duration <= 60
+    assert (await media.video_info(str(output)))[0]["width"] == 64
+    assert await media.normalize_circle(
+        str(clip), str(output), clip.stat().st_size, 20 * 1024 * 1024) == (False, 1, False)
