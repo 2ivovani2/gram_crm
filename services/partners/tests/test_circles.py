@@ -587,5 +587,4 @@ async def test_active_screen_removes_replaced_messages_and_preserves_access(app,
     await tap(sessions, settings, keyring, 601, text="Обычное сообщение", message_id=14)
     await drain()
     assert not {9, 13, 14, receipt_id}.intersection(deletions())
-    assert all(p.get("message_id") not in {first["message_id"], second["message_id"]}
-               for method, p in calls if method == "deleteMessage")
+    assert deletions().count(first["message_id"]) == deletions().count(second["message_id"]) == 1
