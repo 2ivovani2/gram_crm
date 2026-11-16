@@ -47,7 +47,7 @@ async def tick(sessions, settings, keyring):
 
         if kind == "idle":
             message = f"{emoji('see')} Продолжим просмотр?"
-            button = ("Открыть", "reminder", "open", "success")
+            button = ("Открыть", "notice:reminder", "open", "success")
             sticker_id = settings.circles_sticker_file_id
         elif settings.circles_direct_sales:
             if (scheduled.astimezone(MOSCOW).hour not in notice_hours(interval)
@@ -55,7 +55,7 @@ async def tick(sessions, settings, keyring):
                     or user.last_activity_at > scheduled - timedelta(hours=interval)):
                 return True
             message = escape(config.message if config else "В «Кружочках» тебя ждут анкеты и видео 👀")
-            button = ("Смотреть кружки", "next", "watch", "success")
+            button = ("Смотреть кружки", "notice:next", "watch", "success")
             sticker_id = ""
         else:
             if not await session.scalar(select(Clip.id).join(Author).where(
@@ -63,7 +63,7 @@ async def tick(sessions, settings, keyring):
                 Clip.published_at <= scheduled).limit(1)):
                 return True
             message = f"{emoji('video')} В ленте появились новые кружки."
-            button = ("Открыть ленту", "reminder", "feed", "success")
+            button = ("Открыть ленту", "notice:reminder", "feed", "success")
             sticker_id = settings.circles_digest_sticker_file_id
         payload = {"chat_id": user.telegram_id, "text": message, "reply_markup": markup([[button]]),
                    "_circles_notice": {"kind": kind, "customer_id": user.id, "revision": user.notice_revision,

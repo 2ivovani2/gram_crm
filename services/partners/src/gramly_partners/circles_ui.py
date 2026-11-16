@@ -17,8 +17,9 @@ MENU = (
     (("Лента", "feed", "feed", None), ("Задания", "tasks:0", "tasks", None)),
     (("Магазин", "shop:views:0", "shop", "success"),),
 )
-MENU_ACTIONS = {label.casefold(): action for row in MENU for label, action, _, _ in row}
-MENU_ACTIONS["мои покупки"] = "purchases:0"
+REPLY_ACTIONS = {label: action for row in MENU for label, action, _, _ in row}
+REPLY_ACTIONS["Мои покупки"] = "purchases:0"
+MENU_ACTIONS = {label.casefold(): action for label, action in REPLY_ACTIONS.items()}
 
 # Custom emoji IDs checked against the Telegram sets supplied for the storefront.
 EMOJI = {

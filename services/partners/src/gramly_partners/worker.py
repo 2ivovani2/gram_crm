@@ -29,6 +29,7 @@ from .bot import (
     owner_message_command,
     registry_free,
 )
+from .circles_screen import finish_screen, prepare_screen, screen_customer
 from .config import Settings, get_settings
 from .content_models import ContentCycle
 from .crypto import TokenKeyring
@@ -384,14 +385,6 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                 row.due_at = utcnow() + timedelta(seconds=.5)
                 row.attempts -= 1
                 return
-            if row.method in SEND_METHODS:
-                last_sent = await session.scalar(select(func.max(Outbox.sent_at)).where(
-                    Outbox.chat_id == row.chat_id, Outbox.bot_id.is_not_distinct_from(row.bot_id)))
-                if last_sent and (utcnow() - last_sent).total_seconds() < 1:
-                    row.status, row.lease_token, row.lease_until = "pending", None, None
-                    row.due_at = last_sent + timedelta(seconds=1)
-                    row.attempts -= 1
-                    return
         token = settings.interface_bot_token
         if row.bot_id:
             if bot is None or not bot.token_ciphertext or bot.status in {"detached", "detaching", "error"}:
@@ -413,6 +406,7 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
             if settings.circles_enabled or not await eligible(session, settings, row, payload):
                 finish_outbox(row, keyring, "cancelled")
                 return
+        queued_method = row.method
         if payload.get("_ui") and row.method != RENDER_METHOD:
             state = await owner_state(session, row.chat_id, lock=True)
             if state is not None and payload["_ui"].get("revision") != ui_data(state).get("revision"):
@@ -454,6 +448,22 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                 payload.pop("_request_id", None)
                 row.method = "sendMessage"
             row.payload_ciphertext = keyring.encrypt(json.dumps(payload))
+        screen = payload.pop("_circles_screen", None)
+        if screen is not None:
+            user = await screen_customer(session, settings, row.chat_id, screen)
+            if row.bot_id is not None or not settings.circles_enabled or user is None:
+                finish_outbox(row, keyring, "cancelled")
+                return
+            row.method, screen_kind, screen_protected = prepare_screen(user.screen, payload, screen)
+        cleanup = payload.pop("_circles_cleanup", False)
+        if row.method in SEND_METHODS and (screen is not None or queued_method in SEND_METHODS):
+            last_sent = await session.scalar(select(func.max(Outbox.sent_at)).where(
+                Outbox.chat_id == row.chat_id, Outbox.bot_id.is_not_distinct_from(row.bot_id)))
+            if last_sent and (utcnow() - last_sent).total_seconds() < 1:
+                row.status, row.lease_token, row.lease_until = "pending", None, None
+                row.due_at = last_sent + timedelta(seconds=1)
+                row.attempts -= 1
+                return
         method, bot_id, chat_id = row.method, row.bot_id, row.chat_id
         created_at, due_at = row.created_at, row.due_at
         replace_card = payload.pop("_circles_replace", None)
@@ -501,6 +511,8 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                     fallback = {"chat_id": chat_id, "text": payload["caption"], "parse_mode": "HTML",
                                 "reply_markup": payload.get("reply_markup"), "_circles_replace": replace_card, "protect_content": True}
                     fallback_method = "sendMessage"
+                if screen is not None:
+                    fallback["_circles_screen"] = {**screen, "send_method": fallback_method, "force_send": True}
                 async with sessions() as session, session.begin():
                     row = await session.scalar(select(Outbox).where(
                         Outbox.id == identifier, Outbox.lease_token == lease).with_for_update())
@@ -538,6 +550,25 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                         "chat_id": chat_id, "text": sticker_fallback, "parse_mode": "HTML",
                         "reply_markup": payload.get("reply_markup"),
                     })
+                elif cleanup and method == "deleteMessage" and exc.code == "telegram_rejected":
+                    try:
+                        result = await telegram.call(token, "editMessageReplyMarkup",
+                                                     {**payload, "reply_markup": {"inline_keyboard": []}})
+                    except TelegramError as markup_error:
+                        if markup_error.code != "edit_target_missing":
+                            raise
+                        result = True
+                elif method == "editMessageText" and screen is not None and exc.code == "edit_target_missing":
+                    async with sessions() as session, session.begin():
+                        row = await session.scalar(select(Outbox).where(
+                            Outbox.id == identifier, Outbox.lease_token == lease).with_for_update())
+                        if row:
+                            original = json.loads(keyring.decrypt(row.payload_ciphertext))
+                            original["_circles_screen"]["force_send"] = True
+                            row.method = "sendMessage"
+                            row.payload_ciphertext = keyring.encrypt(json.dumps(original))
+                            row.status, row.lease_token, row.lease_until = "pending", None, None
+                    return
                 elif method != "editMessageText" or not (metadata or editable_card) or exc.code != "edit_target_missing":
                     raise
                 else:
@@ -567,18 +598,23 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
         if method == "sendVideoNote":
             DELIVERY_LAG.labels("failed").observe(max(0, (utcnow() - due_at).total_seconds()))
         raise
-    if metadata and method == "sendMessage" and (
-        not isinstance(result, dict) or type(result.get("message_id")) is not int
-    ):
-        raise TelegramError("owner_message_id_missing", ambiguous=True)
+    message_id = result.get("message_id") if isinstance(result, dict) else None
+    if method in SEND_METHODS and (screen is not None or metadata) and type(message_id) is not int:
+        error_code = "circles_message_id_missing" if screen is not None else "owner_message_id_missing"
+        raise TelegramError(error_code, ambiguous=True)
     async with sessions() as session, session.begin():
         row = await session.scalar(select(Outbox).where(Outbox.id == identifier, Outbox.lease_token == lease)
                                    .with_for_update())
         if row is None:
             return
+        if screen is not None:
+            user = await screen_customer(session, settings, chat_id, screen, lock=True)
+            if user is not None:
+                finish_screen(session, keyring, user, identifier, screen, message_id or payload["message_id"],
+                              screen_kind, screen_protected)
         if metadata:
             state = await owner_state(session, chat_id, lock=True)
-            message_id = (result.get("message_id") if isinstance(result, dict) else None) or payload.get("message_id")
+            message_id = message_id or payload.get("message_id")
             if state is not None and type(message_id) is int:
                 ui = ui_data(state)
                 old = ui.get("message_id")

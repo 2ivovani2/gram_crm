@@ -47,6 +47,7 @@ class Customer(Base):
     last_activity_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     idle_due: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     daily_due: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    screen: Mapped[dict] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
     notice_revision: Mapped[int] = mapped_column(default=0)
 
 

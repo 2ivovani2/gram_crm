@@ -137,8 +137,8 @@ class Telegram:
             item in description for item in ("message to delete not found", "message is not modified")
         ):
             return True
-        if code == 400 and method in {"editMessageText", "editMessageMedia"} and any(
-            item in description for item in ("message to edit not found", "message can't be edited", "there is no text")
+        if code == 400 and method in {"editMessageText", "editMessageMedia", "editMessageReplyMarkup"} and any(
+            item in description for item in ("message to edit not found", "message can't be edited", "there is no text", "message is not a media message")
         ):
             raise TelegramError("edit_target_missing")
         if code == 400 and payload:
