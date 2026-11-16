@@ -6,9 +6,9 @@ from types import SimpleNamespace
 
 import httpx
 import pytest
-from sqlalchemy import func, select
+from sqlalchemy import func, select, update
 
-from gramly_partners import circles_bot, circles_notices, circles_payments, media, payments
+from gramly_partners import circles_bot, circles_notices, circles_payments, media, payments, worker
 from gramly_partners.circles_admin import router
 from gramly_partners.circles_models import (
     Author,
@@ -24,6 +24,7 @@ from gramly_partners.circles_models import (
 )
 from gramly_partners.crypto import TokenKeyring
 from gramly_partners.models import Media, Outbox, utcnow
+from gramly_partners.telegram import TelegramError
 
 pytestmark = pytest.mark.asyncio
 
@@ -39,9 +40,9 @@ def context(app):
     return app.state.sessions, settings, TokenKeyring.parse(settings.token_encryption_keys)
 
 
-async def tap(sessions, settings, keyring, actor, action=None, *, text="/start"):
+async def tap(sessions, settings, keyring, actor, action=None, *, text="/start", message_id=17):
     user = {"id": actor, "username": f"reader{actor}", "first_name": "Reader"}
-    message = {"chat": {"type": "private", "id": actor}, "from": user, "text": text, "message_id": 17}
+    message = {"chat": {"type": "private", "id": actor}, "from": user, "text": text, "message_id": message_id}
     payload = {"message": message} if action is None else {
         "callback_query": {"from": user, "message": message, "id": "callback", "data": f"circles:{action}"},
     }
@@ -63,7 +64,7 @@ async def catalog(sessions):
         return clip.id, author.id, pack.id, task.id
 
 
-async def test_native_menu_and_separate_storefront_cards(app):
+async def test_native_menu_and_storefront_screens(app):
     sessions, settings, keyring = context(app)
     _, author, _, _ = await catalog(sessions)
     await tap(sessions, settings, keyring, 601)
@@ -74,7 +75,7 @@ async def test_native_menu_and_separate_storefront_cards(app):
     async with sessions() as session:
         rows = list(await session.scalars(select(Outbox).order_by(Outbox.id)))
         messages = [json.loads(keyring.decrypt(row.payload_ciphertext)) for row in rows if row.method == "sendMessage"]
-        welcome, authors, profile, feed, tasks, shop = messages
+        welcome, authors, profile, feed, tasks, shop, filtered, home = messages
         keyboard = welcome["reply_markup"]["keyboard"]
         assert [len(row) for row in keyboard] == [1, 2, 2, 1]
         assert keyboard[0][0]["style"] == keyboard[-1][0]["style"] == "success"
@@ -82,12 +83,13 @@ async def test_native_menu_and_separate_storefront_cards(app):
         assert welcome["reply_markup"]["is_persistent"] and "Reader" in welcome["text"]
         assert welcome["text"].count("<tg-emoji ") == 5
         assert "Teaser" in authors["text"] and "Full profile" not in authors["text"]
-        assert authors["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == f"circles:reveal:{author}"
+        assert authors["reply_markup"]["inline_keyboard"][0][0]["callback_data"].partition("~")[0] == f"circles:reveal:{author}"
         assert "Баланс" in profile["text"] and "Настройка ленты" in feed["text"]
         assert "выполнено 0/1" in tasks["text"] and "Оплата через Crypto Pay" in shop["text"]
         assert shop["reply_markup"]["inline_keyboard"][-1][0]["style"] == "primary"
-        assert rows[-1].method == "deleteMessage"
-        assert json.loads(keyring.decrypt(rows[-1].payload_ciphertext))["message_id"] == 17
+        assert "Женские" in filtered["text"] and "Я — бот «Кружочки»" in home["text"]
+        assert feed["_circles_screen"]["input_id"] == 17
+        assert all(row.method != "deleteMessage" for row in rows)
 
 
 async def test_legal_documents_are_accessible_in_storefront(app):
@@ -405,10 +407,10 @@ async def test_author_pages_advance_and_end_without_wrapping(app):
     await tap(sessions, settings, keyring, 301, f"authors:{first}")
     await tap(sessions, settings, keyring, 301, f"authors:{second}")
     async with sessions() as session:
-        edits = [json.loads(keyring.decrypt(row.payload_ciphertext)) for row in
-                 await session.scalars(select(Outbox).where(Outbox.method == "editMessageText").order_by(Outbox.id))]
-        assert len(edits) == 2 and all(item["message_id"] == 17 for item in edits)
-        assert "Second preview" in edits[0]["text"] and "Анкеты закончились" in edits[1]["text"]
+        screens = [json.loads(keyring.decrypt(row.payload_ciphertext)) for row in
+                   await session.scalars(select(Outbox).where(Outbox.method == "sendMessage").order_by(Outbox.id))]
+        assert len(screens) == 3
+        assert "Second preview" in screens[1]["text"] and "Анкеты закончились" in screens[2]["text"]
 
 
 async def test_reactivation_skips_recent_activity_blocked_chats_and_duplicates(app, monkeypatch):
@@ -429,3 +431,128 @@ async def test_reactivation_skips_recent_activity_blocked_chats_and_duplicates(a
         rows = list(await session.scalars(select(Outbox).where(Outbox.circles_notice)))
         assert [row.chat_id for row in rows] == [301]
         assert json.loads(keyring.decrypt(rows[0].payload_ciphertext))["text"] == "Вернись"
+
+
+async def test_active_screen_replaces_controls_and_keeps_video_history(app, monkeypatch):
+    sessions, settings, keyring = context(app)
+    settings.circles_direct_sales = True
+    _, author_id, _, _ = await catalog(sessions)
+    async with sessions() as session, session.begin():
+        session.add_all([
+            Media(id="second-video", storage_key="second", content_type="video/mp4", size_bytes=1, uploaded_by="test"),
+            Media(id="screen-photo", storage_key="photo", content_type="image/jpeg", size_bytes=1, uploaded_by="test"),
+        ])
+        await session.flush()
+        session.add(Clip(author_id=author_id, media_id="second-video", title="Second", published_at=utcnow()))
+        author = await session.get(Author, author_id)
+        author.resale_allowed, author.photo_id = True, "screen-photo"
+
+    async def test_media(settings, media_record, file):
+        file.write(b"fixture")
+        file.seek(0)
+
+    monkeypatch.setattr(media, "download_video", test_media)
+    current_id = 100
+    calls = []
+    errors = {}
+
+    async def telegram_call(token, method, payload, **kwargs):
+        nonlocal current_id
+        calls.append((method, payload))
+        if method in errors:
+            raise TelegramError(errors.pop(method))
+        if method in {"sendMessage", "sendPhoto", "sendVideoNote"}:
+            current_id += 1
+            return {"message_id": current_id}
+        return True
+
+    telegram = SimpleNamespace(call=telegram_call)
+
+    async def drain():
+        while item := await worker.claim(sessions, Outbox, 90):
+            try:
+                await worker.process_outbox(sessions, settings, telegram, keyring, *item)
+            except TelegramError as error:
+                await worker.retry(sessions, Outbox, *item, error, settings, keyring)
+            async with sessions() as session, session.begin():
+                await session.execute(update(Outbox).where(Outbox.sent_at.is_not(None))
+                                      .values(sent_at=utcnow() - timedelta(seconds=2)))
+
+    async def screen():
+        async with sessions() as session:
+            return await session.scalar(select(Customer.screen).where(Customer.telegram_id == 601))
+
+    def deletions():
+        return [payload["message_id"] for method, payload in calls if method == "deleteMessage"]
+
+    await tap(sessions, settings, keyring, 601, message_id=9)
+    await drain()
+    welcome = await screen()
+    assert calls[0][1]["reply_markup"]["is_persistent"] and deletions() == []
+
+    await tap(sessions, settings, keyring, 601, text="Лента", message_id=10)
+    await drain()
+    feed = await screen()
+    assert deletions() == [welcome["message_id"], 10]
+    await tap(sessions, settings, keyring, 601, f"filter:female~{feed['version']}", message_id=feed["message_id"])
+    await drain()
+    filtered = await screen()
+    assert filtered["message_id"] == feed["message_id"]
+    assert any(method == "editMessageText" and "Женские" in p["text"] for method, p in calls)
+    await tap(sessions, settings, keyring, 601, f"close~{filtered['version']}", message_id=feed["message_id"])
+    await drain()
+    assert (await screen())["kind"] == "welcome"
+
+    await tap(sessions, settings, keyring, 601, text="Смотреть кружки", message_id=11)
+    await drain()
+    first = await screen()
+    assert first["kind"] == "video"
+    assert any(method == "sendVideoNote" and payload["reply_markup"]["inline_keyboard"] for method, payload in calls)
+    action = f"next~{first['version']}"
+    await asyncio.gather(*(tap(sessions, settings, keyring, 601, action, message_id=first["message_id"]) for _ in range(2)))
+    await drain()
+    second = await screen()
+    assert second["kind"] == "video" and first["message_id"] != second["message_id"]
+    assert [method for method, _ in calls].count("sendVideoNote") == 2
+    assert first["message_id"] not in deletions()
+    assert ("editMessageReplyMarkup", {"chat_id": 601, "message_id": first["message_id"],
+                                     "reply_markup": {"inline_keyboard": []}}) in calls
+    async with sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(ClipAccess)) == 2
+
+    errors["sendPhoto"] = "telegram_forbidden"
+    author_action = f"author:{author_id}~{second['version']}"
+    await tap(sessions, settings, keyring, 601, author_action, message_id=second["message_id"])
+    await drain()
+    assert (await screen())["message_id"] == second["message_id"]
+    assert not any(method == "editMessageReplyMarkup" and p["message_id"] == second["message_id"] for method, p in calls)
+    await tap(sessions, settings, keyring, 601, author_action, message_id=second["message_id"])
+    await drain()
+    photo = await screen()
+    assert photo["kind"] == "photo" and second["message_id"] not in deletions()
+    await tap(sessions, settings, keyring, 601, f"author:{author_id}~{photo['version']}", message_id=photo["message_id"])
+    await drain()
+    assert (await screen())["message_id"] == photo["message_id"]
+    assert any(method == "editMessageMedia" and p["message_id"] == photo["message_id"] for method, p in calls)
+    await tap(sessions, settings, keyring, 601, text="Профиль", message_id=12)
+    await drain()
+    profile = await screen()
+    assert photo["message_id"] in deletions() and 12 in deletions()
+
+    errors.update(editMessageText="edit_target_missing", deleteMessage="telegram_rejected")
+    await tap(sessions, settings, keyring, 601, text="/catalog", message_id=13)
+    await drain()
+    assert (await screen())["message_id"] != profile["message_id"]
+    assert any(method == "editMessageReplyMarkup" and p["message_id"] == profile["message_id"] for method, p in calls)
+    async with sessions() as session, session.begin():
+        payments.enqueue(session, keyring, None, 601, "sendMessage", {"chat_id": 601, "text": "Оплата получена"})
+    await drain()
+    receipt_id = current_id
+    await tap(sessions, settings, keyring, 601, "notice:reminder", message_id=91)
+    await drain()
+    assert any("Продолжим просмотр?" in p.get("text", "") for _, p in calls)
+    await tap(sessions, settings, keyring, 601, text="Обычное сообщение", message_id=14)
+    await drain()
+    assert not {9, 13, 14, receipt_id}.intersection(deletions())
+    assert all(p.get("message_id") not in {first["message_id"], second["message_id"]}
+               for method, p in calls if method == "deleteMessage")
