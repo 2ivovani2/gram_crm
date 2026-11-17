@@ -39,6 +39,7 @@ from .payments import _invoice_markup, enabled, enqueue, usd
 MOSCOW = ZoneInfo("Europe/Moscow")
 KINDS = {"views": "просмотров", "reveals": "раскрытий"}
 PAGE = 10
+IDLE_NOTICE_MINUTES = 2
 
 
 def number(value: str) -> int:
@@ -93,7 +94,7 @@ async def customer(session, actor, is_test, at, ref, *, direct=False, interval=4
         user.delivery_blocked = False
         user.notice_revision += 1
         if user.opted_in:
-            user.idle_due = at + timedelta(minutes=3)
+            user.idle_due = at + timedelta(minutes=IDLE_NOTICE_MINUTES)
             next_notice = next_scheduled_notice(at, interval if direct else None)
             if user.daily_due is None or next_notice < user.daily_due:
                 user.daily_due = next_notice
@@ -579,7 +580,7 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
         return
     if action == "notices" and args in (["on"], ["off"]):
         user.opted_in = args == ["on"]
-        user.idle_due = utcnow() + timedelta(minutes=3) if user.opted_in else None
+        user.idle_due = user.last_activity_at + timedelta(minutes=IDLE_NOTICE_MINUTES) if user.opted_in else None
         user.daily_due = next_scheduled_notice(utcnow(), interval) if user.opted_in else None
         if not user.opted_in:
             await session.execute(sql_update(Outbox).where(Outbox.circles_notice, Outbox.bot_id.is_(None),
@@ -589,7 +590,7 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
     elif action == "notices":
         hours = ", ".join(f"{hour}:00" for hour in notice_hours(interval))
         send(session, keyring, user.telegram_id,
-             f"<b>Уведомления</b>\n\nНапоминание через 3 минуты бездействия. "
+             f"<b>Уведомления</b>\n\nНапоминание через {IDLE_NOTICE_MINUTES} минуты бездействия. "
              f"Уведомления по расписанию — {hours} по Москве.",
              [[("Отключить", "notices:off")] if user.opted_in else [("Включить", "notices:on")]])
     elif action == "support":
