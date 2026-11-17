@@ -87,6 +87,7 @@ def markup(rows, *, navigation=False):
         line = []
         for label, action, *appearance in row:
             icon, style = appearance or (ACTION_ICONS.get(action.partition(":")[0]), None)
-            line.append({**keyboard_button(label, icon, style), "callback_data": f"circles:{action}"})
+            target = {"url": action} if action.startswith("https://t.me/") else {"callback_data": f"circles:{action}"}
+            line.append({**keyboard_button(label, icon, style), **target})
         buttons.append(line)
     return {"inline_keyboard": buttons}

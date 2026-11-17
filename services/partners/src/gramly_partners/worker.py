@@ -299,12 +299,15 @@ async def process_inbox(sessions: async_sessionmaker[AsyncSession], settings: Se
                      payload.get("kind") if row.source_key.startswith("operation:") and payload.get("kind") in {"configure", "detach"} else
                      "payment" if row.source_key.startswith("payment:") else "client")
         if row.source_key.startswith("payment:"):
+            from .circles_payments import process_stars_update
             from .payments import process_update
             realm = row.source_key.split(":")[2]
             ingress_is_test = (realm == "test" if realm in {"test", "live"}
                                else settings.telegram_test_environment)
-            await process_update(session, settings, keyring, payload, bot_id=row.bot_id,
-                                 ingress_is_test=ingress_is_test)
+            if not await process_stars_update(session, settings, keyring, payload, bot_id=row.bot_id,
+                                             ingress_is_test=ingress_is_test):
+                await process_update(session, settings, keyring, payload, bot_id=row.bot_id,
+                                     ingress_is_test=ingress_is_test)
         elif row.source_key == "owner" and settings.circles_enabled:
             from .circles_bot import handle
 

@@ -1,0 +1,135 @@
+import asyncio
+import json
+from urllib.parse import parse_qs, urlsplit
+
+import pytest
+from sqlalchemy import func, select
+
+from gramly_partners import circles_bot, circles_payments, worker
+from gramly_partners.circles_models import Author, AuthorAccess, Clip, ClipAccess, Customer, Order, Pack
+from gramly_partners.models import InboxEvent, Outbox, utcnow
+from gramly_partners.payment_models import PaymentReceipt
+from test_circles import catalog, context, tap
+
+pytestmark = pytest.mark.asyncio
+
+
+async def setup_stars(app):
+    sessions, settings, keys = context(app)
+    settings.circles_direct_sales = settings.circles_direct_checkout_enabled = True
+    settings.circles_stars_checkout_enabled = settings.telegram_test_environment = True
+    clip_id, author_id, pack_id, _ = await catalog(sessions)
+    async with sessions() as session, session.begin():
+        author = await session.get(Author, author_id)
+        author.resale_allowed, author.telegram_username, author.stars_price = True, "test_creator", 50
+        (await session.get(Clip, clip_id)).stars_price = 20
+        (await session.get(Pack, pack_id)).stars_price = 35
+    return sessions, settings, keys, clip_id, author_id, pack_id
+
+
+class Telegram:
+    payload: dict
+
+    async def call(self, _, method, payload):
+        assert method == "createInvoiceLink"
+        assert payload["currency"] == "XTR" and payload["provider_token"] == ""
+        self.payload = payload
+        return "https://t.me/$test-stars"
+
+
+@pytest.mark.parametrize("kind, amount", [("views", 35), ("clip", 20), ("author", 50)])
+async def test_stars_settle_each_purchase_once(app, kind, amount):
+    sessions, settings, keys, clip, author, pack = await setup_stars(app)
+    buyer = 301
+    if kind == "views":
+        callback = f"buy:{pack}:{circles_bot.pack_attempt(amount, stars=True)}"
+        other = f"buy:{pack}:{circles_bot.pack_attempt(amount, stars=True)}"
+    else:
+        target = clip if kind == "clip" else author
+        async with sessions() as session:
+            quote = await circles_bot.sale_offer(session, kind, target, stars=True)
+        other = callback = f"pay:{kind}:{target}:{circles_bot.offer_revision(*quote, stars=True)}"
+    await asyncio.gather(tap(sessions, settings, keys, buyer, callback),
+                         tap(sessions, settings, keys, buyer, other))
+    telegram = Telegram()
+    assert await circles_payments.stars_invoice_step(sessions, settings, telegram, keys)
+    assert not await circles_payments.stars_invoice_step(sessions, settings, telegram, keys)
+    assert telegram.payload["prices"][0]["amount"] == amount
+    payload = telegram.payload["payload"]
+
+    async def handle(update, sequence, realm="test"):
+        async with sessions() as session, session.begin():
+            event = InboxEvent(source_key=f"payment:stars:{realm}:owner",
+                update_id=sequence, actor_telegram_id=buyer, payload_ciphertext=keys.encrypt(json.dumps(update)),
+                status="processing", lease_token="test-lease")
+            session.add(event)
+            await session.flush()
+            identifier = event.id
+        await worker.process_inbox(sessions, settings, telegram, keys, identifier, "test-lease")
+
+    def checkout(query_id, *, actor=buyer, total=amount):
+        return {"pre_checkout_query": {"id": query_id, "invoice_payload": payload, "from": {"id": actor},
+                                      "total_amount": total, "currency": "XTR"}}
+
+    def payment(charge, *, total=amount, event="successful_payment"):
+        return {"message": {"from": {"id": buyer}, "date": int(utcnow().timestamp()),
+                           event: {"invoice_payload": payload, "currency": "XTR",
+                                   "total_amount": total, "telegram_payment_charge_id": charge}}}
+
+    await handle(checkout("wrong-buyer", actor=302), 1)
+    await handle(checkout("wrong-total", total=amount + 1), 2)
+    await handle(checkout("wrong-realm"), 3, "live")
+    async with sessions() as session, session.begin():
+        product = await session.get({"views": Pack, "clip": Clip, "author": Author}[kind],
+                                    {"views": pack, "clip": clip, "author": author}[kind])
+        product.stars_price = amount + 1
+    await handle(checkout("old-price"), 10)
+    async with sessions() as session, session.begin():
+        product = await session.get(type(product), product.id)
+        product.stars_price = amount
+    await handle(checkout("approved"), 4)
+    await handle(checkout("second"), 5)
+    settings.circles_stars_checkout_enabled = False
+    await handle(payment("test-charge"), 6)
+    await asyncio.gather(handle(payment("test-charge"), 7), handle(payment("new-charge"), 8))
+
+    async with sessions() as session:
+        order = (await session.scalars(select(Order))).one()
+        assert (order.provider, order.stars_amount, order.price_cents, order.status) == ("telegram_stars", amount, None, "paid")
+        assert order.checkout_query_id == "approved"
+        assert order.last_error_code == "stars_payment_needs_review"
+        rows = list(await session.scalars(select(Outbox).order_by(Outbox.id)))
+        answers = [json.loads(keys.decrypt(row.payload_ciphertext)) for row in rows if row.method == "answerPreCheckoutQuery"]
+        assert [answer["ok"] for answer in answers] == [False, False, False, False, True, False]
+        texts = [json.loads(keys.decrypt(row.payload_ciphertext))["text"] for row in rows if row.method == "sendMessage"]
+        assert sum(text.startswith("Оплачено.") for text in texts) == 1
+        assert (await session.scalar(select(Customer.views))) == (10 if kind == "views" else 0)
+        if kind != "views":
+            assert "@test_creator" in next(text for text in texts if text.startswith("Оплачено."))
+        assert (await session.scalar(select(func.count()).select_from(ClipAccess))) == (kind != "views")
+        assert (await session.scalar(select(func.count()).select_from(AuthorAccess))) == (kind == "author")
+        receipts = list(await session.scalars(select(PaymentReceipt.status).order_by(PaymentReceipt.id)))
+        assert receipts == ["applied", "review"]
+
+    await handle(payment("test-charge", event="refunded_payment"), 9)
+    async with sessions() as session:
+        assert await session.scalar(select(Order.status)) == "refunded"
+        assert await session.scalar(select(Order.last_error_code)) == "refund_access_review"
+
+
+async def test_stars_reject_old_quote_and_support_opens_telegram_draft(app):
+    sessions, settings, keys, _, _, pack = await setup_stars(app)
+    buyer = 301
+    await tap(sessions, settings, keys, buyer, f"buy:{pack}:{circles_bot.pack_attempt(750)}")
+    await tap(sessions, settings, keys, buyer, f"buy:{pack}:{circles_bot.pack_attempt(36, stars=True)}")
+    await tap(sessions, settings, keys, buyer, "support:views:10")
+    async with sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(Order)) == 0
+        rows = await session.scalars(select(Outbox).where(Outbox.method == "sendMessage").order_by(Outbox.id))
+        messages = [json.loads(keys.decrypt(row.payload_ciphertext)) for row in rows]
+    assert "Способ оплаты изменился" in messages[0]["text"]
+    assert "Цена изменилась" in messages[1]["text"]
+    buttons = [button for row in messages[2]["reply_markup"]["inline_keyboard"] for button in row]
+    url = urlsplit(next(button["url"] for button in buttons if button["text"] == "Вопрос по СБП"))
+    assert (url.scheme, url.netloc, url.path) == ("https", "t.me", "/gramlysup")
+    assert "(10)" in parse_qs(url.query)["text"][0]
