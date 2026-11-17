@@ -16,16 +16,15 @@ async function admin(page,handler=()=>false){
  });
 }
 for(const width of [390,430,1440]){
- test(`approved Framer landing composition ${width}`,async({page},info)=>{
+ test(`Hello landing composition ${width}`,async({page},info)=>{
   await page.setViewportSize({width,height:1000});await page.emulateMedia({reducedMotion:'reduce'});
   const apiRequests=[];page.on('request',r=>{if(new URL(r.url()).pathname.startsWith('/api/'))apiRequests.push(r.url())});
   await page.goto(landing);await page.evaluate(()=>document.fonts.ready);
-  await expect(page.getByRole('heading',{level:1})).toContainText('Приветствия.');
-  await expect(page.locator('.g-product-index > a')).toHaveCount(2);
-  await expect(page.locator('#partners h2')).toHaveText('Partners');
+  await expect(page.getByRole('heading',{level:1})).toContainText('Приветствия для');
   await expect(page.locator('#hello h2')).toHaveText('Hello');
-  await expect(page.locator('.g-faq__list details')).toHaveCount(4);
-  await expect(page.locator('[data-mascot]')).toHaveCount(3);
+  await expect(page.locator('.g-faq__list details')).toHaveCount(3);
+  await expect(page.locator('[data-mascot]')).toHaveCount(2);
+  await expect(page.getByRole('link',{name:'Политика конфиденциальности'})).toHaveAttribute('href','/privacy/');
   expect(apiRequests).toEqual([]);
   expect(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   await page.screenshot({path:info.outputPath(`landing-${width}.png`),fullPage:true});

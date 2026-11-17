@@ -21,6 +21,7 @@ from typing import Any, cast
 from aiogram import BaseMiddleware, Bot
 from aiogram.dispatcher.event.bases import UNHANDLED
 from aiogram.exceptions import TelegramBadRequest
+from aiogram.filters import Command
 from aiogram.types import (
     CallbackQuery,
     InlineKeyboardMarkup,
@@ -40,7 +41,10 @@ from .bot_ui import (
     plain_text,
     premium_text,
 )
+from .content_service import ContentSetupLocked
 from .owner_actions import current_action, stage_screen
+
+privacy_command = Command("privacy")
 
 logger = logging.getLogger(__name__)
 _current: ContextVar[OwnerUiSession | None] = ContextVar("owner_ui", default=None)
@@ -434,6 +438,12 @@ class OwnerUiMiddleware(BaseMiddleware):
         event: TelegramObject,
         data: dict[str, Any],
     ) -> Any:
+        if (
+            isinstance(event, Message) and event.text and event.text.startswith("/privacy")
+            and await privacy_command(event, data["bot"])
+        ):
+            data["owner_public_privacy"] = True
+            return await handler(event, data)
         if not isinstance(event, (Message, CallbackQuery)) or (
             isinstance(event, Message) and event.successful_payment
         ):
@@ -509,7 +519,13 @@ class OwnerUiMiddleware(BaseMiddleware):
                 await session.save()
         token = _current.set(session)
         try:
-            result = await handler(event, data)
+            try:
+                result = await handler(event, data)
+            except ContentSetupLocked as exc:
+                await session.render(html.escape(str(exc)), None)
+                if isinstance(event, CallbackQuery):
+                    await event.answer()
+                result = None
             if (
                 isinstance(event, Message)
                 and event.chat.type == "private"

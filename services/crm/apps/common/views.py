@@ -36,7 +36,6 @@ class LandingView(View):
         bot_username = getattr(settings, "TELEGRAM_BOT_USERNAME", "").lstrip("@")
         welcome_bot_username = getattr(settings, "GRAMLY_HELLO_BOT_USERNAME", "").lstrip("@")
         view_bot_username = getattr(settings, "GRAMLY_VIEW_BOT_USERNAME", "").lstrip("@")
-        partners_bot_username = getattr(settings, "GRAMLY_PARTNERS_BOT_USERNAME", "").lstrip("@")
         videos = [
             {
                 "number": f"{index:02d}",
@@ -52,7 +51,6 @@ class LandingView(View):
             "bot_username": bot_username,
             "welcome_bot_username": welcome_bot_username,
             "view_bot_username": view_bot_username,
-            "partners_bot_username": partners_bot_username,
             "learning_videos": videos,
             "learning_chapters": [
                 {"key": key, "title": title, "videos": [v for v in videos if v["chapter_key"] == key]}

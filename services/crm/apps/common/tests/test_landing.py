@@ -15,21 +15,22 @@ def no_public_price_network(monkeypatch):
     GRAMLY_PARTNERS_BOT_USERNAME="@partners_test_bot",
     GRAMLY_VIEW_BOT_USERNAME="@view_test_bot",
 )
-def test_approved_landing_promotes_configured_hello_and_partners_equally(client):
+def test_landing_promotes_hello_without_partners(client):
     response = client.get(reverse("landing"))
     content = response.content.decode()
     assert response.status_code == 200
     assert content.count('href="https://t.me/hello_test_bot?startapp=dashboard"') == 2
-    assert content.count('href="https://t.me/partners_test_bot?start=from_landing"') == 2
+    assert "partners" not in content.casefold() and "партнёр" not in content.casefold()
     assert content.count('href="https://t.me/view_test_bot?start=from_landing"') == 1
-    assert "Gramly — Hello и Partners для вашего Telegram" in content
+    assert "Gramly Hello — приветствия для Telegram" in content
     assert content.count("<h1 ") == 1
     assert content.count("View") == 1
     assert "CRM" not in content and "/api/" not in content
-    assert 'id="partners"' in content and 'id="hello"' in content
-    assert content.count('name="gramly-faq"') == 4
-    assert content.count('data-mascot="') == 3
-    assert "ПРИМЕР КАБИНЕТА" in content and "ПРИМЕР ПРИВЕТСТВИЯ" in content
+    assert 'id="hello"' in content
+    assert content.count('name="gramly-faq"') == 3
+    assert content.count('data-mascot="') == 2
+    assert "ПРИМЕР ПРИВЕТСТВИЯ" in content
+    assert 'href="/privacy/"' in content
     assert "fonts.googleapis.com" not in content and "framerusercontent.com" not in content
 
 
@@ -39,7 +40,7 @@ def test_landing_does_not_invent_missing_telegram_links(client):
     assert 'href="https://t.me/?' not in content
     assert "startapp=dashboard" not in content and "start=from_landing" not in content
     assert "Ссылка временно недоступна" in content
-    assert 'href="#partners"' in content and 'href="#hello"' in content
+    assert 'href="#hello"' in content
     assert 'aria-disabled="true"' in content
 
 
@@ -64,7 +65,7 @@ def test_private_access_gate_is_disabled_for_crm_runtime(client):
     response = client.get("/", HTTP_HOST="crm.gramly.tech")
 
     assert response.status_code == 200
-    assert "Gramly — Hello и Partners для вашего Telegram" in response.content.decode()
+    assert "Gramly Hello — приветствия для Telegram" in response.content.decode()
 
 
 @override_settings(DEBUG=False, ALLOWED_HOSTS=["gramly.tech"])
@@ -88,4 +89,19 @@ def test_public_surface_keeps_landing_available(client):
     response = client.get("/", HTTP_HOST="gramly.tech")
 
     assert response.status_code == 200
-    assert "Gramly — Hello и Partners для вашего Telegram" in response.content.decode()
+    assert "Gramly Hello — приветствия для Telegram" in response.content.decode()
+
+
+
+@override_settings(PUBLIC_ACCESS_GATE=True, ALLOWED_HOSTS=["gramly.tech", "crm.gramly.tech"])
+def test_hello_policy_public_without_opening_private_paths(client):
+    privacy = reverse("hello-privacy")
+    response = client.get(privacy, HTTP_HOST="gramly.tech")
+
+    assert response.status_code == 200
+    content = response.content.decode()
+    assert "Политика конфиденциальности — Gramly Hello" in content
+    assert 'rel="canonical" href="https://gramly.tech/privacy/"' in content
+    assert "https://t.me/gramlymanager" in content
+    assert client.get(privacy, HTTP_HOST="crm.gramly.tech").status_code == 404
+    assert client.get(f"{privacy}private/", HTTP_HOST="gramly.tech").status_code == 404
