@@ -1,0 +1,113 @@
+import React, { useId, useRef, useState } from "react";
+import { Button } from "@santi020k/lumen-react";
+
+export type CircleSpan = {
+  type: "bold" | "italic" | "custom_emoji";
+  offset: number;
+  length: number;
+  custom_emoji_id?: string;
+};
+export type CircleEmoji = { role: string; id: string; fallback: string };
+
+const emojiNames: Record<string, string> = {
+  watch: "Смотреть", authors: "Анкета", profile: "Профиль", feed: "Лента", tasks: "Задание",
+  shop: "Магазин", next: "Далее", like: "Нравится", dislike: "Не нравится", notice: "Уведомление",
+  welcome: "Приветствие", video: "Видео", see: "Смотреть", react: "Реакция", down: "Вниз",
+  invite: "Приглашение", male: "Мужская", female: "Женская", close: "Закрыть", info: "Информация",
+  purchases: "Покупки", support: "Поддержка", balance: "Баланс", lock: "Доступ", open: "Открыть",
+  menu: "Меню", stars: "Stars",
+};
+
+export function richForm(form: FormData, ...fields: string[]) {
+  return Object.fromEntries(fields.map(field => [field, JSON.parse(String(form.get(field + "_spans") ?? "[]"))]));
+}
+
+export function CirclesRichField({ name, label, initial, formatting, catalog, limit, rows = 1, dirty }: {
+  name: string; label: string; initial: string; formatting?: CircleSpan[]; catalog?: CircleEmoji[];
+  limit: number; rows?: number; dirty: (value: boolean) => void;
+}) {
+  const id = useId();
+  const field = useRef<HTMLTextAreaElement>(null);
+  const [value, setValue] = useState(initial);
+  const [spans, setSpans] = useState(formatting ?? []);
+  const [picker, setPicker] = useState(false);
+  function replace(start: number, end: number, length: number) {
+    const delta = length - (end - start);
+    return spans.flatMap(span => {
+      const finish = span.offset + span.length;
+      if (finish <= start) return [span];
+      if (span.offset >= end) return [{ ...span, offset: span.offset + delta }];
+      return [];
+    });
+  }
+  function changed(next: string) {
+    let start = 0;
+    while (start < value.length && start < next.length && value[start] === next[start]) start++;
+    let oldEnd = value.length, newEnd = next.length;
+    while (oldEnd > start && newEnd > start && value[oldEnd - 1] === next[newEnd - 1]) {
+      oldEnd--; newEnd--;
+    }
+    setSpans(replace(start, oldEnd, newEnd - start));
+    setValue(next);
+  }
+  function format(type: "bold" | "italic") {
+    if (!field.current) return;
+    const { selectionStart: start, selectionEnd: end } = field.current;
+    if (start === end || !value.slice(start, end).trim()) { field.current.focus(); return; }
+    const same = spans.some(span => span.offset === start && span.length === end - start && span.type === type);
+    const next = replace(start, end, end - start);
+    setSpans(same || next.length >= 64 ? next : [...next, { type, offset: start, length: end - start }]);
+    dirty(true);
+    field.current.focus();
+  }
+  function insert(choice: CircleEmoji) {
+    if (!field.current || spans.length >= 64) return;
+    const { selectionStart: start, selectionEnd: end } = field.current;
+    const fallback = choice.fallback;
+    if (value.length - (end - start) + fallback.length > limit) return;
+    setValue(value.slice(0, start) + fallback + value.slice(end));
+    setSpans([...replace(start, end, fallback.length),
+      { type: "custom_emoji", offset: start, length: fallback.length, custom_emoji_id: choice.id }]);
+    dirty(true);
+    setPicker(false);
+    requestAnimationFrame(() => {
+      field.current?.focus();
+      field.current?.setSelectionRange(start + fallback.length, start + fallback.length);
+    });
+  }
+  const leading = value.length - value.trimStart().length;
+  const trailing = value.trimEnd().length;
+  const normalized = [...spans].sort((a, b) => a.offset - b.offset).flatMap(span => {
+    const start = Math.max(leading, span.offset);
+    const end = Math.min(trailing, span.offset + span.length);
+    return end > start ? [{ ...span, offset: start - leading, length: end - start }] : [];
+  });
+  let position = 0;
+  const preview = normalized.flatMap(span => {
+    const plain = value.trim().slice(position, span.offset);
+    const node = value.trim().slice(span.offset, span.offset + span.length);
+    position = span.offset + span.length;
+    return [plain, span.type === "bold" ? <strong key={span.offset}>{node}</strong> :
+      span.type === "italic" ? <em key={span.offset}>{node}</em> : <span key={span.offset}>{node}</span>];
+  });
+  return <div className="circles-rich-field">
+    <label htmlFor={id}>{label}</label>
+    <textarea id={id} ref={field} name={name} rows={rows} className="resize-none" required maxLength={limit}
+      value={value} onChange={event => changed(rows === 1 ? event.target.value.replace(/\r?\n/g, " ") : event.target.value)} />
+    <input type="hidden" name={name + "_spans"} value={JSON.stringify(normalized)} />
+    <div className="circles-rich-toolbar" aria-label={"Оформление — " + label}>
+      <Button type="button" variant="outline" onClick={() => format("bold")}>Жирный</Button>
+      <Button type="button" variant="outline" onClick={() => format("italic")}>Курсив</Button>
+      <Button type="button" variant="outline" aria-expanded={picker} aria-controls={id + "-emoji"}
+        disabled={!catalog?.length} onClick={() => setPicker(!picker)}>Премиум-эмодзи</Button>
+    </div>
+    {picker && <div id={id + "-emoji"} className="circles-emoji-grid" role="group" aria-label="Премиум-эмодзи"
+      onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setPicker(false); field.current?.focus(); } }}>
+      {catalog?.map(item => <Button key={item.role} type="button" variant="outline"
+        aria-label={emojiNames[item.role] ?? item.fallback} onClick={() => insert(item)}>{item.fallback}</Button>)}
+    </div>}
+    {normalized.length > 0 && <div className="circles-rich-preview" aria-label="Предпросмотр">
+      {preview}{value.trim().slice(position)}
+    </div>}
+  </div>;
+}

@@ -1,11 +1,11 @@
 """Customer reminders and publication digests."""
 from datetime import datetime, timedelta
-from html import escape
 
 from sqlalchemy import or_, select
 
 from .circles_bot import MOSCOW, next_scheduled_notice, notice_hours, visible
 from .circles_models import Author, Clip, Customer, NoticeConfig
+from .circles_text import render_text
 from .circles_ui import emoji, markup
 from .models import InboxEvent, Outbox, utcnow
 from .payments import enqueue
@@ -54,7 +54,7 @@ async def tick(sessions, settings, keyring):
                     or scheduled.astimezone(MOSCOW).minute != 0
                     or user.last_activity_at > scheduled - timedelta(hours=interval)):
                 return True
-            message = escape(config.message if config else "В «Кружочках» тебя ждут анкеты и видео 👀")
+            message = render_text(config, "message")
             button = ("Смотреть кружки", "notice:next", "watch", "success")
             sticker_id = ""
         else:

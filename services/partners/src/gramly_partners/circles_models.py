@@ -53,6 +53,7 @@ class Customer(Base):
 
 class Author(Base):
     __tablename__ = "circles_author"
+    rich_text: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     __table_args__ = (
         CheckConstraint("gender IN ('female','male')", name="circles_author_gender_check"),
         CheckConstraint("price_cents > 0", name="circles_author_price_cents_check"),
@@ -71,6 +72,7 @@ class Author(Base):
 
 class Clip(Base):
     __tablename__ = "circles_clip"
+    rich_text: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     __table_args__ = (
         Index("circles_clip_feed", "published_at", "sort_order", "id"),
         CheckConstraint("price_cents > 0", name="circles_clip_price_cents_check"),
@@ -152,6 +154,7 @@ class Order(Base):
 
 class Task(Base):
     __tablename__ = "circles_task"
+    rich_text: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     __table_args__ = (CheckConstraint(
         "kind IN ('clips','streak','invite') AND target > 0 AND reward_kind IN ('views','reveals') "
         "AND (reward IS NULL OR reward > 0) AND (NOT published OR reward IS NOT NULL)", name="circles_task_reward_check"),)
@@ -175,6 +178,7 @@ class TaskClaim(Base):
 
 class NoticeConfig(Base):
     __tablename__ = "circles_notice_config"
+    rich_text: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     __table_args__ = (
         CheckConstraint("id = 1", name="circles_notice_config_id_check"),
         CheckConstraint("interval_hours IN (3,4)", name="circles_notice_config_interval_hours_check"),

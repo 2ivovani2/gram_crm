@@ -135,3 +135,23 @@
 .circles-upload-actions {
   align-items: center;
 }
+
+.circles-rich-field {
+  display: grid;
+  gap: 0.4rem;
+  min-width: 0;
+}
+
+.circles-rich-toolbar,
+.circles-emoji-grid {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem;
+}
+
+.circles-rich-preview {
+  padding: 0.55rem 0.7rem;
+  border-inline-start: 2px solid currentColor;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}

@@ -24,6 +24,7 @@ from .circles_models import (
     TaskClaim,
 )
 from .circles_screen import IN_PROGRESS, enqueue_screen, version_markup
+from .circles_text import render_text
 from .circles_ui import (
     LEGAL_DOCUMENTS,
     MENU_ACTIONS,
@@ -331,12 +332,14 @@ async def author_screen(session, keyring, user, author_id, *, reveal=False, page
     if direct:
         paid = await paid_target(session, user, "author", author.id)
         photo_id = author.photo_id if author.resale_allowed else None
-        content = author.profile if access else public_copy(author.teaser)
-        body = f"<b>{escape(public_copy(author.name))}</b>\n{escape(content[:380] if photo_id else content)}\n\nКружков у автора: {clips}"
+        field = "profile" if access else "teaser"
+        content = render_text(author, field, transform=None if access else public_copy,
+                              limit=380 if access and photo_id else None)
+        body = f"<b>{render_text(author, 'name', transform=public_copy)}</b>\n{content}\n\nКружков у автора: {clips}"
         if paid and author.resale_allowed and author.telegram_username:
             body += f"\nКонтакт: @{escape(author.telegram_username)}"
         rows = []
-        if access and photo_id and len(content) > 380:
+        if access and photo_id and len(author.profile) > 380:
             rows.append([("Полное описание", f"profiletext:{author.id}")])
         opened = set(await session.scalars(select(ClipAccess.clip_id).join(Clip).where(
             ClipAccess.customer_id == user.id, Clip.author_id == author.id))) if paid else set()
@@ -351,7 +354,8 @@ async def author_screen(session, keyring, user, author_id, *, reveal=False, page
         author_card(session, keyring, user, body, rows, photo_id, author_id=author.id)
         return
     text = f"{emoji('authors')} <b>Анкета автора</b>\n\n"
-    text += f"<b>{escape(author.name)}</b>\n{escape(author.profile)}" if access else escape(author.teaser)
+    text += f"<b>{render_text(author, 'name', transform=public_copy)}</b>\n"
+    text += render_text(author, "profile" if access else "teaser", transform=None if access else public_copy)
     text += f"\n\n{emoji('video')} <b>Кружков у автора:</b> {clips}"
     rows = [] if access else [[("Узнать автора", f"reveal:{author.id}", "authors", "success")]]
     if not access:
@@ -616,7 +620,7 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
     elif direct and action == "profiletext" and value:
         author = await session.get(Author, value)
         if author and await session.get(AuthorAccess, (user.id, value)):
-            send(session, keyring, user.telegram_id, f"<b>{escape(author.name)}</b>\n{escape(author.profile)}", protect=True)
+            send(session, keyring, user.telegram_id, f"<b>{render_text(author, 'name', transform=public_copy)}</b>\n{render_text(author, 'profile')}", protect=True)
     elif action == "next" or action in {"clip", "more", "skip"} and value:
         await view(session, keyring, user, value if action == "clip" else None,
                    author_id=value if action == "more" else None, direct=direct, after_id=value if action == "skip" else None)
@@ -670,7 +674,7 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
             done = await session.get(TaskClaim, (user.id, task.id))
             progress = min(task.target, await task_progress(session, user, task))
             send(session, keyring, user.telegram_id,
-                 f"{emoji('tasks')} <b>{escape(task.title)}</b>\n\nПрогресс: <b>{progress}/{task.target}</b>\n"
+                 f"{emoji('tasks')} <b>{render_text(task, 'title')}</b>\n\nПрогресс: <b>{progress}/{task.target}</b>\n"
                  f"Награда: {task.reward} {KINDS[task.reward_kind]}" + (" · получена" if done else ""),
                  [[("Задания", "tasks:0")]])
     elif direct and action == "profile":

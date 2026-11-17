@@ -9,6 +9,8 @@ from sqlalchemy.exc import IntegrityError
 
 from .auth import AdminDep, MutationAdminDep, SessionDep, require_permission
 from .circles_models import Author, Clip, ClipAccess, Customer, NoticeConfig, Order, Pack, Task, TaskClaim
+from .circles_text import Span, validate_text
+from .circles_ui import EMOJI
 from .models import Media, PayoutRequest, utcnow
 from .payment_models import PaymentOrder
 from .services import mutate, usd
@@ -22,6 +24,9 @@ TABLES = {"authors": Author, "clips": Clip, "packs": Pack, "tasks": Task}
 
 
 class AuthorInput(BaseModel):
+    rich_text: dict[str, list[Span]] = Field(default_factory=dict, max_length=3)
+    stars_price: int | None = Field(default=None, strict=True, gt=0, le=1_000_000)
+    rub_price_cents: int | None = Field(default=None, strict=True, gt=0, le=100_000_000)
     name: Title
     gender: Literal["female", "male"]
     teaser: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)]
@@ -34,6 +39,9 @@ class AuthorInput(BaseModel):
 
 
 class ClipInput(BaseModel):
+    rich_text: dict[str, list[Span]] = Field(default_factory=dict, max_length=3)
+    stars_price: int | None = Field(default=None, strict=True, gt=0, le=1_000_000)
+    rub_price_cents: int | None = Field(default=None, strict=True, gt=0, le=100_000_000)
     title: Title
     author_id: int = Field(gt=0)
     media_id: str = Field(min_length=1, max_length=36)
@@ -43,6 +51,8 @@ class ClipInput(BaseModel):
 
 
 class PackInput(BaseModel):
+    stars_price: int | None = Field(default=None, strict=True, gt=0, le=1_000_000)
+    rub_price_cents: int | None = Field(default=None, strict=True, gt=0, le=100_000_000)
     kind: Kind
     units: int = Field(gt=0, le=1_000_000)
     price_cents: int | None = Field(default=None, gt=0, le=100_000_000)
@@ -50,6 +60,7 @@ class PackInput(BaseModel):
 
 
 class TaskInput(BaseModel):
+    rich_text: dict[str, list[Span]] = Field(default_factory=dict, max_length=3)
     title: Title
     kind: Literal["clips", "streak", "invite"]
     target: int = Field(gt=0, le=10_000)
@@ -64,15 +75,15 @@ def mapping(row, keys):
 
 def serialize(resource, row):
     if resource == "clips":
-        return {**mapping(row, "id title author_id media_id sort_order published_at archived_at price_cents"),
+        return {**mapping(row, "id title author_id media_id sort_order published_at archived_at price_cents stars_price rub_price_cents rich_text"),
                 "status": "archived" if row.archived_at else "published" if row.published_at else "draft",
                 "preview_url": f"/api/admin/v1/partners/media/{row.media_id}"}
     if resource == "authors":
-        return {**mapping(row, "id name gender teaser profile published telegram_username resale_allowed photo_id price_cents"),
+        return {**mapping(row, "id name gender teaser profile published telegram_username resale_allowed photo_id price_cents stars_price rub_price_cents rich_text"),
                 "photo_url": f"/api/admin/v1/partners/media/{row.photo_id}" if row.photo_id else None}
     return mapping(row, {
-        "packs": "id kind units price_cents published",
-        "tasks": "id title kind target reward_kind reward published",
+        "packs": "id kind units price_cents stars_price rub_price_cents published",
+        "tasks": "id title kind target reward_kind reward published rich_text",
     }[resource])
 
 
@@ -117,25 +128,28 @@ async def customer_detail(customer_id: int, admin: AdminDep, session: SessionDep
 
 
 def order_json(row):
-    return mapping(row, "id customer_id kind units price_cents status created_at paid_at last_error_code purchase target_id")
+    return mapping(row, "id customer_id kind units price_cents stars_amount provider status created_at paid_at last_error_code purchase target_id")
 
 
 @router.get("/purchases")
 async def purchases(admin: AdminDep, session: SessionDep, is_test: bool = False, page: Page = 1):
     # Bound reporting independently of payment reconciliation.
     await session.execute(text("SET LOCAL statement_timeout = '2s'"))
-    by_pack = (await session.execute(select(Order.kind, Order.units, func.count(), func.sum(Order.price_cents))
+    by_pack = (await session.execute(select(Order.kind, Order.units, func.count(), func.coalesce(func.sum(Order.price_cents), 0),
+                                                     func.coalesce(func.sum(Order.stars_amount), 0))
         .where(Order.is_test == is_test, Order.status == "paid").group_by(Order.kind, Order.units)
         .order_by(func.count().desc()).limit(30))).all()
-    paid, revenue = (await session.execute(select(func.count(), func.coalesce(func.sum(Order.price_cents), 0))
+    paid, revenue, stars = (await session.execute(select(func.count(), func.coalesce(func.sum(Order.price_cents), 0),
+                                                 func.coalesce(func.sum(Order.stars_amount), 0))
         .where(Order.is_test == is_test, Order.status == "paid"))).one()
     queue = await session.scalar(select(func.count()).select_from(Order).where(
         Order.is_test == is_test, Order.status.in_(("invoice_unknown", "review"))))
     rows = await page_rows(session, select(Order).where(Order.is_test == is_test)
                            .order_by(Order.created_at.desc(), Order.id), page)
-    return {**list_result(rows, page, order_json), "paid": paid, "revenue_usd": usd(int(revenue)), "review": queue,
+    return {**list_result(rows, page, order_json), "paid": paid, "revenue_usd": usd(int(revenue)), "revenue_stars": int(stars), "review": queue,
             "popular": [{"kind": kind, "units": units, "orders": count,
-                         "revenue_usd": usd(int(total))} for kind, units, count, total in by_pack]}
+                         "revenue_usd": usd(int(total)), "revenue_stars": int(stars)}
+                        for kind, units, count, total, stars in by_pack]}
 
 
 @router.get("/legacy")
@@ -153,15 +167,33 @@ async def legacy(admin: AdminDep, session: SessionDep, page: Page = 1, is_test: 
 
 
 class NoticeInput(BaseModel):
+    rich_text: dict[str, list[Span]] = Field(default_factory=dict, max_length=3)
     enabled: bool
     interval_hours: Literal[3, 4]
     message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 
 
+@router.get("/emoji")
+async def emoji_catalog(admin: AdminDep):
+    return [{"role": role, "id": identifier, "fallback": fallback}
+            for role, (identifier, fallback) in EMOJI.items()]
+
+
+def rich_text_values(body, row, fields, values):
+    if "rich_text" in body.model_fields_set:
+        try:
+            return validate_text(body.rich_text, {name: values[name] for name in fields}) or None
+        except ValueError as exc:
+            raise HTTPException(422, str(exc)) from None
+    previous = getattr(row, "rich_text", None) or {}
+    return {name: previous[name] for name in fields
+            if name in previous and values[name] == getattr(row, name)} or None
+
+
 @router.get("/notifications")
 async def notifications(admin: AdminDep, session: SessionDep):
     row = await session.get(NoticeConfig, 1)
-    return mapping(row, "enabled interval_hours message") if row else {
+    return mapping(row, "enabled interval_hours message rich_text") if row else {
         "enabled": False, "interval_hours": 4, "message": "В «Кружочках» тебя ждут анкеты и видео 👀",
     }
 
@@ -171,6 +203,8 @@ async def save_notifications(body: NoticeInput, request: Request, admin: Mutatio
     values = body.model_dump()
 
     async def operation():
+        row = await session.get(NoticeConfig, 1, with_for_update=True)
+        values["rich_text"] = rich_text_values(body, row, ("message",), values)
         await session.execute(insert(NoticeConfig).values(id=1, **values).on_conflict_do_update(
             index_elements=[NoticeConfig.id], set_=values))
         return values
@@ -233,14 +267,18 @@ async def save(request, admin, session, resource, item_id, body):
         if item_id is not None and row is None:
             raise HTTPException(404, "Запись не найдена")
         values = body.model_dump()
-        if resource in {"authors", "clips"}:
-            for optional in {"price_cents", "photo_id", "telegram_username", "resale_allowed"} - body.model_fields_set:
+        text_fields = {"authors": ("name", "teaser", "profile"), "clips": ("title",), "tasks": ("title",)}
+        if resource in text_fields:
+            values["rich_text"] = rich_text_values(body, row, text_fields[resource], values)
+        if resource in {"authors", "clips", "packs"}:
+            prices = {"price_cents", "stars_price", "rub_price_cents"}
+            for optional in (prices | {"photo_id", "telegram_username", "resale_allowed"}) - body.model_fields_set:
                 values.pop(optional, None)
-            if "price_cents" in values and values["price_cents"] != (row.price_cents if row else None):
+            if any(key in values and values[key] != getattr(row, key, None) for key in prices):
                 require_permission(admin, "pricing.manage")
         if resource == "authors":
             picture_id = values.get("photo_id", row.photo_id if row else None)
-            price = values.get("price_cents", row.price_cents if row else None)
+            price = any(values.get(key, getattr(row, key, None)) for key in ("price_cents", "stars_price"))
             consent = values.get("resale_allowed", row.resale_allowed if row else False)
             contact = values.get("telegram_username", row.telegram_username if row else None)
             if picture_id:
@@ -252,7 +290,8 @@ async def save(request, admin, session, resource, item_id, body):
             if values["published"] and price and not contact:
                 raise HTTPException(422, "Для продажи укажите @username автора")
         if resource == "packs":
-            if body.published and body.price_cents is None:
+            if body.published and not any(values.get(key, getattr(row, key, None))
+                                          for key in ("price_cents", "stars_price")):
                 raise HTTPException(422, "Укажите цену")
             if row and (body.kind, body.units) != (row.kind, row.units):
                 raise HTTPException(409, "Для другого состава создайте новый пакет")
