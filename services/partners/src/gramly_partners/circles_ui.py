@@ -22,7 +22,8 @@ REPLY_ACTIONS = {
 }
 MENU_ACTIONS = {label.casefold(): action for label, action in REPLY_ACTIONS.items()}
 
-# NewsEmoji, verified against Telegram getStickerSet, with its original Unicode alternatives.
+# Navigation uses NewsEmoji, reactions use MemeEmoji, and the welcome uses MickeyMouseEmoji.
+# IDs and their original Unicode content were verified with getStickerSet.
 EMOJI: dict[str, tuple[str, str]] = {
     "watch": ("5264919878082509254", "▶️"),
     "authors": ("5460795800101594035", "🗣️"),
@@ -31,10 +32,10 @@ EMOJI: dict[str, tuple[str, str]] = {
     "tasks": ("5206607081334906820", "✔️"),
     "shop": ("5229064374403998351", "🛍"),
     "next": ("5416117059207572332", "➡️"),
-    "like": ("5337080053119336309", "👍"),
-    "dislike": ("5449875686837726134", "👎"),
+    "like": ("5219872564569972166", "👍"),
+    "dislike": ("5352687672215225461", "👎"),
     "notice": ("5458603043203327669", "🔔"),
-    "welcome": ("5325547803936572038", "✨"),
+    "welcome": ("5402498632739996967", "👋"),
     "video": ("5348125953090403204", "▶️"),
     "see": ("5210956306952758910", "👀"),
     "react": ("5443038326535759644", "💬"),
