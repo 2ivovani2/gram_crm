@@ -543,6 +543,9 @@ test("Кружочки replaces the partner tools and lets operators configure r
       return route.fulfill({json: {username: "editor", permissions: ["content.view", "content.edit"],
         owner_allowed: false, is_super_admin: false, ledger_mode: "test", circles_enabled: true}});
     }
+    if (path === "/circles/emoji") {
+      return route.fulfill({json: [{role: "notice", id: "5458603043203327669", fallback: "🔔"}]});
+    }
     if (path === "/circles/notifications") {
       if (request.method() === "PUT") {
         expect(request.headers()["x-gramly-admin-request"]).toBe("1");
@@ -560,12 +563,22 @@ test("Кружочки replaces the partner tools and lets operators configure r
   await nav.getByRole("button", {name: "Уведомления", exact: true}).click();
   await page.getByLabel("Включить рассылку неактивным").check();
   await page.getByLabel("Расписание по Москве").selectOption("3");
-  await page.getByLabel("Текст уведомления").fill("В ленте есть анкеты");
+  const message = page.getByLabel("Текст уведомления", {exact: true});
+  await message.fill("😀 Анкеты\n");
+  await message.evaluate(input => input.setSelectionRange(3, 9));
+  await page.getByRole("button", {name: "Жирный", exact: true}).click();
+  await message.evaluate(input => input.setSelectionRange(input.value.length, input.value.length));
+  await page.getByRole("button", {name: "Премиум-эмодзи", exact: true}).click();
+  await page.getByRole("button", {name: "Уведомление", exact: true}).click();
+  await expect(page.locator(".circles-rich-preview strong")).toHaveText("Анкеты");
   const saved = page.waitForResponse(response => response.url().endsWith("/circles/notifications") &&
     response.request().method() === "PUT");
   await page.getByRole("button", {name: "Сохранить", exact: true}).click();
   await saved;
-  expect(notice).toEqual({enabled: true, interval_hours: 3, message: "В ленте есть анкеты"});
+  expect(notice).toEqual({enabled: true, interval_hours: 3, message: "😀 Анкеты\n🔔", rich_text: {message: [
+    {type: "bold", offset: 3, length: 6},
+    {type: "custom_emoji", offset: 10, length: 2, custom_emoji_id: "5458603043203327669"},
+  ]}});
   await expect(nav.getByRole("button", {name: "Выплаты"})).toHaveCount(0);
 });
 
@@ -602,10 +615,14 @@ test("Кружочки saves an author photo and publishes with a single confirm
     buffer: Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO/a5z8AAAAASUVORK5CYII=", "base64")});
   await expect(page.getByAltText("Предпросмотр фото автора")).toBeVisible();
   await page.getByLabel("Контакт автора в Telegram").fill("@AuthorContact");
+  await page.getByLabel("Описание анкеты", {exact: true}).fill("Видно до покупки\nЕщё строка");
+  await page.getByLabel("Цена, Stars").fill("27");
+  await page.getByLabel("Цена, ₽").fill("109,90");
   await page.getByRole("button", {name: "Сохранить", exact: true}).click();
   await expect(page.getByRole("heading", {name: "Редактировать анкету"})).toHaveCount(0);
   expect(savedAuthor).toMatchObject({photo_id:"photo-1", telegram_username:"AuthorContact",
-    published:true, resale_allowed:true});
+    published:true, resale_allowed:true, teaser:"Видно до покупки\nЕщё строка",
+    stars_price:27, rub_price_cents:10990});
 });
 
 test("Кружочки opens video moderation without losing filters and retries preparation", async ({ page }) => {
