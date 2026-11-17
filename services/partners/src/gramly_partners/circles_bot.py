@@ -53,8 +53,8 @@ def send(session, keyring, buyer, text, rows=(), *, welcome=False, direct=False,
         payload["link_preview_options"] = {"is_disabled": True}
     if welcome:
         payload["reply_markup"] = menu(direct=direct)
-    elif rows:
-        payload["reply_markup"] = markup(rows)
+    else:
+        payload["reply_markup"] = markup(rows, navigation=True)
     if protect:
         payload["protect_content"] = True
     enqueue_screen(session, keyring, buyer, "sendMessage", payload)
@@ -86,7 +86,8 @@ async def customer(session, actor, is_test, at, ref, *, direct=False, interval=4
         inviter = await session.scalar(select(Customer.id).where(Customer.id == inviter_id,
             Customer.is_test == is_test, Customer.telegram_id != ident))
     await session.execute(insert(Customer).values(telegram_id=ident, is_test=is_test,
-        inviter_id=inviter, last_activity_at=at, opted_in=direct, trial_remaining=3 if direct else 0).on_conflict_do_nothing(
+        inviter_id=inviter, last_activity_at=at, opted_in=direct, trial_remaining=3 if direct else 0,
+        screen={"reply_keyboard_removed": True}).on_conflict_do_nothing(
         index_elements=[Customer.telegram_id, Customer.is_test]))
     user = (await session.scalars(select(Customer).where(Customer.telegram_id == ident,
         Customer.is_test == is_test).with_for_update())).one()
@@ -185,14 +186,14 @@ async def clip_markup(session, user, clip, reaction, *, direct=False):
         ClipAccess.clip_id == clip.id, ClipAccess.reaction != 0).group_by(ClipAccess.reaction))).all())
     author_access = await session.get(AuthorAccess, (user.id, clip.author_id))
     return markup([
-        [(str(counts.get(1, 0)), f"like:{clip.id}", "like", "primary" if reaction == 1 else None),
-         (str(counts.get(-1, 0)), f"dislike:{clip.id}", "dislike", "primary" if reaction == -1 else None)],
+        [(f"Нравится {counts.get(1, 0)}", f"like:{clip.id}", "like", "primary" if reaction == 1 else None),
+         (f"Не нравится {counts.get(-1, 0)}", f"dislike:{clip.id}", "dislike", "primary" if reaction == -1 else None)],
         *([[("Контакт автора", f"offer:clip:{clip.id}", "authors", "primary")]] if direct else []),
         [("Анкета автора" if direct or author_access else "Узнать автора", f"author:{clip.author_id}",
           "authors" if author_access else "lock", None)],
         [("Кружки автора", f"more:{clip.author_id}")],
         [("Следующий кружок", "next", "next", "success")],
-    ])
+    ], navigation=True)
 
 
 PUBLIC_CONTACT = regex(r"(?i)(?:https?://)?(?:t\.me|telegram\.me)/[^\s]+|tg://[^\s]+|@[a-z][a-z0-9_]{4,31}")
@@ -371,7 +372,8 @@ def author_card(session, keyring, user, body, rows, photo_id=None, *, author_id=
         send(session, keyring, user.telegram_id, body, rows, protect=True)
         return
     enqueue_screen(session, keyring, user.telegram_id, "sendPhoto", {
-        "chat_id": user.telegram_id, "caption": body, "parse_mode": "HTML", "reply_markup": markup(rows),
+        "chat_id": user.telegram_id, "caption": body, "parse_mode": "HTML",
+        "reply_markup": markup(rows, navigation=True),
         "_circles_photo": photo_id, "_circles_author": author_id, "protect_content": True,
     })
 
@@ -518,16 +520,15 @@ async def handle(session, settings, keyring, event, update):
     if callback:
         enqueue(session, keyring, None, actor["id"], "answerCallbackQuery", {"callback_query_id": callback["id"]})
     version = ""
+    legacy_action = MENU_ACTIONS.get(message_text.casefold()) if not message.get("forward_origin") else None
+    commands = {"/catalog": "feed", "/purchases": "purchases", "/paysupport": "support"}
     if callback:
         if not isinstance(raw, str) or not raw.startswith("circles:"):
             return
         route, _, version = raw.removeprefix("circles:").partition("~")
         action, *args = route.split(":")
     else:
-        route = MENU_ACTIONS.get(message_text.casefold()) or {
-            "/paysupport": "support",
-            "/catalog": "feed", "/purchases": "purchases",
-        }.get(command, "home")
+        route = legacy_action or commands.get(command, "home")
         action, *args = route.split(":")
     direct = settings.circles_direct_sales
     notice_config = await session.get(NoticeConfig, 1) if direct else None
@@ -535,6 +536,9 @@ async def handle(session, settings, keyring, event, update):
     user = await customer(session, actor, settings.payment_environment == "test", event.created_at,
                           argument.strip() if command == "/start" and not callback else "", direct=direct, interval=interval)
     state = user.screen
+    if (not callback and state.get("message_id") and not legacy_action
+            and command not in {"/start", "/menu", "/help", *commands, *LEGAL_DOCUMENTS}):
+        return
     pending = state.get("pending", {})
     in_progress = bool(pending and await session.scalar(select(Outbox.status).where(
         Outbox.id == pending["id"])) in IN_PROGRESS)
@@ -555,7 +559,7 @@ async def handle(session, settings, keyring, event, update):
         action, args = args[0], []
     input_id = (message or {}).get("message_id")
     input_text = message.get("text")
-    reply_button = (not callback and not message.get("forward_origin")
+    reply_button = (not callback and not state.get("reply_keyboard_removed") and legacy_action
                     and isinstance(input_text, str) and input_text in REPLY_ACTIONS)
     input_id = input_id if reply_button and type(input_id) is int and input_id > 0 else None
     if in_progress and action == "next" and pending.get("action") == "next" and (input_id or message.get("video_note")):
@@ -641,13 +645,13 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
     elif action in {"feed", "filter"}:
         if args and args[0] in {"all", "female", "male"}:
             user.gender = args[0]
-        labels = (("all", "Любые", "invite"), ("male", "Мужские", "male"), ("female", "Женские", "female"))
-        active = next(label for gender, label, _ in labels if gender == user.gender)
-        filters = [(("• " if gender == user.gender else "") + label, f"filter:{gender}", icon, None)
-                   for gender, label, icon in labels]
+        labels = {"all": "Любые", "male": "Мужские", "female": "Женские"}
+        active = labels[user.gender]
+        filters = [(("• " if gender == user.gender else "") + label, f"filter:{gender}")
+                   for gender, label in labels.items()]
         send(session, keyring, user.telegram_id,
              f"{emoji('feed')} <b>Настройка ленты</b>\n\nПол: <b>{active}</b>",
-             [filters, [("Альтушки", "alt_feed")], [("Закрыть", "close")]])
+             [filters, [("Альтушки", "alt_feed")]])
     elif action == "alt_feed":
         send(session, keyring, user.telegram_id, "Фильтр «Альтушки» пока недоступен.",
              [[("Назад к настройкам ленты", "feed")]])
@@ -738,7 +742,7 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
              f"{emoji('video')} <i>Смотри кружки и открывай анкеты авторов</i>\n"
              f"{emoji('see')} <i>{viewing}</i>\n"
              f"{emoji('react')} <i>Ставь реакции и находи интересных авторов</i>\n\n"
-             f"<b>Хочешь начать?</b>\nНажми «Смотреть кружки» в меню {emoji('down')}{footer}", welcome=True, direct=direct)
+             f"Нажми «Смотреть кружки», чтобы начать {emoji('down')}{footer}", welcome=True, direct=direct)
 
 
 

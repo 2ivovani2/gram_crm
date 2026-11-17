@@ -29,7 +29,7 @@ from .bot import (
     owner_message_command,
     registry_free,
 )
-from .circles_screen import finish_screen, prepare_screen, screen_customer
+from .circles_screen import finish_keyboard_remove, finish_screen, prepare_screen, screen_customer
 from .config import Settings, get_settings
 from .content_models import ContentCycle
 from .crypto import TokenKeyring
@@ -455,6 +455,13 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                 finish_outbox(row, keyring, "cancelled")
                 return
             row.method, screen_kind, screen_protected = prepare_screen(user.screen, payload, screen)
+        keyboard_remove = payload.pop("_circles_keyboard_remove", None)
+        if keyboard_remove is not None:
+            user = await screen_customer(session, settings, row.chat_id, keyboard_remove)
+            if (row.bot_id is not None or not settings.circles_enabled or user is None
+                    or user.screen.get("reply_keyboard_remove_id") != row.id):
+                finish_outbox(row, keyring, "cancelled")
+                return
         cleanup = payload.pop("_circles_cleanup", False)
         if row.method in SEND_METHODS and (screen is not None or queued_method in SEND_METHODS):
             last_sent = await session.scalar(select(func.max(Outbox.sent_at)).where(
@@ -599,8 +606,9 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
             DELIVERY_LAG.labels("failed").observe(max(0, (utcnow() - due_at).total_seconds()))
         raise
     message_id = result.get("message_id") if isinstance(result, dict) else None
-    if method in SEND_METHODS and (screen is not None or metadata) and type(message_id) is not int:
-        error_code = "circles_message_id_missing" if screen is not None else "owner_message_id_missing"
+    circles_send = screen is not None or keyboard_remove is not None
+    if method in SEND_METHODS and (circles_send or metadata) and type(message_id) is not int:
+        error_code = "circles_message_id_missing" if circles_send else "owner_message_id_missing"
         raise TelegramError(error_code, ambiguous=True)
     async with sessions() as session, session.begin():
         row = await session.scalar(select(Outbox).where(Outbox.id == identifier, Outbox.lease_token == lease)
@@ -610,8 +618,12 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
         if screen is not None:
             user = await screen_customer(session, settings, chat_id, screen, lock=True)
             if user is not None:
-                finish_screen(session, keyring, user, identifier, screen, message_id or payload["message_id"],
-                              screen_kind, screen_protected)
+                await finish_screen(session, keyring, user, identifier, screen, message_id or payload["message_id"],
+                                    screen_kind, screen_protected)
+        if keyboard_remove is not None:
+            user = await screen_customer(session, settings, chat_id, keyboard_remove, lock=True)
+            if user is not None:
+                finish_keyboard_remove(session, keyring, user, identifier, message_id)
         if metadata:
             state = await owner_state(session, chat_id, lock=True)
             message_id = message_id or payload.get("message_id")

@@ -76,19 +76,23 @@ async def test_native_menu_and_storefront_screens(app):
         rows = list(await session.scalars(select(Outbox).order_by(Outbox.id)))
         messages = [json.loads(keyring.decrypt(row.payload_ciphertext)) for row in rows if row.method == "sendMessage"]
         welcome, authors, profile, feed, tasks, shop, filtered, home = messages
-        keyboard = welcome["reply_markup"]["keyboard"]
+        keyboard = welcome["reply_markup"]["inline_keyboard"]
         assert [len(row) for row in keyboard] == [1, 2, 2, 1]
-        assert keyboard[0][0]["style"] == keyboard[-1][0]["style"] == "success"
+        assert keyboard[0][0]["style"] == "success"
         assert len({button["icon_custom_emoji_id"] for row in keyboard for button in row}) == 6
-        assert welcome["reply_markup"]["is_persistent"] and "Reader" in welcome["text"]
+        assert all("~" in button["callback_data"] for row in keyboard for button in row)
+        assert "Reader" in welcome["text"]
         assert welcome["text"].count("<tg-emoji ") == 5
         assert "Teaser" in authors["text"] and "Full profile" not in authors["text"]
         assert authors["reply_markup"]["inline_keyboard"][0][0]["callback_data"].partition("~")[0] == f"circles:reveal:{author}"
         assert "Баланс" in profile["text"] and "Настройка ленты" in feed["text"]
         assert "выполнено 0/1" in tasks["text"] and "Оплата через Crypto Pay" in shop["text"]
-        assert shop["reply_markup"]["inline_keyboard"][-1][0]["style"] == "primary"
+        for message in (authors, profile, feed, tasks, shop, filtered):
+            menu = message["reply_markup"]["inline_keyboard"][-1][0]
+            assert menu["callback_data"].partition("~")[0] == "circles:menu"
+        assert shop["reply_markup"]["inline_keyboard"][-2][0]["style"] == "primary"
         assert "Женские" in filtered["text"] and "Я — бот «Кружочки»" in home["text"]
-        assert feed["_circles_screen"]["input_id"] == 17
+        assert feed["_circles_screen"]["input_id"] is None
         assert all(row.method != "deleteMessage" for row in rows)
 
 
@@ -163,12 +167,13 @@ async def test_replayed_checkout_and_verified_payment_credit_only_once(app):
         payload = json.loads(keyring.decrypt(row.payload_ciphertext))
         buttons = payload["reply_markup"]["inline_keyboard"]
         assert buttons[0][0]["icon_custom_emoji_id"] != buttons[0][1]["icon_custom_emoji_id"]
-        assert buttons[-1][0]["style"] == "success"
+        assert buttons[-2][0]["style"] == "success"
+        assert buttons[-1][0]["callback_data"].startswith("circles:menu~")
         message_edit = await session.scalar(select(Outbox).where(Outbox.method == "editMessageReplyMarkup")
                                             .order_by(Outbox.id.desc()).limit(1))
         edited = json.loads(keyring.decrypt(message_edit.payload_ciphertext))
         assert edited["message_id"] == 17
-        assert edited["reply_markup"]["inline_keyboard"][0][1]["text"] == "1"
+        assert edited["reply_markup"]["inline_keyboard"][0][1]["text"] == "Не нравится 1"
         assert await circles_bot.delivery_media(session, settings, 301, payload)
         assert await circles_bot.delivery_media(session, settings, 302, payload) is None
 
@@ -541,6 +546,8 @@ async def test_active_screen_removes_replaced_messages_and_preserves_access(app,
     async def telegram_call(token, method, payload, **kwargs):
         nonlocal current_id
         calls.append((method, payload))
+        if payload.get("reply_markup", {}).get("remove_keyboard") and errors.pop("remove_keyboard", False):
+            raise TelegramError("telegram_transport", ambiguous=True)
         if method in errors:
             raise TelegramError(errors.pop(method))
         if method in {"sendMessage", "sendPhoto", "sendVideoNote"}:
@@ -560,9 +567,18 @@ async def test_active_screen_removes_replaced_messages_and_preserves_access(app,
                 await session.execute(update(Outbox).where(Outbox.sent_at.is_not(None))
                                       .values(sent_at=utcnow() - timedelta(seconds=2)))
 
-    async def screen():
+    async def screen(actor=601):
         async with sessions() as session:
-            return await session.scalar(select(Customer.screen).where(Customer.telegram_id == 601))
+            return await session.scalar(select(Customer.screen).where(Customer.telegram_id == actor))
+
+    async def legacy_screen(actor, state):
+        async with sessions() as session, session.begin():
+            user = await circles_bot.customer(session, {"id": actor}, True, utcnow(), "", direct=True)
+            user.screen = {key: value for key, value in state.items() if key != "reply_keyboard_removed"}
+            user.screen = {**user.screen, "kind": "welcome"}
+
+    def keyboard_removals():
+        return [(method, payload) for method, payload in calls if payload.get("reply_markup", {}).get("remove_keyboard")]
 
     def deletions():
         return [payload["message_id"] for method, payload in calls if method == "deleteMessage"]
@@ -570,12 +586,17 @@ async def test_active_screen_removes_replaced_messages_and_preserves_access(app,
     await tap(sessions, settings, keyring, 601, message_id=9)
     await drain()
     welcome = await screen()
-    assert calls[0][1]["reply_markup"]["is_persistent"] and deletions() == []
+    assert calls[0][1]["reply_markup"]["inline_keyboard"] and deletions() == []
+    assert welcome["kind"] == "text" and welcome["reply_keyboard_removed"] and not keyboard_removals()
+    shortcut = calls[0][1]["reply_markup"]["inline_keyboard"][-1][0]
+    assert shortcut["callback_data"] == f"circles:purchases:0~{welcome['version']}"
+    await legacy_screen(601, welcome)
 
     await tap(sessions, settings, keyring, 601, text="Лента", message_id=10)
     await drain()
     feed = await screen()
-    assert deletions() == [welcome["message_id"], 10]
+    assert feed["reply_keyboard_removed"] and len(keyboard_removals()) == 1
+    assert deletions() == [welcome["message_id"], 10, feed["message_id"] + 1]
     await tap(sessions, settings, keyring, 601, f"filter:female~{feed['version']}", message_id=feed["message_id"])
     await drain()
     filtered = await screen()
@@ -583,7 +604,7 @@ async def test_active_screen_removes_replaced_messages_and_preserves_access(app,
     assert any(method == "editMessageText" and "Женские" in p["text"] for method, p in calls)
     await tap(sessions, settings, keyring, 601, f"close~{filtered['version']}", message_id=feed["message_id"])
     await drain()
-    assert (await screen())["kind"] == "welcome"
+    assert (await screen())["kind"] == "text" and (await screen())["message_id"] == feed["message_id"]
 
     await tap(sessions, settings, keyring, 601, text="Смотреть кружки", message_id=11)
     await drain()
@@ -622,7 +643,7 @@ async def test_active_screen_removes_replaced_messages_and_preserves_access(app,
     await tap(sessions, settings, keyring, 601, text="Профиль", message_id=12)
     await drain()
     profile = await screen()
-    assert photo["message_id"] in deletions() and 12 in deletions()
+    assert photo["message_id"] in deletions() and 12 not in deletions()
 
     errors.update(editMessageText="edit_target_missing", deleteMessage="telegram_rejected")
     await tap(sessions, settings, keyring, 601, text="/catalog", message_id=13)
@@ -636,7 +657,24 @@ async def test_active_screen_removes_replaced_messages_and_preserves_access(app,
     await tap(sessions, settings, keyring, 601, "notice:reminder", message_id=91)
     await drain()
     assert any("Продолжим просмотр?" in p.get("text", "") for _, p in calls)
+    active = await screen()
     await tap(sessions, settings, keyring, 601, text="Обычное сообщение", message_id=14)
     await drain()
-    assert not {9, 13, 14, receipt_id}.intersection(deletions())
+    assert await screen() == active
+    assert not {9, 11, 12, 13, 14, receipt_id}.intersection(deletions())
     assert deletions().count(first["message_id"]) == deletions().count(second["message_id"]) == 1
+    assert len(keyboard_removals()) == 1
+
+    await legacy_screen(602, {"message_id": 89})
+    errors["remove_keyboard"] = True
+    await tap(sessions, settings, keyring, 602, text="/menu")
+    await drain()
+    original = await screen(602)
+    assert original["message_id"] != 89 and not original.get("reply_keyboard_removed")
+    async with sessions() as session:
+        attempt = await session.get(Outbox, original["reply_keyboard_remove_id"])
+        assert attempt.status == "unknown"
+    await tap(sessions, settings, keyring, 602, text="/catalog")
+    await drain()
+    assert (await screen(602))["reply_keyboard_remove_id"] == attempt.id
+    assert len(keyboard_removals()) == 2

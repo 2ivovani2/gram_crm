@@ -13,41 +13,42 @@ def legal_document_links(command: str | None = None) -> str:
 
 MENU = (
     (("Смотреть кружки", "next", "watch", "success"),),
-    (("Смотреть анкеты", "authors:0", "authors", None), ("Профиль", "profile", "profile", None)),
-    (("Лента", "feed", "feed", None), ("Задания", "tasks:0", "tasks", None)),
-    (("Магазин", "shop:views:0", "shop", "success"),),
+    (("Анкеты", "authors:0"), ("Лента", "feed")),
+    (("Профиль", "profile"), ("Магазин", "shop:views:0")),
 )
-REPLY_ACTIONS = {label: action for row in MENU for label, action, _, _ in row}
-REPLY_ACTIONS["Мои покупки"] = "purchases:0"
+REPLY_ACTIONS = {
+    "Смотреть кружки": "next", "Смотреть анкеты": "authors:0", "Профиль": "profile",
+    "Лента": "feed", "Задания": "tasks:0", "Мои покупки": "purchases:0", "Магазин": "shop:views:0",
+}
 MENU_ACTIONS = {label.casefold(): action for label, action in REPLY_ACTIONS.items()}
 
-# Custom emoji IDs checked against the Telegram sets supplied for the storefront.
-EMOJI = {
-    "watch": ("5866430606233046609", "🎬"),
-    "authors": ("5936017305585586269", "🪪"),
-    "profile": ("5818715087237549366", "👤"),
-    "feed": ("5818705028424141605", "⚙️"),
-    "tasks": ("6032949275732742941", "🎯"),
-    "shop": ("5978909017961927035", "⭐️"),
-    "next": ("5260450573768990626", "➡️"),
-    "like": ("5978637417115029380", "👍"),
-    "dislike": ("5888789252493283486", "👎"),
-    "notice": ("5818953372023131792", "🔔"),
-    "welcome": ("5188308218551475917", "🐾"),
-    "video": ("5882002216323125435", "🎥"),
-    "see": ("5818845400840277279", "👀"),
-    "react": ("5436275462441542596", "💟"),
-    "down": ("5875008416132370818", "🔽"),
-    "invite": ("5258513401784573443", "👥"),
-    "male": ("5429564911048992647", "🚹"),
-    "female": ("5429474729620677471", "🚺"),
-    "close": ("5980953710157632545", "❌"),
-    "info": ("5258503720928288433", "ℹ️"),
-    "purchases": ("5280962371207077415", "💎"),
-    "support": ("5985817223749439505", "✉️"),
-    "balance": ("5258368777350816286", "🪙"),
-    "lock": ("5258476306152038031", "🔒"),
-    "open": ("5776428312414917091", "⭕️"),
+# NewsEmoji, verified against Telegram getStickerSet, with its original Unicode alternatives.
+EMOJI: dict[str, tuple[str, str]] = {
+    "watch": ("5264919878082509254", "▶️"),
+    "authors": ("5460795800101594035", "🗣️"),
+    "profile": ("5461117441612462242", "🙂"),
+    "feed": ("5341715473882955310", "⚙️"),
+    "tasks": ("5206607081334906820", "✔️"),
+    "shop": ("5229064374403998351", "🛍"),
+    "next": ("5416117059207572332", "➡️"),
+    "like": ("5337080053119336309", "👍"),
+    "dislike": ("5449875686837726134", "👎"),
+    "notice": ("5458603043203327669", "🔔"),
+    "welcome": ("5325547803936572038", "✨"),
+    "video": ("5348125953090403204", "▶️"),
+    "see": ("5210956306952758910", "👀"),
+    "react": ("5443038326535759644", "💬"),
+    "down": ("5447183459602669338", "🔽"),
+    "invite": ("5271604874419647061", "🔗"),
+    "close": ("5210952531676504517", "❌"),
+    "info": ("5334544901428229844", "ℹ️"),
+    "purchases": ("5427168083074628963", "💎"),
+    "support": ("5253742260054409879", "✉️"),
+    "balance": ("5409048419211682843", "💵"),
+    "lock": ("5296369303661067030", "🔒"),
+    "open": ("5440621591387980068", "🔜"),
+    "menu": ("5416041192905265756", "🏠"),
+    "stars": ("5438496463044752972", "⭐️"),
 }
 ACTION_ICONS = {
     "next": "next", "author": "authors", "authors": "authors", "reveal": "authors",
@@ -55,7 +56,7 @@ ACTION_ICONS = {
     "profile": "profile", "feed": "feed", "tasks": "tasks", "task": "lock", "claim": "tasks",
     "shop": "shop", "purchases": "purchases", "reveals": "authors", "invite": "invite",
     "notices": "notice", "on": "notice", "off": "close", "close": "close", "support": "support",
-    "faq": "info", "rules": "info", "reminder": "open",
+    "faq": "info", "rules": "info", "reminder": "open", "menu": "menu",
 }
 
 
@@ -74,14 +75,13 @@ def keyboard_button(label, icon=None, style=None):
 
 
 def menu(*, direct=False):
-    return {
-        "keyboard": [[keyboard_button("Мои покупки", "shop", style) if direct and label == "Задания"
-                      else keyboard_button(label, icon, style) for label, _, icon, style in row] for row in MENU],
-        "resize_keyboard": True, "is_persistent": True,
-    }
+    shortcut = ("Мои покупки", "purchases:0") if direct else ("Задания", "tasks:0")
+    return markup([*MENU, [shortcut]])
 
 
-def markup(rows):
+def markup(rows, *, navigation=False):
+    if navigation and not any(action in {"menu", "close"} for row in rows for _, action, *_ in row):
+        rows = [*rows, [("В меню", "menu")]]
     buttons = []
     for row in rows:
         line = []

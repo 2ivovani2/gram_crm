@@ -29,7 +29,7 @@ def enqueue_screen(session, keyring, chat_id, method, payload):
     version = token_urlsafe(6)
     version_markup(payload.setdefault("reply_markup", {"inline_keyboard": []}), version)
     metadata = {"customer_id": request["customer"].id, "version": version, "send_method": method,
-                "input_id": request["input_id"], "action": request["action"]}
+                "input_id": request["input_id"], "action": request["action"], "inline_only": True}
     row = Outbox(chat_id=chat_id, method=method,
                  payload_ciphertext=keyring.encrypt(json.dumps({**payload, "_circles_screen": metadata})))
     session.add(row)
@@ -58,7 +58,7 @@ def prepare_screen(state, payload, metadata):
     return send_method, kind, protected
 
 
-def finish_screen(session, keyring, user, row_id, metadata, message_id, kind, protected):
+async def finish_screen(session, keyring, user, row_id, metadata, message_id, kind, protected):
     state = user.screen
     old_id = state.get("message_id")
     if old_id and old_id != message_id:
@@ -74,5 +74,28 @@ def finish_screen(session, keyring, user, row_id, metadata, message_id, kind, pr
         if type(input_id) is int and input_id != message_id:
             enqueue(session, keyring, None, user.telegram_id, "deleteMessage",
                     {"chat_id": user.telegram_id, "message_id": input_id})
-    user.screen = {"message_id": message_id, "kind": kind, "protected": protected,
-                   "version": metadata["version"], "pending": pending}
+    state = {**state, "message_id": message_id, "kind": kind, "protected": protected,
+             "version": metadata["version"], "pending": pending}
+    if metadata.get("inline_only") and not state.get("reply_keyboard_removed"):
+        attempt = state.get("reply_keyboard_remove_id")
+        status = await session.scalar(select(Outbox.status).where(Outbox.id == attempt)) if attempt else None
+        if not attempt or status in {"dead", "cancelled"}:
+            # Telegram requires a separate message to remove the old reply keyboard.
+            removal = Outbox(chat_id=user.telegram_id, method="sendMessage", payload_ciphertext=keyring.encrypt(json.dumps({
+                "chat_id": user.telegram_id, "text": "Меню теперь в сообщении бота.",
+                "reply_markup": {"remove_keyboard": True}, "_circles_keyboard_remove": {"customer_id": user.id},
+            })))
+            session.add(removal)
+            await session.flush()
+            state["reply_keyboard_remove_id"] = removal.id
+    user.screen = state
+
+
+def finish_keyboard_remove(session, keyring, user, row_id, message_id):
+    if user.screen.get("reply_keyboard_remove_id") != row_id:
+        return
+    state = {**user.screen, "reply_keyboard_removed": True}
+    state.pop("reply_keyboard_remove_id", None)
+    user.screen = state
+    enqueue(session, keyring, None, user.telegram_id, "deleteMessage",
+            {"chat_id": user.telegram_id, "message_id": message_id})
