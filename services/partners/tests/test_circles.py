@@ -40,14 +40,14 @@ def context(app):
     return app.state.sessions, settings, TokenKeyring.parse(settings.token_encryption_keys)
 
 
-async def tap(sessions, settings, keyring, actor, action=None, *, text="/start", message_id=17):
+async def tap(sessions, settings, keyring, actor, action=None, *, text="/start", message_id=17, at=None):
     user = {"id": actor, "username": f"reader{actor}", "first_name": "Reader"}
     message = {"chat": {"type": "private", "id": actor}, "from": user, "text": text, "message_id": message_id}
     payload = {"message": message} if action is None else {
         "callback_query": {"from": user, "message": message, "id": "callback", "data": f"circles:{action}"},
     }
     async with sessions() as session, session.begin():
-        await circles_bot.handle(session, settings, keyring, SimpleNamespace(created_at=utcnow()), payload)
+        await circles_bot.handle(session, settings, keyring, SimpleNamespace(created_at=at or utcnow()), payload)
 
 
 async def catalog(sessions):
@@ -223,23 +223,53 @@ async def test_reminders_and_first_view_attribution(app):
 async def test_direct_store_idle_reminder_is_default_and_respects_opt_out(app, monkeypatch):
     sessions, settings, keyring = context(app)
     settings.circles_direct_sales = True
-    await tap(sessions, settings, keyring, 301)
+    started = utcnow()
+    clock = started + timedelta(seconds=1)
+    monkeypatch.setattr(worker, "utcnow", lambda: clock)
+    monkeypatch.setattr(circles_notices, "utcnow", lambda: clock)
+    notices = []
+
+    async def telegram_call(_token, method, payload):
+        if method == "sendMessage" and "Продолжим просмотр?" in payload["text"]:
+            notices.append(payload["reply_markup"]["inline_keyboard"][0][0]["callback_data"])
+        return {"message_id": 1}
+
+    telegram = SimpleNamespace(call=telegram_call)
+
+    async def dispatch_replies():
+        while item := await worker.claim(sessions, Outbox, 90, lane="reply"):
+            await worker.process_outbox(sessions, settings, telegram, keyring, *item)
+
+    await tap(sessions, settings, keyring, 301, at=started)
+    await dispatch_replies()
     async with sessions() as session:
         customer = await session.scalar(select(Customer))
         assert customer.opted_in
-        due = customer.last_activity_at + timedelta(minutes=3)
-        assert customer.idle_due == due
-    monkeypatch.setattr(circles_notices, "utcnow", lambda: due - timedelta(seconds=1))
+        assert customer.idle_due == started + timedelta(minutes=2)
+    last_activity = started + timedelta(minutes=1)
+    clock = last_activity
+    await tap(sessions, settings, keyring, 301, text="Профиль", at=last_activity)
+    await dispatch_replies()
+    due = last_activity + timedelta(minutes=2)
+    async with sessions() as session:
+        assert await session.scalar(select(Customer.idle_due)) == due
+    clock = due - timedelta(seconds=1)
     assert not await circles_notices.tick(sessions, settings, keyring)
-    monkeypatch.setattr(circles_notices, "utcnow", lambda: due)
+    clock = due
     assert await circles_notices.tick(sessions, settings, keyring)
     assert not await circles_notices.tick(sessions, settings, keyring)
-    await tap(sessions, settings, keyring, 301, "notices:off")
-    await tap(sessions, settings, keyring, 301)
+    await dispatch_replies()
+    assert notices == ["circles:notice:reminder"]
+
+    async with sessions() as session:
+        screen = await session.scalar(select(Customer.screen))
+    await tap(sessions, settings, keyring, 301, f"notices:off~{screen['version']}",
+              message_id=screen["message_id"], at=due + timedelta(seconds=1))
+    await tap(sessions, settings, keyring, 301, at=due + timedelta(seconds=2))
     async with sessions() as session:
         customer = await session.scalar(select(Customer))
         assert not customer.opted_in and customer.idle_due is None
-        assert await session.scalar(select(Outbox.status).where(Outbox.circles_notice)) == "cancelled"
+        assert await session.scalar(select(Outbox.status).where(Outbox.circles_notice)) == "sent"
 
 
 async def test_scheduled_reminders_follow_moscow_slots(app, monkeypatch):
@@ -250,7 +280,7 @@ async def test_scheduled_reminders_follow_moscow_slots(app, monkeypatch):
         session.add(NoticeConfig(id=1, enabled=True, interval_hours=4, message="Загляни в кружочки"))
         user = await circles_bot.customer(session, {"id": 301}, settings.payment_environment == "test",
                                           day - timedelta(hours=5), "", direct=True)
-        assert user.opted_in and user.idle_due == user.last_activity_at + timedelta(minutes=3)
+        assert user.opted_in and user.idle_due == user.last_activity_at + timedelta(minutes=2)
         user.idle_due = None
         assert user.daily_due == day
     for next_hour in (14, 18, 22, 10):
@@ -322,6 +352,11 @@ async def test_admin_author_upload_publication_and_search(app, monkeypatch):
         saved = await client.put(author_url, headers={**headers, "Idempotency-Key": "author-photo-2"},
                                  json={**fields, "resale_allowed": True})
         assert saved.status_code == 200 and saved.json()["photo_url"], saved.text
+        listing = await client.get(f"{root}/circles/clips", headers=headers,
+                                   params={"status": "published", "processing": "legacy", "q": "Author"})
+        assert listing.status_code == 200, listing.text
+        items = listing.json()["items"]
+        assert [(row["id"], row["media_id"]) for row in items] == [(clip.json()["id"], upload.json()["id"])]
         removed = await client.put(author_url, headers={**headers, "Idempotency-Key": "author-photo-3"},
                                    json={**fields, "resale_allowed": True, "photo_id": None})
         assert removed.status_code == 200 and removed.json()["photo_url"] is None

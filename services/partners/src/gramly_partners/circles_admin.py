@@ -191,7 +191,10 @@ async def catalogue(resource: Literal["authors", "clips", "packs", "tasks"], adm
     if resource == "authors" and q.strip():
         query = query.where(Author.name.icontains(q.strip(), autoescape=True))
     if resource == "clips":
-        query = select(Clip, Author.name, Media).join(Author).join(Media, Media.id == Clip.media_id)
+        query = (select(Clip, Author.name, Media)
+                 .select_from(Clip)
+                 .join(Author, Author.id == Clip.author_id)
+                 .join(Media, Media.id == Clip.media_id))
         if author_id:
             query = query.where(Clip.author_id == author_id)
         if q.strip():
