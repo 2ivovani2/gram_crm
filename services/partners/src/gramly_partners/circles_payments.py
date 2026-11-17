@@ -2,8 +2,8 @@
 from datetime import timedelta
 from decimal import Decimal
 from hashlib import sha256
-from uuid import UUID
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
@@ -13,7 +13,17 @@ from .circles_models import Author, AuthorAccess, ClipAccess, Customer, Order, P
 from .circles_ui import markup
 from .crypto_pay import CryptoPayError, decimal_value
 from .models import utcnow
-from .payments import _claim, _defer, _invoice_markup, _receipt, enabled, enqueue, payment_time, provider_ready, usd
+from .payments import (
+    _claim,
+    _defer,
+    _invoice_markup,
+    _receipt,
+    enabled,
+    enqueue,
+    payment_time,
+    provider_ready,
+    usd,
+)
 from .telegram import TelegramError
 
 PREFIX = "gramlypartners:circles:"

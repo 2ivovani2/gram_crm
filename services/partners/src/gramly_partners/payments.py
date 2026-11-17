@@ -773,7 +773,8 @@ async def tick(sessions: async_sessionmaker[AsyncSession], settings: Settings,
     async with httpx.AsyncClient() as client:
         crypto = CryptoPay(client, settings.crypto_pay_api_token, settings.crypto_pay_api_base_url)
         # Rotate bounded work classes without letting a continuously replenished invoice lane starve payouts.
-        from .circles_payments import stars_invoice_step, step as circles_step
+        from .circles_payments import stars_invoice_step
+        from .circles_payments import step as circles_step
 
         lane = next(_LANES)
         steps = [lambda: _crypto_event_step(sessions, settings, crypto, keyring),

@@ -22,6 +22,7 @@ from gramly_partners.circles_models import (
     Task,
     TaskClaim,
 )
+from gramly_partners.circles_ui import EMOJI
 from gramly_partners.crypto import TokenKeyring
 from gramly_partners.models import Media, Outbox, utcnow
 from gramly_partners.telegram import TelegramError
@@ -354,9 +355,26 @@ async def test_admin_author_upload_publication_and_search(app, monkeypatch):
                   "photo_id": image.json()["id"], "telegram_username": "AuthorName", "price_cents": 500}
         rejected = await client.put(author_url, headers={**headers, "Idempotency-Key": "author-photo-1"}, json=fields)
         assert rejected.status_code == 422
+        emoji_id, fallback = EMOJI["shop"]
+        teaser = f"Short\n{fallback}"
+        spans = {"teaser": [
+            {"type": "bold", "offset": 0, "length": 5},
+            {"type": "custom_emoji", "offset": 6, "length": len(fallback.encode("utf-16-le")) // 2,
+             "custom_emoji_id": emoji_id},
+        ]}
         saved = await client.put(author_url, headers={**headers, "Idempotency-Key": "author-photo-2"},
-                                 json={**fields, "resale_allowed": True})
+                                 json={**fields, "resale_allowed": True, "teaser": teaser, "rich_text": spans,
+                                       "stars_price": 39, "rub_price_cents": 10900})
         assert saved.status_code == 200 and saved.json()["photo_url"], saved.text
+        assert saved.json()["rich_text"] == spans and saved.json()["stars_price"] == 39
+        assert saved.json()["rub_price_cents"] == 10900
+        settings.circles_direct_sales = True
+        await tap(sessions, settings, keyring, 382, f"author:{author.json()['id']}")
+        async with sessions() as session:
+            payload = await session.scalar(select(Outbox.payload_ciphertext).where(Outbox.method == "sendPhoto"))
+            caption = json.loads(keyring.decrypt(payload))["caption"]
+        assert f'<b>Short</b>\n<tg-emoji emoji-id="{emoji_id}">{fallback}</tg-emoji>' in caption
+        assert "Full" not in caption and "AuthorName" not in caption
         listing = await client.get(f"{root}/circles/clips", headers=headers,
                                    params={"status": "published", "processing": "legacy", "q": "Author"})
         assert listing.status_code == 200, listing.text

@@ -4,12 +4,12 @@ from urllib.parse import parse_qs, urlsplit
 
 import pytest
 from sqlalchemy import func, select
+from test_circles import catalog, context, tap
 
 from gramly_partners import circles_bot, circles_payments, worker
 from gramly_partners.circles_models import Author, AuthorAccess, Clip, ClipAccess, Customer, Order, Pack
 from gramly_partners.models import InboxEvent, Outbox, utcnow
 from gramly_partners.payment_models import PaymentReceipt
-from test_circles import catalog, context, tap
 
 pytestmark = pytest.mark.asyncio
 

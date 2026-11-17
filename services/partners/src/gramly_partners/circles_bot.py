@@ -25,7 +25,7 @@ from .circles_models import (
     TaskClaim,
 )
 from .circles_screen import IN_PROGRESS, enqueue_screen, version_markup
-from .circles_text import render_text
+from .circles_text import render_text, render_value
 from .circles_ui import (
     LEGAL_DOCUMENTS,
     MENU_ACTIONS,
@@ -212,6 +212,18 @@ def public_copy(value):
     return PUBLIC_CONTACT.sub("", value).strip()
 
 
+def snapshot_title(row, field, default):
+    source = getattr(row, field)
+    title = public_copy(source) or default
+    spans = (row.rich_text or {}).get(field) if title == source else None
+    return {"title": title, **({"title_spans": spans} if spans else {})}
+
+
+def formatted_title(snapshot):
+    title = public_copy(snapshot["title"])
+    return render_value(title or "Кружок", snapshot.get("title_spans", []) if title == snapshot["title"] else [])
+
+
 def purchase_label(order):
     return order.purchase["title"] if order.purchase else f"{order.units} {KINDS[order.kind]}"
 
@@ -232,14 +244,15 @@ async def sale_offer(session, kind, ident, *, stars=False):
     price = product.stars_price if stars else product.price_cents
     if not price:
         return None
-    query = select(Clip.id, Clip.title).join(Author).where(Clip.author_id == author.id, *visible())
+    query = select(Clip).join(Author).where(Clip.author_id == author.id, *visible())
     if clip:
         query = query.where(Clip.id == clip.id)
-    clips = [{"id": clip_id, "title": title} for clip_id, title in
-             (await session.execute(query.order_by(Clip.id).limit(1001))).all()]
+    clips = [{"id": item.id, **snapshot_title(item, "title", "Кружок")} for item in
+             await session.scalars(query.order_by(Clip.id).limit(1001))]
     if not 0 < len(clips) <= 1000:
         return None
-    return price, {"title": public_copy(clip.title if clip else author.name) or "Покупка", "author_id": author.id, "clips": clips}
+    return price, {**snapshot_title(clip or author, "title" if clip else "name", "Покупка"),
+                   "author_id": author.id, "clips": clips}
 
 
 def offer_revision(price, purchase, *, stars=False):
@@ -283,14 +296,14 @@ async def show_offer(session, keyring, user, kind, ident, *, note="", page=0, st
     if kind == "author":
         clips = purchase["clips"]
         page = min(page, (len(clips) - 1) // PAGE)
-        titles = [f"• {escape(public_copy(item['title']) or 'Кружок')}" for item in clips[page * PAGE:(page + 1) * PAGE]]
+        titles = [f"• {formatted_title(item)}" for item in clips[page * PAGE:(page + 1) * PAGE]]
         detail += f" · кружков: {len(clips)}\n\n" + "\n".join(titles)
         rows.extend(pager(f"offer:author:{ident}", page, len(clips) - page * PAGE))
     if stars:
         detail += "\n\nНажимая «Оплата Stars», вы принимаете условия покупки."
         rows.append([("Поддержка по оплате", f"support:{kind}")])
     send(session, keyring, user.telegram_id,
-         f"{escape(note)}\n<b>{escape(purchase['title'])}</b>\n{detail}\n\n{legal_document_links()}".lstrip(),
+         f"{escape(note)}\n<b>{formatted_title(purchase)}</b>\n{detail}\n\n{legal_document_links()}".lstrip(),
          [[("Оплата Stars" if stars else "Согласен с условиями · Оплатить",
             f"pay:{kind}:{ident}:{offer_revision(price, purchase, stars=stars)}", "shop", "success")], *rows])
 
@@ -534,7 +547,8 @@ async def list_screen(session, keyring, user, action, page):
             state = {"paid": "Оплачен", "expired": "Истёк", "cancelled": "Отменён",
                      "pending": "Ожидает оплаты", "queued": "Счёт готовится", "refunded": "Возврат"}.get(status, "На проверке")
             amount = item.stars_amount if stars else item.price_cents
-            lines.append(f"{escape(purchase_label(item))} · {price_label(amount, stars=stars)} · {state}")
+            label = formatted_title(item.purchase) if item.purchase else escape(purchase_label(item))
+            lines.append(f"{label} · {price_label(amount, stars=stars)} · {state}")
             if item.status == "paid" and item.purchase:
                 rows.append([(item.purchase["title"][:52], f"bought:{item.id}")])
         else:
@@ -811,7 +825,7 @@ async def list_bundle(session, keyring, user, order, page):
     rows = [[(item["title"][:52], f"clip:{item['id']}")] for item in clips[page * PAGE:(page + 1) * PAGE]]
     rows.extend(pager(f"bought:{order.id}", page, max(0, len(clips) - page * PAGE)))
     rows.append([("Анкета и контакт", f"author:{order.target_id}")])
-    send(session, keyring, user.telegram_id, f"<b>{escape(purchase_label(order))}</b> · куплено кружков: {len(clips)}",
+    send(session, keyring, user.telegram_id, f"<b>{formatted_title(order.purchase)}</b> · куплено кружков: {len(clips)}",
          rows)
 
 
