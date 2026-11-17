@@ -181,7 +181,8 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
             pass
 
     monkeypatch.setattr(owner_bot, "session_factory", Database)
-    monkeypatch.setattr(owner_bot, "owner_from_telegram", AsyncMock(return_value=owner))
+    load_owner = AsyncMock(return_value=owner)
+    monkeypatch.setattr(owner_bot, "owner_from_telegram", load_owner)
     monkeypatch.setattr(
         owner_bot, "check_required_membership", AsyncMock(return_value=SimpleNamespace(allowed=True))
     )
@@ -276,7 +277,7 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
 
     await send_text("/privacy")
     assert storage.redis.values == {}
-    cast(AsyncMock, owner_bot.owner_from_telegram).assert_not_awaited()
+    load_owner.assert_not_awaited()
     policy_url = "https://gramly.tech/privacy/"
 
     def has_policy_link(message: Message) -> bool:

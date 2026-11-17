@@ -214,7 +214,7 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
   const textField = (name: string, label: string, limit: number, rows?: number) =>
     <CirclesRichField name={name} label={label} initial={String(row?.[name] ?? "")} rows={rows} limit={limit}
       formatting={(row?.rich_text as Record<string, CircleSpan[]> | undefined)?.[name]}
-      catalog={emojis.data} dirty={setDirty} />;
+      catalog={emojis.data ?? undefined} dirty={setDirty} />;
   const prices = canPrice && kind !== "tasks" && <>
     <label>Цена Crypto Pay, USD <input name="usd_price" inputMode="decimal"
       defaultValue={row?.price_cents ? (Number(row.price_cents) / 100).toFixed(2) : ""} /></label>
@@ -502,7 +502,7 @@ function Notices({writable, setDirty}: {writable: boolean; setDirty: (value: boo
         <option value="3">Каждые 3 часа · 10:00, 13:00, 16:00, 19:00</option>
       </select></label>
       <CirclesRichField name="message" label="Текст уведомления" rows={5} initial={policy.message}
-        formatting={policy.rich_text?.message} catalog={emojis.data} limit={500} dirty={setDirty} />
+        formatting={policy.rich_text?.message} catalog={emojis.data ?? undefined} limit={500} dirty={setDirty} />
       {emojis.error && <ErrorNotice error={emojis.error} retry={emojis.reload} />}
       {writable && <Button type="submit">Сохранить</Button>}
     </fieldset>
