@@ -79,14 +79,6 @@ async def test_stars_settle_each_purchase_once(app, kind, amount):
     await handle(checkout("wrong-buyer", actor=302), 1)
     await handle(checkout("wrong-total", total=amount + 1), 2)
     await handle(checkout("wrong-realm"), 3, "live")
-    async with sessions() as session, session.begin():
-        product = await session.get({"views": Pack, "clip": Clip, "author": Author}[kind],
-                                    {"views": pack, "clip": clip, "author": author}[kind])
-        product.stars_price = amount + 1
-    await handle(checkout("old-price"), 10)
-    async with sessions() as session, session.begin():
-        product = await session.get(type(product), product.id)
-        product.stars_price = amount
     await handle(checkout("approved"), 4)
     await handle(checkout("second"), 5)
     settings.circles_stars_checkout_enabled = False
@@ -100,7 +92,7 @@ async def test_stars_settle_each_purchase_once(app, kind, amount):
         assert order.last_error_code == "stars_payment_needs_review"
         rows = list(await session.scalars(select(Outbox).order_by(Outbox.id)))
         answers = [json.loads(keys.decrypt(row.payload_ciphertext)) for row in rows if row.method == "answerPreCheckoutQuery"]
-        assert [answer["ok"] for answer in answers] == [False, False, False, False, True, False]
+        assert [answer["ok"] for answer in answers] == [False, False, False, True, False]
         texts = [json.loads(keys.decrypt(row.payload_ciphertext))["text"] for row in rows if row.method == "sendMessage"]
         assert sum(text.startswith("Оплачено.") for text in texts) == 1
         assert (await session.scalar(select(Customer.views))) == (10 if kind == "views" else 0)
@@ -133,3 +125,33 @@ async def test_stars_reject_old_quote_and_support_opens_telegram_draft(app):
     url = urlsplit(next(button["url"] for button in buttons if button["text"] == "Вопрос по СБП"))
     assert (url.scheme, url.netloc, url.path) == ("https", "t.me", "/gramlysup")
     assert "(10)" in parse_qs(url.query)["text"][0]
+
+
+async def test_stars_cutover_and_reopen_after_a_catalog_price_change(app):
+    sessions, settings, keys, _, _, pack = await setup_stars(app)
+    buyer = 301
+    settings.circles_stars_checkout_enabled = False
+    await tap(sessions, settings, keys, buyer, f"buy:{pack}:{circles_bot.pack_attempt(750)}")
+    settings.circles_stars_checkout_enabled = True
+    assert await circles_payments.step(sessions, settings, object(), keys)
+    async with sessions() as session:
+        assert await session.scalar(select(Order.status)) == "cancelled"
+
+    await tap(sessions, settings, keys, buyer, f"buy:{pack}:{circles_bot.pack_attempt(35, stars=True)}")
+    telegram = Telegram()
+    assert await circles_payments.stars_invoice_step(sessions, settings, telegram, keys)
+    async with sessions() as session, session.begin():
+        (await session.get(Pack, pack)).stars_price = 40
+    async with sessions() as session, session.begin():
+        query = {"id": "stale", "invoice_payload": telegram.payload["payload"], "from": {"id": buyer},
+                 "currency": "XTR", "total_amount": 35}
+        await circles_payments.process_stars_update(session, settings, keys, {"pre_checkout_query": query},
+                                                   bot_id=None, ingress_is_test=True)
+    await tap(sessions, settings, keys, buyer, f"buy:{pack}:{circles_bot.pack_attempt(40, stars=True)}")
+    async with sessions() as session:
+        rows = list((await session.execute(select(Order.stars_amount, Order.status)
+                                          .where(Order.provider == "telegram_stars")
+                                          .order_by(Order.created_at))).all())
+        answer = await session.scalar(select(Outbox).where(Outbox.method == "answerPreCheckoutQuery"))
+        assert rows == [(35, "cancelled"), (40, "queued")]
+        assert json.loads(keys.decrypt(answer.payload_ciphertext))["ok"] is False

@@ -111,7 +111,8 @@ async def step(sessions, settings, crypto, keyring):
                 checkout = settings.circles_direct_checkout_enabled and (direct or order.kind == "views")
             else:
                 checkout = settings.circles_checkout_enabled and not direct
-            if not settings.circles_enabled or not checkout or not enabled(settings, "crypto_pay"):
+            if (not settings.circles_enabled or not checkout or settings.circles_stars_checkout_enabled
+                    or not enabled(settings, "crypto_pay")):
                 order.status = "cancelled"
                 order.lease_token = order.lease_until = None
                 return True
@@ -271,8 +272,10 @@ async def process_stars_update(session, settings, keyring, update, *, bot_id, in
         if not isinstance(query_id, str) or not 0 < len(query_id) <= 128:
             return True
         accepted = (valid and stars_enabled(settings) and order.status == "pending"
-                    and order.expires_at > utcnow() and order.checkout_query_id in (None, query_id)
-                    and await stars_quote_current(session, order))
+                    and order.expires_at > utcnow() and order.checkout_query_id in (None, query_id))
+        if accepted and order.checkout_query_id is None and not await stars_quote_current(session, order):
+            order.status, order.last_error_code = "cancelled", "stars_quote_changed"
+            accepted = False
         response = {"pre_checkout_query_id": query_id, "ok": bool(accepted)}
         if accepted:
             order.checkout_query_id = query_id
