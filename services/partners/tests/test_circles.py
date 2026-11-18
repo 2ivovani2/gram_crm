@@ -93,8 +93,9 @@ async def test_native_menu_and_storefront_screens(app):
             assert menu["callback_data"].partition("~")[0] == "circles:menu"
         assert shop["reply_markup"]["inline_keyboard"][-2][0]["style"] == "primary"
         assert "Женские" in filtered["text"] and "Я — бот «Кружочки»" in home["text"]
-        assert feed["_circles_screen"]["input_id"] is None
-        assert all(row.method != "deleteMessage" for row in rows)
+        cleanup = [json.loads(keyring.decrypt(row.payload_ciphertext))["message_id"]
+                   for row in rows if row.method == "deleteMessage"]
+        assert cleanup == [17] * 6
 
 
 async def test_legal_documents_are_accessible_in_storefront(app):
@@ -566,8 +567,9 @@ async def test_active_screen_removes_replaced_messages_and_preserves_access(app,
         calls.append((method, payload))
         if payload.get("reply_markup", {}).get("remove_keyboard") and errors.pop("remove_keyboard", False):
             raise TelegramError("telegram_transport", ambiguous=True)
-        if method in errors:
-            raise TelegramError(errors.pop(method))
+        error = errors.pop((method, payload.get("message_id")), None) or errors.pop(method, None)
+        if error:
+            raise TelegramError(error)
         if method in {"sendMessage", "sendPhoto", "sendVideoNote"}:
             current_id += 1
             return {"message_id": current_id}
@@ -601,12 +603,18 @@ async def test_active_screen_removes_replaced_messages_and_preserves_access(app,
     def deletions():
         return [payload["message_id"] for method, payload in calls if method == "deleteMessage"]
 
+    await tap(sessions, settings, keyring, 601, text="Обычное сообщение", message_id=8)
+    await drain()
+    assert [method for method, _ in calls] == ["deleteMessage"]
+    assert (await screen()).get("message_id") is None
+
     await tap(sessions, settings, keyring, 601, message_id=9)
     await drain()
     welcome = await screen()
-    assert calls[0][1]["reply_markup"]["inline_keyboard"] and deletions() == []
+    welcome_payload = next(payload for method, payload in calls if method == "sendMessage")
+    assert welcome_payload["reply_markup"]["inline_keyboard"] and deletions() == [8, 9]
     assert welcome["kind"] == "text" and welcome["reply_keyboard_removed"] and not keyboard_removals()
-    shortcut = calls[0][1]["reply_markup"]["inline_keyboard"][-1][0]
+    shortcut = welcome_payload["reply_markup"]["inline_keyboard"][-1][0]
     assert shortcut["callback_data"] == f"circles:purchases:0~{welcome['version']}"
     await legacy_screen(601, welcome)
 
@@ -614,7 +622,7 @@ async def test_active_screen_removes_replaced_messages_and_preserves_access(app,
     await drain()
     feed = await screen()
     assert feed["reply_keyboard_removed"] and len(keyboard_removals()) == 1
-    assert deletions() == [welcome["message_id"], 10, feed["message_id"] + 1]
+    assert deletions() == [8, 9, 10, welcome["message_id"], feed["message_id"] + 1]
     await tap(sessions, settings, keyring, 601, f"filter:female~{feed['version']}", message_id=feed["message_id"])
     await drain()
     filtered = await screen()
@@ -661,9 +669,10 @@ async def test_active_screen_removes_replaced_messages_and_preserves_access(app,
     await tap(sessions, settings, keyring, 601, text="Профиль", message_id=12)
     await drain()
     profile = await screen()
-    assert photo["message_id"] in deletions() and 12 not in deletions()
+    assert photo["message_id"] in deletions() and 12 in deletions()
 
-    errors.update(editMessageText="edit_target_missing", deleteMessage="telegram_rejected")
+    errors["editMessageText"] = "edit_target_missing"
+    errors["deleteMessage", profile["message_id"]] = "telegram_rejected"
     await tap(sessions, settings, keyring, 601, text="/catalog", message_id=13)
     await drain()
     assert (await screen())["message_id"] != profile["message_id"]
@@ -679,9 +688,32 @@ async def test_active_screen_removes_replaced_messages_and_preserves_access(app,
     await tap(sessions, settings, keyring, 601, text="Обычное сообщение", message_id=14)
     await drain()
     assert await screen() == active
-    assert not {9, 11, 12, 13, 14, receipt_id}.intersection(deletions())
+    assert {9, 11, 12, 13, 14}.issubset(deletions()) and receipt_id not in deletions()
     assert deletions().count(first["message_id"]) == deletions().count(second["message_id"]) == 1
     assert len(keyboard_removals()) == 1
+
+    async with sessions() as session, session.begin():
+        await circles_bot.handle(session, settings, keyring, SimpleNamespace(created_at=utcnow()), {"message": {
+            "chat": {"type": "private", "id": 601}, "from": {"id": 601}, "message_id": 15,
+            "photo": [{"file_id": "fixture"}],
+        }})
+    await drain()
+    assert (await screen()) == active and 15 in deletions()
+
+    previous = await screen()
+    errors["sendMessage"] = "telegram_forbidden"
+    await tap(sessions, settings, keyring, 601, text="/start@CirclesBot", message_id=16)
+    await drain()
+    assert (await screen())["message_id"] == previous["message_id"]
+    assert previous["message_id"] not in deletions() and 16 in deletions()
+
+    offset = len(calls)
+    await tap(sessions, settings, keyring, 601, text="/start@CirclesBot", message_id=17)
+    await drain()
+    assert (await screen())["message_id"] != previous["message_id"]
+    assert [(method, payload.get("message_id")) for method, payload in calls[offset:]] == [
+        ("deleteMessage", 17), ("sendMessage", None), ("deleteMessage", previous["message_id"]),
+    ]
 
     await legacy_screen(602, {"message_id": 89})
     errors["remove_keyboard"] = True
