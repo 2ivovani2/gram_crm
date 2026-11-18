@@ -1,4 +1,6 @@
 import React, { useId, useRef, useState } from "react";
+import { adminApi } from "./api";
+import { EmojiArt } from "./editor/rich-text";
 import { Button } from "@santi020k/lumen-react";
 
 export type CircleSpan = {
@@ -8,6 +10,9 @@ export type CircleSpan = {
   custom_emoji_id?: string;
 };
 export type CircleEmoji = { role: string; id: string; fallback: string };
+
+type EmojiPack = { title: string; items: { id: string; emoji: string; format: string }[] };
+let lastPack: { link: string; pack: EmojiPack } | null = null;
 
 const emojiNames: Record<string, string> = {
   watch: "Смотреть", authors: "Анкета", profile: "Профиль", feed: "Лента", tasks: "Задание",
@@ -31,6 +36,21 @@ export function CirclesRichField({ name, label, initial, formatting, catalog, li
   const [value, setValue] = useState(initial);
   const [spans, setSpans] = useState(formatting ?? []);
   const [picker, setPicker] = useState(false);
+  const [link, setLink] = useState(lastPack?.link ?? "");
+  const [pack, setPack] = useState<EmojiPack | null>(lastPack?.pack ?? null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  async function loadPack() {
+    setLoading(true);
+    setError("");
+    try {
+      const next = await adminApi<EmojiPack>(`/editor/emoji-sets?link=${encodeURIComponent(link.trim())}`);
+      setPack(next);
+      lastPack = { link: link.trim(), pack: next };
+    } catch (error) {
+      setError(error instanceof Error ? error.message : "Не удалось загрузить набор");
+    } finally { setLoading(false); }
+  }
   function replace(start: number, end: number, length: number) {
     const delta = length - (end - start);
     return spans.flatMap(span => {
@@ -60,7 +80,7 @@ export function CirclesRichField({ name, label, initial, formatting, catalog, li
     dirty(true);
     field.current.focus();
   }
-  function insert(choice: CircleEmoji) {
+  function insert(choice: { id: string; fallback: string }) {
     if (!field.current || spans.length >= 64) return;
     const { selectionStart: start, selectionEnd: end } = field.current;
     const fallback = choice.fallback;
@@ -88,7 +108,7 @@ export function CirclesRichField({ name, label, initial, formatting, catalog, li
     const node = value.trim().slice(span.offset, span.offset + span.length);
     position = span.offset + span.length;
     return [plain, span.type === "bold" ? <strong key={span.offset}>{node}</strong> :
-      span.type === "italic" ? <em key={span.offset}>{node}</em> : <span key={span.offset}>{node}</span>];
+      span.type === "italic" ? <em key={span.offset}>{node}</em> : <EmojiArt key={span.offset} id={span.custom_emoji_id!} alt={node} scope="admin" />];
   });
   return <div className="circles-rich-field">
     <label htmlFor={id}>{label}</label>
@@ -99,12 +119,28 @@ export function CirclesRichField({ name, label, initial, formatting, catalog, li
       <Button type="button" variant="outline" onClick={() => format("bold")}>Жирный</Button>
       <Button type="button" variant="outline" onClick={() => format("italic")}>Курсив</Button>
       <Button type="button" variant="outline" aria-expanded={picker} aria-controls={id + "-emoji"}
-        disabled={!catalog?.length} onClick={() => setPicker(!picker)}>Премиум-эмодзи</Button>
+        onClick={() => setPicker(!picker)}>Премиум-эмодзи</Button>
     </div>
     {picker && <div id={id + "-emoji"} className="circles-emoji-grid" role="group" aria-label="Премиум-эмодзи"
       onKeyDown={event => { if (event.key === "Escape") { event.stopPropagation(); setPicker(false); field.current?.focus(); } }}>
-      {catalog?.map(item => <Button key={item.role} type="button" variant="outline"
-        aria-label={emojiNames[item.role] ?? item.fallback} onClick={() => insert(item)}>{item.fallback}</Button>)}
+      <label>Ссылка на набор эмодзи
+        <input type="url" value={link} placeholder="https://t.me/addemoji/NewsEmoji"
+          onChange={event => setLink(event.target.value)}
+          onKeyDown={event => { if (event.key === "Enter") { event.preventDefault(); void loadPack(); } }} />
+      </label>
+      <Button type="button" variant="outline" disabled={loading || !link.trim()} onClick={() => void loadPack()}>
+        {loading ? "Загружаем…" : "Загрузить набор"}
+      </Button>
+      {error && <p role="alert">{error}</p>}
+      {pack && <strong>{pack.title}</strong>}
+      <div className="circles-emoji-options">
+        {(pack ? pack.items.map(item => ({ id: item.id, fallback: item.emoji, role: item.emoji })) : catalog ?? []).map(item =>
+          <Button key={item.id} type="button" variant="outline"
+            aria-label={pack ? item.fallback : emojiNames[item.role] ?? item.fallback}
+            onClick={() => insert(item)}>
+            <EmojiArt id={item.id} alt={item.fallback} scope="admin" />
+          </Button>)}
+      </div>
     </div>}
     {normalized.length > 0 && <div className="circles-rich-preview" aria-label="Предпросмотр">
       {preview}{value.trim().slice(position)}

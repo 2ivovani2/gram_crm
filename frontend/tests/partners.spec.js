@@ -746,3 +746,37 @@ test("Кружочки keeps the author form across a permission denial and reau
   expect(attempts).toHaveLength(2);
   expect(attempts[1]).toEqual(attempts[0]);
 });
+
+test("Кружочки loads a linked emoji pack and saves its Telegram ID", async ({ page }) => {
+  let saved;
+  await page.route("**/api/admin/v1/**", async route => {
+    const req = route.request();
+    const url = new URL(req.url());
+    const path = url.pathname;
+    if (path.endsWith("/session")) return route.fulfill({json: {username:"fixture",
+      permissions:["content.view","content.edit"],circles_enabled:true,ledger_mode:"test"}});
+    if (path.endsWith("/editor/emoji-sets")) {
+      expect(url.searchParams.get("link")).toBe("https://t.me/addemoji/NewsEmoji");
+      return route.fulfill({json:{title:"Новостной набор",items:[{id:"123456789",emoji:"😀",format:"webp"}]}});
+    }
+    if (path.includes("/editor/emoji/")) return route.fulfill({contentType:"image/png",
+      body:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO/a5z8AAAAASUVORK5CYII=","base64")});
+    if (path.endsWith("/circles/emoji")) return route.fulfill({json:[]});
+    if (path.endsWith("/circles/notifications")) {
+      if (req.method()==="PUT") saved=req.postDataJSON();
+      return route.fulfill({json:saved??{enabled:false,interval_hours:4,message:"Текст"}});
+    }
+    return route.fulfill({json:{items:[],page:1,has_more:false}});
+  });
+  await page.goto(`${origin}/admin.html`);
+  await page.getByRole("navigation",{name:"Разделы администрирования"}).getByRole("button",{name:/^Кружочки/}).click();
+  await page.getByRole("navigation",{name:"Разделы магазина"}).getByRole("button",{name:"Уведомления",exact:true}).click();
+  await page.getByRole("button",{name:"Премиум-эмодзи",exact:true}).click();
+  await page.getByLabel("Ссылка на набор эмодзи").fill("https://t.me/addemoji/NewsEmoji");
+  await page.getByRole("button",{name:"Загрузить набор",exact:true}).click();
+  await expect(page.getByText("Новостной набор",{exact:true})).toBeVisible();
+  await expect(page.getByRole("group",{name:"Премиум-эмодзи"}).getByRole("img",{name:"😀"}).first()).toBeVisible();
+  await page.getByRole("button",{name:"😀",exact:true}).click();
+  await page.getByRole("button",{name:"Сохранить",exact:true}).click();
+  await expect.poll(()=>saved?.rich_text.message[0]?.custom_emoji_id).toBe("123456789");
+});

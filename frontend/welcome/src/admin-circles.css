@@ -155,3 +155,27 @@
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
+
+
+.circles-rich-field .circles-emoji-grid {
+  display: grid;
+  grid-template-columns: 1fr;
+  justify-items: start;
+  gap: 8px;
+  max-width: 100%;
+}
+.circles-emoji-options {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  max-height: 18rem;
+  overflow-y: auto;
+}
+.circles-emoji-options button { min-width: 44px; min-height: 44px; }
+.circles-rich-field .telegram-emoji {
+  display: inline-flex;
+  width: 1.5em;
+  height: 1.5em;
+  vertical-align: middle;
+}
+.circles-rich-field .telegram-emoji img { width: 100%; height: 100%; object-fit: contain; }

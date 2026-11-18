@@ -25,10 +25,10 @@ def utf16_boundaries(value):
     return positions
 
 
-def validate_text(spans_by_field, fields):
+def validate_text(spans_by_field, fields, verified_emoji=None):
     if spans_by_field.keys() - fields.keys():
         raise ValueError("Разметка указана для неизвестного поля")
-    fallbacks = dict(EMOJI.values())
+    fallbacks = {**dict(EMOJI.values()), **(verified_emoji or {})}
     result = {}
     for field, spans in spans_by_field.items():
         if len(spans) > 64:
