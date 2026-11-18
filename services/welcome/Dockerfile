@@ -14,6 +14,7 @@ WORKDIR /app
 COPY services/welcome/pyproject.toml ./
 COPY services/welcome/src ./src
 COPY services/welcome/assets ./assets
+COPY services/crm/static/learning/00-hello-intro-v1.mp4 ./assets/learning/
 COPY services/welcome/alembic.ini ./
 COPY services/welcome/alembic ./alembic
 RUN python -m pip install --upgrade "pip>=26.2.1,<27" "setuptools>=84.1.0,<85" \

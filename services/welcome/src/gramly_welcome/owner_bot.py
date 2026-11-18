@@ -138,6 +138,7 @@ from .owner_repository import (
     update_delay,
 )
 from .owner_ui import (
+    START_INTRO_URL,
     OwnerUiMiddleware,
     answer_with_reply_keyboard,
     legal_command,
@@ -714,9 +715,7 @@ async def start(message: Message, owner: Owner, state: FSMContext) -> None:
     if len(command) == 2 and command[1].startswith("ref_"):
         async with session_factory() as session:
             await record_first_touch(session, owner.id, command[1][4:])
-    await show_main_menu(message, owner)
-    if len(command) == 1 and message.chat.type == "private":
-        await show_start_intro(message)
+    await show_main_menu(message, owner, start_intro=len(command) == 1 and message.chat.type == "private")
 
 
 @router.message(legal_command)
@@ -771,7 +770,7 @@ async def guide(callback: CallbackQuery, owner: Owner) -> None:
     await callback.answer()
 
 
-async def show_main_menu(message: Message, owner: Owner) -> None:
+async def show_main_menu(message: Message, owner: Owner, *, start_intro: bool = False) -> None:
     show_view_offer = False
     if get_settings().view_bot_username:
         now = datetime.now(UTC)
@@ -791,6 +790,8 @@ async def show_main_menu(message: Message, owner: Owner) -> None:
                 hello.cross_offer_at = now
                 await session.commit()
     markup = await main_keyboard(show_view_offer=show_view_offer)
+    if start_intro:
+        markup.inline_keyboard.insert(1, [owner_button(text="Смотреть видео", url=START_INTRO_URL)])
     offer = "\n\n<b>Новый сервис · GramlyView</b>\nБесплатная аналитика каналов. Ссылка есть в меню." if show_view_offer else ""
     await answer_with_ui_fallback(
         message,
@@ -800,6 +801,8 @@ async def show_main_menu(message: Message, owner: Owner) -> None:
         f"Выберите следующий шаг:{offer}",
         reply_markup=markup,
     )
+    if start_intro:
+        await show_start_intro(message)
 
 
 @router.callback_query(F.data == "menu:support")

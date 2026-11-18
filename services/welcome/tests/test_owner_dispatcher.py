@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncGenerator
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock
@@ -24,6 +25,7 @@ from aiogram.methods.base import TelegramMethod
 from aiogram.types import (
     CallbackQuery,
     Chat,
+    FSInputFile,
     InlineKeyboardMarkup,
     Message,
     PreCheckoutQuery,
@@ -32,7 +34,7 @@ from aiogram.types import (
     User,
 )
 
-from gramly_welcome import owner_bot
+from gramly_welcome import owner_bot, owner_ui
 from gramly_welcome.bot_ui import BotUiTheme
 from gramly_welcome.content_compiler import CompiledOperation
 from gramly_welcome.content_service import ContentSetupLocked
@@ -72,6 +74,10 @@ class TelegramSession(BaseSession):
     async def make_request(self, bot: Bot, method: TelegramMethod[Any], timeout: int | None = None) -> Any:
         self.calls.append(method)
         if isinstance(method, SendVideo):
+            assert isinstance(method.video, FSInputFile)
+            data = b"".join([chunk async for chunk in method.video.read(bot)])
+            assert data == owner_ui.START_INTRO_PATH.read_bytes()
+            assert data[4:8] == b"ftyp"
             self.next_id += 1
             return SimpleNamespace(message_id=self.next_id)
         if isinstance(method, (SendMessage, EditMessageText)):
@@ -296,12 +302,19 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
     assert has_link(telegram.messages[telegram.next_id], terms_url)
     assert storage.redis.values == {}
     load_owner.assert_not_awaited()
+    asset = Path(__file__).resolve().parents[2] / "crm/static/learning/00-hello-intro-v1.mp4"
+    monkeypatch.setattr(owner_ui, "START_INTRO_PATH", asset)
     await send_text("/start")
     anchor = state()["message_id"]
     assert has_link(telegram.messages[anchor], policy_url)
     assert has_link(telegram.messages[anchor], terms_url)
+    assert has_link(telegram.messages[anchor], owner_ui.START_INTRO_URL)
     intro = [call for call in telegram.calls if isinstance(call, SendVideo)]
-    assert len(intro) == 1 and str(intro[0].video).endswith("/00-hello-intro-v1.mp4")
+    assert len(intro) == 1 and isinstance(intro[0].video, FSInputFile)
+    assert intro[0].video.filename == asset.name
+    sent_menu = next(call for call in telegram.calls if isinstance(call, SendMessage)
+                     and "добро пожаловать в Gramly" in call.text)
+    assert telegram.calls.index(sent_menu) < telegram.calls.index(intro[0])
     intro_id = state()["preview_ids"][0]
     # Aiogram injects `owner`, not `_owner`: this command must not retry forever.
     await send_text("/help")
@@ -309,6 +322,7 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
     assert has_link(telegram.messages[anchor], policy_url)
     assert has_link(telegram.messages[anchor], terms_url)
     await click("menu:home")
+    assert not has_link(telegram.messages[anchor], owner_ui.START_INTRO_URL)
     assert any(isinstance(call, DeleteMessage) and call.message_id == intro_id for call in telegram.calls)
     assert len([call for call in telegram.calls if isinstance(call, SendVideo)]) == 1
     await click("menu:bots")
