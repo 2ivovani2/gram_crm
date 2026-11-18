@@ -19,6 +19,7 @@ from aiogram.client.session.aiohttp import AiohttpSession
 from aiogram.enums import ParseMode
 from aiogram.exceptions import TelegramAPIError
 from aiogram.filters import Command, CommandStart
+from aiogram.filters.command import CommandObject
 from aiogram.fsm.context import FSMContext
 from aiogram.fsm.state import State, StatesGroup
 from aiogram.fsm.storage.redis import RedisStorage
@@ -139,8 +140,9 @@ from .owner_repository import (
 from .owner_ui import (
     OwnerUiMiddleware,
     answer_with_reply_keyboard,
-    privacy_command,
+    legal_command,
     show_owner_ui_page,
+    show_start_intro,
     track_preview,
 )
 from .owner_ui import render_owner_ui as answer_with_ui_fallback
@@ -288,7 +290,7 @@ class OwnerMiddleware(BaseMiddleware):
         event: TelegramObject,
         data: dict[str, Any],
     ) -> Any:
-        if data.get("owner_public_privacy"):
+        if data.get("owner_public_document"):
             return await handler(event, data)
         user = getattr(event, "from_user", None)
         if user is None:
@@ -426,12 +428,16 @@ async def main_keyboard(*, show_view_offer: bool = False) -> InlineKeyboardMarku
                 "Скрыть предложение View", callback_data="menu:hide-view-offer",
                 emoji_key="delete", theme=theme,
             )])
-    rows.append(_privacy_row())
+    rows.extend(_legal_rows())
     return InlineKeyboardMarkup(inline_keyboard=rows)
 
 
-def _privacy_row() -> list[TelegramInlineKeyboardButton]:
-    return [owner_button(text="Политика конфиденциальности", url="https://gramly.tech/privacy/")]
+LEGAL_DOCUMENTS = {"privacy": "Политика конфиденциальности", "terms": "Пользовательское соглашение"}
+
+
+def _legal_rows() -> list[list[TelegramInlineKeyboardButton]]:
+    return [[owner_button(text=title, url=f"https://gramly.tech/{command}/")]
+            for command, title in LEGAL_DOCUMENTS.items()]
 
 
 def _one_button(text: str, callback: str) -> InlineKeyboardMarkup:
@@ -709,13 +715,18 @@ async def start(message: Message, owner: Owner, state: FSMContext) -> None:
         async with session_factory() as session:
             await record_first_touch(session, owner.id, command[1][4:])
     await show_main_menu(message, owner)
+    if len(command) == 1 and message.chat.type == "private":
+        await show_start_intro(message)
 
 
-@router.message(privacy_command)
-async def privacy(message: Message) -> None:
+@router.message(legal_command)
+async def legal_document(message: Message, command: CommandObject) -> None:
+    title = LEGAL_DOCUMENTS[command.command]
     await message.answer(
-        "Политика конфиденциальности Gramly Hello",
-        reply_markup=InlineKeyboardMarkup(inline_keyboard=[_privacy_row()]),
+        f"{title} Gramly Hello",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[
+            [owner_button(text=title, url=f"https://gramly.tech/{command.command}/")],
+        ]),
     )
 
 
@@ -729,7 +740,7 @@ async def help_command(message: Message, owner: Owner) -> None:
             inline_keyboard=[
                 [owner_button(text="Видеообучение", web_app=WebAppInfo(url=f"{settings.mini_app_url}?section=learning"), emoji_key="guide", style="primary")],
                 [owner_button(text="Написать в поддержку", url="https://t.me/gramlymanager", emoji_key="help")],
-                _privacy_row(),
+                *_legal_rows(),
                 _home_row(),
             ]
         ),
@@ -784,8 +795,8 @@ async def show_main_menu(message: Message, owner: Owner) -> None:
     await answer_with_ui_fallback(
         message,
         f"🏠 <b>{_owner_display_name(owner)}, добро пожаловать в Gramly</b>\n\n"
-        "Здесь вы подключаете бота и канал, создаёте личное приветствие и следите за "
-        "доставкой. Основная настройка открывается в Mini App.\n\n"
+        "Приветка — личное сообщение от вашего бота для нового подписчика Telegram. "
+        "Подключите бота и канал, напишите сообщение и запустите сценарий.\n\n"
         f"Выберите следующий шаг:{offer}",
         reply_markup=markup,
     )
@@ -800,7 +811,7 @@ async def support_menu(callback: CallbackQuery) -> None:
         "Не отправляйте токены, пароли и коды входа.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [owner_button(text="Написать в поддержку", url="https://t.me/gramlymanager", emoji_key="help")],
-            _privacy_row(),
+            *_legal_rows(),
             _home_row(),
         ]))
     await callback.answer()

@@ -9,6 +9,7 @@ urlpatterns = [
     # Landing page (gramly.tech)
     path("", LandingView.as_view(), name="landing"),
     path("privacy/", TemplateView.as_view(template_name="hello_privacy.html"), name="hello-privacy"),
+    path("terms/", TemplateView.as_view(template_name="hello_terms.html"), name="hello-terms"),
     # Django admin (superuser/backup tool only)
     path("django-admin/", admin.site.urls),
     # Telegram webhook

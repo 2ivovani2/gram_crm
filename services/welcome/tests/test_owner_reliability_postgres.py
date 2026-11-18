@@ -89,6 +89,34 @@ async def seed(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("video_available", [True, False])
+async def test_start_intro_never_repeats_the_committed_menu(
+    store: async_sessionmaker[db.ApplicationSession], video_available: bool,
+) -> None:
+    await seed(store, anchor=None)
+    async with store() as session, session.begin():
+        row = await session.get(OwnerReply, 333)
+        assert row
+        row.payload = {**row.payload, "start_intro": True}
+    bot = AsyncMock()
+    bot.send_message.return_value = SimpleNamespace(message_id=45)
+    bot.send_video.return_value = SimpleNamespace(message_id=46)
+    if not video_available:
+        bot.send_video.side_effect = TimeoutError()
+    assert await owner_reply.deliver_next_reply(bot)
+    assert not await owner_reply.deliver_next_reply(bot)
+    bot.send_message.assert_awaited_once()
+    bot.send_video.assert_awaited_once()
+    async with store() as session:
+        row = await session.get(OwnerReply, 333)
+        state = await session.get(OwnerControlState, 333)
+        assert row and row.status == "delivered" and state
+        ui = json.loads(state.storage["ui"])
+        assert ui["message_id"] == 45
+        assert ui.get("preview_ids", []) == ([46] if video_available else [])
+
+
+@pytest.mark.asyncio
 async def test_atomic_action_receipt_and_replay(
     store: async_sessionmaker[db.ApplicationSession], monkeypatch: pytest.MonkeyPatch
 ) -> None:

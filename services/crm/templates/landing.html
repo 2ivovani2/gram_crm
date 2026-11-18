@@ -82,7 +82,7 @@
     <div class="g-footer-links"><p>Ещё у Gramly есть {% if view_bot_username %}<a href="https://t.me/{{ view_bot_username }}?start=from_landing" target="_blank" rel="noopener noreferrer">View — аналитика каналов в Telegram</a>{% else %}View — аналитика каналов в Telegram{% endif %}.</p><a href="https://t.me/gramlymanager" target="_blank" rel="noopener noreferrer">Поддержка</a></div>
   </div></section>
 </main>
-<footer class="g-footer"><div class="g-wrap"><a class="g-brand" href="#top">gramly</a><a class="g-privacy-link" href="{% url 'hello-privacy' %}">Политика конфиденциальности</a><p>© {% now "Y" %} Gramly</p></div></footer>
+<footer class="g-footer"><div class="g-wrap"><a class="g-brand" href="#top">gramly</a><a class="g-privacy-link" href="{% url 'hello-privacy' %}">Политика конфиденциальности</a><a class="g-privacy-link" href="{% url 'hello-terms' %}">Пользовательское соглашение</a><p>© {% now "Y" %} Gramly</p></div></footer>
 <script type="module" src="{% static 'dist/assets/landing.js' %}"></script>
 </body>
 </html>
