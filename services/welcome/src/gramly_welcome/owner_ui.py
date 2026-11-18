@@ -16,6 +16,7 @@ import uuid
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
 from html.parser import HTMLParser
+from pathlib import Path
 from typing import Any, cast
 
 from aiogram import BaseMiddleware, Bot
@@ -24,6 +25,7 @@ from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command
 from aiogram.types import (
     CallbackQuery,
+    FSInputFile,
     InlineKeyboardMarkup,
     Message,
     ReplyKeyboardMarkup,
@@ -46,6 +48,7 @@ from .owner_actions import current_action, stage_screen
 
 legal_command = Command("privacy", "terms")
 START_INTRO_URL = "https://gramly.tech/static/learning/00-hello-intro-v1.mp4"
+START_INTRO_PATH = Path("/app/assets/learning") / START_INTRO_URL.rsplit("/", 1)[-1]
 
 logger = logging.getLogger(__name__)
 _current: ContextVar[OwnerUiSession | None] = ContextVar("owner_ui", default=None)
@@ -413,12 +416,14 @@ async def track_preview(message_ids: tuple[int, ...]) -> None:
 async def send_start_intro(bot: Bot, chat_id: int) -> int | None:
     try:
         sent = await bot.send_video(
-            chat_id, START_INTRO_URL, caption="Что такое Gramly Hello и как работают приветки",
-            supports_streaming=True, request_timeout=5,
+            chat_id, FSInputFile(START_INTRO_PATH),
+            caption="Что такое Gramly Hello и как работают приветки",
+            supports_streaming=True, request_timeout=12,
         )
-    except (TelegramAPIError, TimeoutError):
-        logger.warning("Could not send owner start video")
+    except (TelegramAPIError, OSError) as exc:
+        logger.warning("Could not send owner start video (%s)", type(exc).__name__)
         return None
+    logger.info("Owner start video delivered")
     return sent.message_id
 
 

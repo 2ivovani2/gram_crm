@@ -89,9 +89,9 @@ async def seed(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("video_available", [True, False])
+@pytest.mark.parametrize("video_error", [None, TimeoutError(), FileNotFoundError()])
 async def test_start_intro_never_repeats_the_committed_menu(
-    store: async_sessionmaker[db.ApplicationSession], video_available: bool,
+    store: async_sessionmaker[db.ApplicationSession], video_error: OSError | None,
 ) -> None:
     await seed(store, anchor=None)
     async with store() as session, session.begin():
@@ -101,8 +101,7 @@ async def test_start_intro_never_repeats_the_committed_menu(
     bot = AsyncMock()
     bot.send_message.return_value = SimpleNamespace(message_id=45)
     bot.send_video.return_value = SimpleNamespace(message_id=46)
-    if not video_available:
-        bot.send_video.side_effect = TimeoutError()
+    bot.send_video.side_effect = video_error
     assert await owner_reply.deliver_next_reply(bot)
     assert not await owner_reply.deliver_next_reply(bot)
     bot.send_message.assert_awaited_once()
@@ -113,7 +112,7 @@ async def test_start_intro_never_repeats_the_committed_menu(
         assert row and row.status == "delivered" and state
         ui = json.loads(state.storage["ui"])
         assert ui["message_id"] == 45
-        assert ui.get("preview_ids", []) == ([46] if video_available else [])
+        assert ui.get("preview_ids", []) == ([46] if video_error is None else [])
 
 
 @pytest.mark.asyncio
