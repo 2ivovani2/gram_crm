@@ -143,6 +143,8 @@ def resource_permission(path: str, method: str) -> str | None:
             return "analytics.view"
         if section == "packs" and method != "GET":
             return "pricing.manage"
+        if section == "emoji" and method == "GET":
+            return "content.view"
         if section in {"authors", "clips", "packs", "tasks", "notifications"}:
             return "content.view" if method == "GET" else "content.edit"
         raise HTTPException(403, "Административное действие недоступно")
