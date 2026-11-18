@@ -10,6 +10,7 @@ import socket
 from datetime import UTC, datetime, timedelta
 from time import monotonic
 
+from aiogram.fsm.storage.redis import RedisStorage
 from prometheus_client import start_http_server
 from sqlalchemy import BigInteger, and_, cast, exists, func, or_, select, text, update
 from sqlalchemy.orm import aliased
@@ -28,7 +29,7 @@ from ..metrics import (
 )
 from ..models import Channel, ChannelApprovalBatch, InboxEvent, InboxSource, ManagedBot, OwnerReply
 from ..owner_actions import run_owner_action
-from ..owner_bot import interface_bot
+from ..owner_bot import interface_bot, interface_dispatcher
 from ..owner_reply import deliver_next_reply
 from ..repository import finish_inbox_event, retry_inbox_event
 from .health import WorkerHealth
@@ -209,6 +210,8 @@ async def serve() -> None:
     if not get_settings().separate_owner_worker:
         raise RuntimeError("Owner workers require WELCOME_SEPARATE_OWNER_WORKER=true")
     owner_engine()  # Refuse a pooled transaction path before starting consumers.
+    storage = interface_dispatcher().storage
+    assert isinstance(storage, RedisStorage)
     stopping = asyncio.Event()
     loop = asyncio.get_running_loop()
     for sig in (signal.SIGINT, signal.SIGTERM):
@@ -263,7 +266,7 @@ async def serve() -> None:
             OWNER_HEARTBEAT.labels("reply" if replies else "action", str(index)).set_to_current_time()
             try:
                 if replies:
-                    worked = await deliver_next_reply(interface_bot())
+                    worked = await deliver_next_reply(interface_bot(), video_cache=storage.redis)
                 else:
                     event = await claim_owner_event(worker_id)
                     worked = event is not None

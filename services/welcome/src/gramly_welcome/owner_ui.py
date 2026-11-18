@@ -14,9 +14,11 @@ import logging
 import re
 import uuid
 from collections.abc import Awaitable, Callable
+from contextlib import suppress
 from contextvars import ContextVar
 from html.parser import HTMLParser
 from pathlib import Path
+from time import monotonic
 from typing import Any, cast
 
 from aiogram import BaseMiddleware, Bot
@@ -32,6 +34,8 @@ from aiogram.types import (
     ReplyKeyboardRemove,
     TelegramObject,
 )
+from redis.asyncio import Redis
+from redis.exceptions import RedisError
 
 from .bot_ui import (
     answer_with_ui_fallback,
@@ -338,7 +342,7 @@ class OwnerUiSession:
             self.data.update(actions=actions, page=index)
             await self.save()
             return
-        video_id = await send_start_intro(self.bot, self.chat_id, encoded_markup) if video_menu else None
+        video_id = await send_start_intro(self.bot, self.chat_id, encoded_markup, cache=self.redis) if video_menu else None
         try:
             if anchor:
                 await self._edit(anchor, text, encoded_markup)
@@ -422,22 +426,51 @@ async def track_preview(message_ids: tuple[int, ...]) -> None:
         await current.track_preview(message_ids)
 
 
-async def send_start_intro(bot: Bot, chat_id: int, markup: InlineKeyboardMarkup) -> int | None:
+async def send_start_intro(
+    bot: Bot, chat_id: int, markup: InlineKeyboardMarkup, *, cache: Redis | None = None,
+) -> int | None:
+    started_at = monotonic()
     video_markup = InlineKeyboardMarkup(inline_keyboard=[
         row for row in markup.inline_keyboard if not (len(row) == 1 and row[0].url == START_INTRO_URL)
     ])
+    cache_key = f"welcome:owner-start-video:{bot.id}:{START_INTRO_PATH.name}" if cache is not None else ""
+    file_id: str | None = None
+    if cache is not None:
+        with suppress(RedisError, TimeoutError, UnicodeError):
+            async with asyncio.timeout(0.2):
+                cached = await cache.get(cache_key)
+                file_id = cached.decode("utf-8") if isinstance(cached, bytes) else cached
     try:
-        sent = await bot.send_video(
-            chat_id, FSInputFile(START_INTRO_PATH), reply_markup=video_markup,
-            supports_streaming=True, request_timeout=12,
-        )
+        sent = None
+        if file_id:
+            try:
+                sent = await bot.send_video(
+                    chat_id, file_id, reply_markup=video_markup, supports_streaming=True, request_timeout=12,
+                )
+            except TelegramBadRequest as exc:
+                reason = str(exc).lower()
+                if not any(marker in reason for marker in (
+                    "wrong file identifier", "wrong remote file identifier", "invalid file id", "file reference",
+                )):
+                    raise
+                file_id = None
+        if sent is None:
+            sent = await bot.send_video(
+                chat_id, FSInputFile(START_INTRO_PATH), reply_markup=video_markup,
+                supports_streaming=True, request_timeout=12,
+            )
     except (TelegramBadRequest, FileNotFoundError, PermissionError) as exc:
         logger.warning("Could not send owner start video (%s)", type(exc).__name__)
         return None
     except (TelegramAPIError, OSError) as exc:
         logger.warning("Could not send owner start video (%s)", type(exc).__name__)
         raise
-    logger.info("Owner start video delivered")
+    logger.info("Owner start video delivered via=%s duration_ms=%d",
+                "file_id" if file_id else "upload", round((monotonic() - started_at) * 1000))
+    if cache is not None and not file_id and sent.video is not None:
+        with suppress(RedisError, TimeoutError):
+            async with asyncio.timeout(0.2):
+                await cache.set(cache_key, sent.video.file_id, ex=90 * 86400)
     return sent.message_id
 
 

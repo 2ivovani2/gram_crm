@@ -17,6 +17,7 @@ from typing import Any
 from aiogram import Bot
 from aiogram.exceptions import TelegramBadRequest, TelegramForbiddenError, TelegramRetryAfter
 from aiogram.types import InlineKeyboardMarkup, ReplyKeyboardMarkup, ReplyKeyboardRemove
+from redis.asyncio import Redis
 from sqlalchemy import and_, or_, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -36,9 +37,9 @@ async def _persist(session: AsyncSession, reply: OwnerReply, **values: Any) -> N
             setattr(reply, key, value)
 
 
-async def deliver_next_reply(bot: Bot) -> bool:
+async def deliver_next_reply(bot: Bot, *, video_cache: Redis | None = None) -> bool:
     cleanup: list[tuple[int, str, int, int]] = []
-    worked = await _deliver_next_reply(bot, cleanup)
+    worked = await _deliver_next_reply(bot, cleanup, video_cache=video_cache)
     # The response and sending marker are committed; no actor lock or connection
     # remains held during best-effort deletion of superseded messages.
     for actor, key, anchor, chat_id in cleanup:
@@ -153,7 +154,9 @@ async def register_notification_screen(bot: Bot, actor: int, message_id: int, ui
                 await connection.commit()
 
 
-async def _deliver_next_reply(bot: Bot, cleanup: list[tuple[int, str, int, int]]) -> bool:
+async def _deliver_next_reply(
+    bot: Bot, cleanup: list[tuple[int, str, int, int]], *, video_cache: Redis | None,
+) -> bool:
     now = datetime.now(UTC)
     # Hold the connection explicitly: pool check-in must not leak a session
     # advisory lock to an unrelated request between the two commits.
@@ -255,7 +258,7 @@ async def _deliver_next_reply(bot: Bot, cleanup: list[tuple[int, str, int, int]]
                     if not anchor:
                         delivery_method = "send"
                         if isinstance(markup, InlineKeyboardMarkup) and (payload.get("video_menu") or payload.get("start_intro")):
-                            anchor = await send_start_intro(bot, payload["chat_id"], markup)
+                            anchor = await send_start_intro(bot, payload["chat_id"], markup, cache=video_cache)
                         if anchor:
                             delivery_method = "video"
                         else:
