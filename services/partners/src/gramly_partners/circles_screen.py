@@ -29,7 +29,7 @@ def enqueue_screen(session, keyring, chat_id, method, payload):
     version = token_urlsafe(6)
     version_markup(payload.setdefault("reply_markup", {"inline_keyboard": []}), version)
     metadata = {"customer_id": request["customer"].id, "version": version, "send_method": method,
-                "input_id": request["input_id"], "action": request["action"], "inline_only": True}
+                "force_send": request["force_send"], "inline_only": True}
     row = Outbox(chat_id=chat_id, method=method,
                  payload_ciphertext=keyring.encrypt(json.dumps({**payload, "_circles_screen": metadata})))
     session.add(row)
@@ -65,6 +65,7 @@ async def finish_screen(session, keyring, user, row_id, metadata, message_id, ki
         enqueue(session, keyring, None, user.telegram_id, "deleteMessage",
                 {"chat_id": user.telegram_id, "message_id": old_id, "_circles_cleanup": True})
 
+    # Already queued screens may still carry cleanup for legacy reply buttons.
     inputs = [metadata.get("input_id")]
     pending = state.get("pending", {})
     if pending.get("id") == row_id:

@@ -29,13 +29,13 @@ from .circles_text import render_text, render_value
 from .circles_ui import (
     LEGAL_DOCUMENTS,
     MENU_ACTIONS,
-    REPLY_ACTIONS,
     emoji,
     legal_document_links,
     markup,
     menu,
 )
 from .models import IdempotencyRecord, Outbox, utcnow
+from .owner_ui import cleanup_input
 from .payments import _invoice_markup, enabled, enqueue, usd
 
 MOSCOW = ZoneInfo("Europe/Moscow")
@@ -578,7 +578,9 @@ async def handle(session, settings, keyring, event, update):
     if (chat.get("type") != "private" or type(actor.get("id")) is not int
             or not 0 < actor["id"] < 2**63 or chat.get("id") != actor["id"]):
         return
-    message_text = str((message or {}).get("text") or "").strip()
+    if not callback and (actor.get("is_bot") or message.get("successful_payment") or message.get("refunded_payment")):
+        return
+    message_text = str(message.get("text") or "").strip() if not message.get("forward_origin") else ""
     command, _, argument = message_text.partition(" ")
     command = command.partition("@")[0]
     raw = (callback or {}).get("data")
@@ -586,7 +588,7 @@ async def handle(session, settings, keyring, event, update):
     if callback:
         enqueue(session, keyring, None, actor["id"], "answerCallbackQuery", {"callback_query_id": callback["id"]})
     version = ""
-    legacy_action = MENU_ACTIONS.get(message_text.casefold()) if not message.get("forward_origin") else None
+    legacy_action = MENU_ACTIONS.get(message_text.casefold())
     commands = {"/catalog": "feed", "/purchases": "purchases", "/paysupport": "support"}
     if callback:
         if not isinstance(raw, str) or not raw.startswith("circles:"):
@@ -594,6 +596,9 @@ async def handle(session, settings, keyring, event, update):
         route, _, version = raw.removeprefix("circles:").partition("~")
         action, *args = route.split(":")
     else:
+        input_id = message.get("message_id")
+        if type(input_id) is int and input_id > 0:
+            cleanup_input(session, keyring, actor["id"], input_id)
         route = legacy_action or commands.get(command, "home")
         action, *args = route.split(":")
     direct = settings.circles_direct_sales
@@ -602,7 +607,7 @@ async def handle(session, settings, keyring, event, update):
     user = await customer(session, actor, settings.payment_environment == "test", event.created_at,
                           argument.strip() if command == "/start" and not callback else "", direct=direct, interval=interval)
     state = user.screen
-    if (not callback and state.get("message_id") and not legacy_action
+    if (not callback and not legacy_action
             and command not in {"/start", "/menu", "/help", *commands, *LEGAL_DOCUMENTS}):
         return
     pending = state.get("pending", {})
@@ -623,19 +628,11 @@ async def handle(session, settings, keyring, event, update):
         if args not in (["next"], ["reminder"]):
             return
         action, args = args[0], []
-    input_id = (message or {}).get("message_id")
-    input_text = message.get("text")
-    reply_button = (not callback and not state.get("reply_keyboard_removed") and legacy_action
-                    and isinstance(input_text, str) and input_text in REPLY_ACTIONS)
-    input_id = input_id if reply_button and type(input_id) is int and input_id > 0 else None
-    if in_progress and action == "next" and pending.get("action") == "next" and (input_id or message.get("video_note")):
-        if input_id:
-            inputs = pending.get("extra_inputs", [])
-            if input_id not in inputs and len(inputs) < 100:
-                user.screen = {**state, "pending": {**pending, "extra_inputs": [*inputs, input_id]}}
+    if (in_progress and action == "next" and pending.get("action") == "next"
+            and (not callback or message.get("video_note"))):
         return
 
-    request = {"customer": user, "input_id": input_id, "action": action}
+    request = {"customer": user, "force_send": not callback and command == "/start"}
     session.info["circles_screen"] = request
     try:
         await route_screen(session, settings, keyring, user, action, args, direct, interval,
