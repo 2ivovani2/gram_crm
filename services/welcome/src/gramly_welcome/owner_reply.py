@@ -25,7 +25,7 @@ from .db import owner_engine
 from .metrics import OWNER_REPLIES, OWNER_RESPONSE_LATENCY, RESPONSE_STAGE_DURATION
 from .models import InboxEvent, OwnerControlState, OwnerReply
 from .owner_actions import ACTOR_LOCK
-from .owner_ui import cleanup_owner_inputs, owner_screen_text
+from .owner_ui import cleanup_owner_inputs, owner_screen_text, send_start_intro
 
 logger = logging.getLogger(__name__)
 
@@ -322,7 +322,14 @@ async def _deliver_next_reply(bot: Bot, cleanup: list[tuple[int, str, int, int]]
                         max(0, (reply.delivered_at - reply.created_at).total_seconds())
                     )
                     if not payload.get("notification") and isinstance(anchor, int):
-                        cleanup.append((actor, payload["storage_key"], anchor, payload["chat_id"]))
+                        key = payload["storage_key"]
+                        chat_id = payload["chat_id"]
+                        cleanup.append((actor, key, anchor, chat_id))
+                        if payload.get("start_intro") and (intro_id := await send_start_intro(bot, chat_id)):
+                            async with session.begin():
+                                screen = json.loads(state.storage.get(key) or "{}")
+                                screen["preview_ids"] = [*screen.get("preview_ids", []), intro_id]
+                                state.storage = {**state.storage, key: json.dumps(screen)}
                 return True
         finally:
             if actor is not None:

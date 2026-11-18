@@ -18,6 +18,7 @@ from aiogram.methods import (
     DeleteMessage,
     EditMessageText,
     SendMessage,
+    SendVideo,
 )
 from aiogram.methods.base import TelegramMethod
 from aiogram.types import (
@@ -70,6 +71,9 @@ class TelegramSession(BaseSession):
 
     async def make_request(self, bot: Bot, method: TelegramMethod[Any], timeout: int | None = None) -> Any:
         self.calls.append(method)
+        if isinstance(method, SendVideo):
+            self.next_id += 1
+            return SimpleNamespace(message_id=self.next_id)
         if isinstance(method, (SendMessage, EditMessageText)):
             if isinstance(method, SendMessage):
                 self.next_id += 1
@@ -280,21 +284,33 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
     load_owner.assert_not_awaited()
     policy_url = "https://gramly.tech/privacy/"
 
-    def has_policy_link(message: Message) -> bool:
+    def has_link(message: Message, url: str) -> bool:
         markup = message.reply_markup
         return markup is not None and any(
-            button.url == policy_url for row in markup.inline_keyboard for button in row
+            button.url == url for row in markup.inline_keyboard for button in row
         )
 
-    assert has_policy_link(telegram.messages[telegram.next_id])
+    terms_url = "https://gramly.tech/terms/"
+    assert has_link(telegram.messages[telegram.next_id], policy_url)
+    await send_text("/terms")
+    assert has_link(telegram.messages[telegram.next_id], terms_url)
+    assert storage.redis.values == {}
+    load_owner.assert_not_awaited()
     await send_text("/start")
     anchor = state()["message_id"]
-    assert has_policy_link(telegram.messages[anchor])
+    assert has_link(telegram.messages[anchor], policy_url)
+    assert has_link(telegram.messages[anchor], terms_url)
+    intro = [call for call in telegram.calls if isinstance(call, SendVideo)]
+    assert len(intro) == 1 and str(intro[0].video).endswith("/00-hello-intro-v1.mp4")
+    intro_id = state()["preview_ids"][0]
     # Aiogram injects `owner`, not `_owner`: this command must not retry forever.
     await send_text("/help")
     assert "Видеообучение и поддержка" in (telegram.messages[anchor].text or "")
-    assert has_policy_link(telegram.messages[anchor])
+    assert has_link(telegram.messages[anchor], policy_url)
+    assert has_link(telegram.messages[anchor], terms_url)
     await click("menu:home")
+    assert any(isinstance(call, DeleteMessage) and call.message_id == intro_id for call in telegram.calls)
+    assert len([call for call in telegram.calls if isinstance(call, SendVideo)]) == 1
     await click("menu:bots")
     await click("bot:7")
     await click("bot-more:7")
@@ -313,11 +329,12 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
     assert await fsm.get_state() == owner_bot.ChainDelayState.waiting_for_delay.state
     assert await fsm.get_data() == {"version_id": 9, "step_id": 10, "expected_revision": 1}
     assert state()["preview_ids"] == []
-    before_privacy = state()
-    await send_text("/privacy")
-    assert state() == before_privacy
-    assert await fsm.get_state() == owner_bot.ChainDelayState.waiting_for_delay.state
-    assert has_policy_link(telegram.messages[telegram.next_id])
+    before_document = state()
+    for command, url in [("/privacy", policy_url), ("/terms", terms_url)]:
+        await send_text(command)
+        assert state() == before_document
+        assert await fsm.get_state() == owner_bot.ChainDelayState.waiting_for_delay.state
+        assert has_link(telegram.messages[telegram.next_id], url)
     await send_text("not a delay")
     assert await fsm.get_state() == owner_bot.ChainDelayState.waiting_for_delay.state
     assert not mutation.called

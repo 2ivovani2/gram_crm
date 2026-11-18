@@ -31,6 +31,7 @@ def test_landing_promotes_hello_without_partners(client):
     assert content.count('data-mascot="') == 2
     assert "ПРИМЕР ПРИВЕТСТВИЯ" in content
     assert 'href="/privacy/"' in content
+    assert 'href="/terms/"' in content
     assert "fonts.googleapis.com" not in content and "framerusercontent.com" not in content
 
 
@@ -105,3 +106,12 @@ def test_hello_policy_public_without_opening_private_paths(client):
     assert "https://t.me/gramlymanager" in content
     assert client.get(privacy, HTTP_HOST="crm.gramly.tech").status_code == 404
     assert client.get(f"{privacy}private/", HTTP_HOST="gramly.tech").status_code == 404
+
+    terms = reverse("hello-terms")
+    response = client.get(terms, HTTP_HOST="gramly.tech")
+    content = response.content.decode()
+    assert response.status_code == 200
+    assert 'rel="canonical" href="https://gramly.tech/terms/"' in content
+    assert 'href="https://t.me/gramlysup"' in content and 'href="/privacy/"' in content
+    assert client.get(terms, HTTP_HOST="crm.gramly.tech").status_code == 404
+    assert client.get(f"{terms}private/", HTTP_HOST="gramly.tech").status_code == 404

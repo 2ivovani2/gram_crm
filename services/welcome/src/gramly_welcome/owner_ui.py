@@ -20,7 +20,7 @@ from typing import Any, cast
 
 from aiogram import BaseMiddleware, Bot
 from aiogram.dispatcher.event.bases import UNHANDLED
-from aiogram.exceptions import TelegramBadRequest
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.filters import Command
 from aiogram.types import (
     CallbackQuery,
@@ -44,7 +44,8 @@ from .bot_ui import (
 from .content_service import ContentSetupLocked
 from .owner_actions import current_action, stage_screen
 
-privacy_command = Command("privacy")
+legal_command = Command("privacy", "terms")
+START_INTRO_URL = "https://gramly.tech/static/learning/00-hello-intro-v1.mp4"
 
 logger = logging.getLogger(__name__)
 _current: ContextVar[OwnerUiSession | None] = ContextVar("owner_ui", default=None)
@@ -409,6 +410,28 @@ async def track_preview(message_ids: tuple[int, ...]) -> None:
         await current.track_preview(message_ids)
 
 
+async def send_start_intro(bot: Bot, chat_id: int) -> int | None:
+    try:
+        sent = await bot.send_video(
+            chat_id, START_INTRO_URL, caption="Что такое Gramly Hello и как работают приветки",
+            supports_streaming=True, request_timeout=5,
+        )
+    except (TelegramAPIError, TimeoutError):
+        logger.warning("Could not send owner start video")
+        return None
+    return sent.message_id
+
+
+async def show_start_intro(message: Message) -> None:
+    action = current_action.get()
+    if action is not None:
+        if action.screen is not None:
+            action.screen["start_intro"] = True
+        return
+    if message.bot is not None and (message_id := await send_start_intro(message.bot, message.chat.id)):
+        await track_preview((message_id,))
+
+
 async def answer_with_reply_keyboard(message: Message, text: str, markup: ReplyKeyboardMarkup) -> None:
     # Telegram chat selection needs a new message; edits only support inline keyboards.
     current = _current.get()
@@ -439,10 +462,10 @@ class OwnerUiMiddleware(BaseMiddleware):
         data: dict[str, Any],
     ) -> Any:
         if (
-            isinstance(event, Message) and event.text and event.text.startswith("/privacy")
-            and await privacy_command(event, data["bot"])
+            isinstance(event, Message) and event.text and event.text.startswith(("/privacy", "/terms"))
+            and await legal_command(event, data["bot"])
         ):
-            data["owner_public_privacy"] = True
+            data["owner_public_document"] = True
             return await handler(event, data)
         if not isinstance(event, (Message, CallbackQuery)) or (
             isinstance(event, Message) and event.successful_payment
