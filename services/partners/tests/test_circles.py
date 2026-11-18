@@ -335,6 +335,10 @@ async def test_admin_author_upload_publication_and_search(app, monkeypatch):
     async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 8090)),
                                 base_url=settings.admin_origin) as client:
         assert (await client.get(f"{root}/circles/customers")).status_code == 403
+        assert (await client.get(f"{root}/circles/emoji")).status_code == 403
+        catalog = await client.get(f"{root}/circles/emoji", headers=headers)
+        assert catalog.status_code == 200
+        assert {"role": "shop", "id": EMOJI["shop"][0], "fallback": EMOJI["shop"][1]} in catalog.json()
         found = await client.get(f"{root}/circles/customers", headers=headers,
                                  params={"q": "@reader381", "is_test": True})
         assert found.json()["items"][0]["telegram_id"] == 381

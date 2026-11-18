@@ -1,6 +1,7 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Button, Dialog } from "@santi020k/lumen-react";
 import { allowed, date, TeamIdentity } from "./partners/api";
+import { useUrlState } from "./url-state";
 import { Confirm, Empty, ErrorNotice, Loading, useMutation, useResource } from "./partners/shared";
 import { CircleEmoji, CircleSpan, CirclesRichField, richForm } from "./circles-rich-field";
 import "./admin-circles.css";
@@ -303,8 +304,7 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
   };
   return <form noValidate ref={formRef} className="partners-form" onChange={() => setDirty(true)} onSubmit={event => {
     event.preventDefault();
-    const invalid = event.currentTarget.querySelector<HTMLElement>(":invalid");
-    if (invalid) { invalid.focus(); setLocalError("Проверьте обязательные поля и допустимые значения."); return; }
+    if (!event.currentTarget.reportValidity()) return;
     const form = new FormData(event.currentTarget);
     if (kind === "clips" && form.get("status") === "archived" && row?.status !== "archived") setArchive(true);
     else void submit(form);
@@ -318,6 +318,7 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
         {field("telegram_username", "Контакт автора в Telegram", "text", "", false)}
         <label>Фото автора <input type="file" accept="image/jpeg,image/png" key={photoReset} onChange={event =>
           setFile(event.target.files?.[0] ?? null)} /></label>
+        {upload.error && <ErrorNotice error={upload.error} />}
         {(localPreview || photoURL) && <>
           <img src={localPreview || photoURL} alt="Предпросмотр фото автора" width={160} />
           <Button type="button" variant="outline" onClick={() => { setFile(null); setPhoto(""); setPhotoURL(""); resetPhoto(value => value + 1); setDirty(true); }}>
@@ -353,6 +354,7 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
             <span role="status">{upload.busy ? "Загружаем и обрабатываем видео…" :
               prepared ? "Готово к проверке" : upload.error ? "Ошибка обработки" : ""}</span>
           </div>
+          {upload.error && <ErrorNotice error={upload.error} />}
         </>}
         {preview && <ClipPreview url={preview} duration={prepared?.duration_seconds ?? row?.duration_seconds}
           size={prepared?.size_bytes ?? row?.size_bytes} trimmed={prepared?.was_trimmed ?? row?.was_trimmed} />}
@@ -378,7 +380,7 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
       <div className="partners-actions"><Button type="submit" disabled={busy || upload.busy || (kind === "clips" && !media)}>{busy ? "Сохраняем…" : "Сохранить"}</Button>
         <Button type="button" variant="outline" disabled={busy} onClick={cancel}>Отмена</Button></div>
     </fieldset>
-    {(localError || mutation.error || upload.error) && <ErrorNotice error={localError || mutation.error || upload.error} />}
+    {(localError || mutation.error) && <ErrorNotice error={localError || mutation.error} />}
     {archive && <Confirm title="Архивировать кружок?" busy={busy} confirmLabel="Архивировать"
       onCancel={() => setArchive(false)} onConfirm={async () => {
         if (formRef.current) await submit(new FormData(formRef.current));
@@ -482,20 +484,21 @@ function Catalogue({ kind, access, dirty, guard, author, openClips }: {
 }
 
 function Notices({writable, setDirty}: {writable: boolean; setDirty: (value: boolean) => void}) {
-  const resource = useResource<{enabled: boolean; interval_hours: number; message: string; rich_text?: {message?: CircleSpan[]}}>("/circles/notifications", true);
+  const resource = useResource<{enabled: boolean; interval_hours: number; message: string; rich_text?: {message?: CircleSpan[]}}>("/circles/notifications", true, false, true);
   const emojis = useResource<CircleEmoji[]>("/circles/emoji", true);
   const mutation = useMutation(true);
-  if (resource.error) return <ErrorNotice error={resource.error} retry={resource.reload} />;
-  if (!resource.data) return <Loading />;
+  if (!resource.data) return resource.error ? <ErrorNotice error={resource.error} retry={resource.reload} /> : <Loading />;
   const policy = resource.data;
   return <form noValidate className="partners-form" onChange={() => setDirty(true)} onSubmit={async event => {
     event.preventDefault();
+    if (!event.currentTarget.reportValidity()) return;
     const form = new FormData(event.currentTarget);
     if (await mutation.run("/circles/notifications", {
       enabled: form.has("enabled"), interval_hours: Number(form.get("interval")), message: String(form.get("message") ?? ""), rich_text: richForm(form, "message"),
     }, "PUT")) { setDirty(false); resource.reload(); }
   }}>
-    <fieldset disabled={!writable || mutation.busy}>
+    {resource.error && <ErrorNotice error={resource.error} retry={resource.reload} />}
+    <fieldset disabled={!writable || mutation.busy || resource.status === 403}>
       <label><input type="checkbox" name="enabled" defaultChecked={policy.enabled} /> Включить рассылку неактивным</label>
       <label>Расписание по Москве <select name="interval" defaultValue={policy.interval_hours}>
         <option value="4">Каждые 4 часа · 10:00, 14:00, 18:00, 22:00</option>
@@ -514,8 +517,9 @@ export default function AdminCircles({ access, onLeaveGuard }: {
   access: TeamIdentity; onLeaveGuard?: (guard: Guard | null) => void;
 }) {
   const available = tabs.filter(([, permission]) => allowed(access, permission));
-  const [selected, select] = useState<typeof tabs[number][0]>();
-  const [kind, setKind] = useState<ItemType>("clips");
+  const [selected, select] = useUrlState<typeof tabs[number][0]>("circles_tab", available[0]?.[0] ?? "Пользователи");
+  const [catalogue, setKind] = useUrlState<"clips" | "authors">("circles_catalogue", "clips");
+  const kind = catalogue === "authors" ? "authors" : "clips";
   const [author, setAuthor] = useState<RecordRow>();
   const [isTest, setTest] = useState(access.ledger_mode === "test");
   const [dirty, setDirty] = useState(false);
@@ -548,7 +552,7 @@ export default function AdminCircles({ access, onLeaveGuard }: {
       </nav>
       {author && <Button variant="outline" onClick={() => guard(() => setAuthor(undefined))}>Все кружки</Button>}
       <Catalogue key={kind + String(author?.id ?? "")} kind={kind} access={access} dirty={setDirty} guard={guard}
-        author={author} openClips={row => {setAuthor(row); setKind("clips");}} />
+        author={kind === "clips" ? author : undefined} openClips={row => {setAuthor(row); setKind("clips");}} />
     </>}
     {tab === "Тарифы" && <Catalogue key="packs" kind="packs" access={access} dirty={setDirty} guard={guard}
       openClips={() => {}} />}

@@ -25,12 +25,27 @@ export default function AdminPartners({
 }: {
   onLeaveGuard?: (guard: LeaveGuard | null) => void;
 }) {
-  const identity = useResource<TeamIdentity>("/session", true),
+  const identity = useResource<TeamIdentity>("/session", true, false, true),
     [panel, setPanel] = useUrlState<Panel>("partners_panel", "Обзор"),
     [mode, setMode] = useUrlState<LedgerMode>("partners_mode", identity.data?.ledger_mode || "live"),
     [dirty, setDirty] = useState(false),
     [leave, setLeave] = useState<(() => void) | null>(null);
-  useEffect(()=>{const expired=()=>identity.reload();window.addEventListener("gramly:partners-admin-expired",expired);return()=>window.removeEventListener("gramly:partners-admin-expired",expired)},[]);
+  const [sessionLocked, setSessionLocked] = useState(false);
+  const { reload: reloadIdentity } = identity;
+  useEffect(() => {
+    const expired = () => { setSessionLocked(true); reloadIdentity(); };
+    window.addEventListener("gramly:partners-admin-expired", expired);
+    return () => window.removeEventListener("gramly:partners-admin-expired", expired);
+  }, [reloadIdentity]);
+  useEffect(() => {
+    if (!identity.busy && identity.data && !identity.error) setSessionLocked(false);
+  }, [identity.busy, identity.data, identity.error]);
+  useEffect(() => {
+    if (!sessionLocked) return;
+    const resume = () => reloadIdentity();
+    window.addEventListener("focus", resume);
+    return () => window.removeEventListener("focus", resume);
+  }, [sessionLocked, reloadIdentity]);
   const guard: LeaveGuard = (go) => (dirty ? setLeave(() => go) : go());
   useEffect(() => {
     onLeaveGuard?.(dirty ? guard : null);
@@ -54,6 +69,19 @@ export default function AdminPartners({
   const selected = available.some(([name]) => name === panel)
     ? panel
     : available[0]?.[0];
+  if (identity.data?.circles_enabled) {
+    const locked = sessionLocked || identity.status === 401 || identity.status === 403;
+    return <>
+      {locked ? <section aria-label="Сессия админки">
+        <p role="status">Для продолжения войдите в Hello-admin в другой вкладке. Открытая форма сохранится в этой вкладке.</p>
+        <a href="/admin/" target="_blank" rel="noopener">Открыть Hello-admin</a>
+        <Button type="button" disabled={identity.busy} onClick={reloadIdentity}>Проверить сессию</Button>
+      </section> : identity.error && <ErrorNotice error={identity.error} retry={reloadIdentity} />}
+      <div hidden={locked}>
+        <AdminCircles key={identity.data.username} access={identity.data} onLeaveGuard={onLeaveGuard} />
+      </div>
+    </>;
+  }
   if (identity.busy) return <Loading />;
   if (identity.error)
     return (
@@ -66,7 +94,6 @@ export default function AdminPartners({
         retry={identity.reload}
       />
     );
-  if (identity.data?.circles_enabled) return <AdminCircles access={identity.data} onLeaveGuard={onLeaveGuard} />;
   if (!identity.data || !selected)
     return (
       <Empty>

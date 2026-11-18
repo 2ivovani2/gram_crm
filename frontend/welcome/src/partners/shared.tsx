@@ -1,4 +1,4 @@
-import React, { useEffect, useRef, useState } from "react";
+import React, { useCallback, useEffect, useRef, useState } from "react";
 import { Alert, Button, Dialog, Spinner } from "@santi020k/lumen-react";
 import { ApiScope, date, mutationKey, partnersApi, PartnersError } from "./api";
 
@@ -22,7 +22,7 @@ export function ErrorNotice({
     <Alert variant="destructive" className="partners-error" role="alert">
       <p>{error}</p>
       {retry && (
-        <Button variant="outline" onClick={retry}>
+        <Button type="button" variant="outline" onClick={retry}>
           Повторить загрузку
         </Button>
       )}
@@ -44,7 +44,7 @@ export function Empty({ children }: { children: React.ReactNode }) {
     </div>
   );
 }
-export function useResource<T>(path: string, admin: ApiScope = false, transitional = false) {
+export function useResource<T>(path: string, admin: ApiScope = false, transitional = false, retainOnAuthError = false) {
   const [data, setData] = useState<T | null>(null),
     [error, setError] = useState(""),
     [status,setStatus]=useState<number|null>(null),
@@ -76,7 +76,7 @@ export function useResource<T>(path: string, admin: ApiScope = false, transition
       })
       .catch((e) => {
         if (!controller.signal.aborted) {
-          if(e instanceof PartnersError&&[401,403].includes(e.status))setData(null);
+          if (!retainOnAuthError && e instanceof PartnersError && [401, 403].includes(e.status)) setData(null);
           setStatus(e instanceof PartnersError?e.status:null);
           setError(
             e instanceof Error ? e.message : "Не удалось загрузить данные",
@@ -87,8 +87,9 @@ export function useResource<T>(path: string, admin: ApiScope = false, transition
         if (!controller.signal.aborted) setBusy(false);
       });
     return () => controller.abort();
-  }, [path, admin, version]);
-  return { data, error, status, busy, reload: () => setVersion((v) => v + 1) };
+  }, [path, admin, version, retainOnAuthError]);
+  const reload = useCallback(() => setVersion(v => v + 1), []);
+  return { data, error, status, busy, reload };
 }
 // Keep one idempotency key for an unchanged payload after network ambiguity.
 export function useMutation(admin: ApiScope = false) {

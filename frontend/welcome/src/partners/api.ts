@@ -219,15 +219,16 @@ export async function partnersApi<T>(
         ...options,
         headers,
         credentials: "same-origin",
-        ...(admin === true && mutation ? {redirect: "manual" as const} : {}),
+        ...(admin === true ? {redirect: "manual" as const} : {}),
         signal: controller.signal,
       },
     );
-    if (response.type === "opaqueredirect")
-      throw new PartnersError(401, "Сессия админки истекла. Войдите снова в соседней вкладке и повторите сохранение.");
+    if (admin === true && (response.type === "opaqueredirect" || response.status === 401)) {
+      if (path !== "/session") window.dispatchEvent(new Event("gramly:partners-admin-expired"));
+      throw new PartnersError(401, "Сессия админки истекла. Войдите в соседней вкладке и повторите действие.");
+    }
     if (!response.ok) {
       const body = await response.json().catch(() => ({}));
-      if (admin && response.status === 403 && path !== "/session") window.dispatchEvent(new Event("gramly:partners-admin-expired"));
       if (!admin && response.status === 403 && body.detail?.code === "required_channel") {
         window.dispatchEvent(new CustomEvent("gramly:partners-gate", {detail:body.detail}));
       }

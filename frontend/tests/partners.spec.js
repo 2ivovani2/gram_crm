@@ -680,3 +680,65 @@ test("Кружочки opens video moderation without losing filters and retries
   await expect(sheet).toHaveCount(0);
   await expect(page.getByLabel("Публикация", {exact: true})).toHaveValue("draft");
 });
+
+test("Кружочки keeps the author form across a permission denial and reauthentication", async ({ page }) => {
+  const authorPath = "/circles/authors";
+  let signedIn = true;
+  let sessions = 0;
+  const attempts = [];
+  await page.route("**/api/admin/v1/**", async route => {
+    const request = route.request();
+    const path = new URL(request.url()).pathname.replace("/api/admin/v1/partners", "");
+    if (path === "/session") {
+      sessions++;
+      if (!signedIn) return route.fulfill({status: 401});
+      return route.fulfill({json: {username: "editor", permissions: ["analytics.view", "content.view", "content.edit"],
+        owner_allowed: false, is_super_admin: false, ledger_mode: "test", circles_enabled: true}});
+    }
+    if (path === "/circles/purchases") return route.fulfill({json: {
+      items: [], page: 1, has_more: false, paid: 0, revenue_usd: "0.00", review: 0, popular: [],
+    }});
+    if (path === "/circles/emoji") return route.fulfill({status: 403, json: {detail: "Нет доступа к эмодзи"}});
+    if (path === authorPath && request.method() === "POST") {
+      attempts.push({key: request.headers()["idempotency-key"], body: request.postDataJSON()});
+      if (attempts.length === 1) {
+        signedIn = false;
+        return route.fulfill({status: 401});
+      }
+      return route.fulfill({json: {id: 1, ...attempts.at(-1).body}});
+    }
+    return route.fulfill({json: {items: [], page: 1, has_more: false}});
+  });
+  await page.goto(`${origin}/admin.html`);
+  await page.getByRole("navigation", {name: "Разделы администрирования"}).getByRole("button", {name: /^Кружочки/}).click();
+  const nav = page.getByRole("navigation", {name: "Разделы магазина"});
+  await nav.getByRole("button", {name: "Кружки", exact: true}).click();
+  const catalogue = page.getByRole("navigation", {name: "Управление каталогом"});
+  await catalogue.getByRole("button", {name: "Анкеты авторов"}).click();
+  await page.reload();
+  await expect(catalogue.getByRole("button", {name: "Анкеты авторов"})).toHaveAttribute("aria-pressed", "true");
+  await nav.getByRole("button", {name: "Покупки", exact: true}).click();
+  await page.goBack();
+  await expect(catalogue.getByRole("button", {name: "Анкеты авторов"})).toHaveAttribute("aria-pressed", "true");
+  const sessionsBeforeEditor = sessions;
+
+  await page.getByRole("button", {name: "Добавить анкету"}).click();
+  await expect(page.getByRole("alert")).toContainText("Нет доступа к эмодзи");
+  expect(sessions).toBe(sessionsBeforeEditor);
+  await page.getByLabel("Имя автора", {exact: true}).fill("Анна");
+  await page.getByLabel("Описание анкеты", {exact: true}).fill("Видно всем");
+  await page.getByLabel("Полная анкета", {exact: true}).fill("Только покупателю");
+  const save = page.getByRole("button", {name: "Сохранить", exact: true});
+  await save.click();
+  await expect(page.getByRole("region", {name: "Сессия админки"})).toBeVisible();
+  await expect(save).toBeHidden();
+
+  signedIn = true;
+  await page.getByRole("button", {name: "Проверить сессию"}).click();
+  await expect(page.getByLabel("Описание анкеты", {exact: true})).toHaveValue("Видно всем");
+  await expect(page.getByLabel("Полная анкета", {exact: true})).toHaveValue("Только покупателю");
+  await save.click();
+  await expect(page.getByRole("heading", {name: "Добавить анкету"})).toHaveCount(0);
+  expect(attempts).toHaveLength(2);
+  expect(attempts[1]).toEqual(attempts[0]);
+});
