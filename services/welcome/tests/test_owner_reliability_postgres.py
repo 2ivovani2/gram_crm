@@ -17,7 +17,7 @@ from sqlalchemy import delete, func, select, text
 from sqlalchemy.dialects import postgresql
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from gramly_welcome import db, owner_actions, owner_bot, owner_reply
+from gramly_welcome import db, owner_actions, owner_bot, owner_reply, owner_ui
 from gramly_welcome.models import InboxEvent, InboxSource, Owner, OwnerAction, OwnerControlState, OwnerReply
 from gramly_welcome.workers import owner as worker
 
@@ -97,22 +97,35 @@ async def test_start_intro_never_repeats_the_committed_menu(
     async with store() as session, session.begin():
         row = await session.get(OwnerReply, 333)
         assert row
-        row.payload = {**row.payload, "start_intro": True}
+        row.payload = {**row.payload, "video_menu": True, "replace_anchor": 44,
+                       "markup": {"inline_keyboard": [[{"text": "Смотреть видео", "url": owner_ui.START_INTRO_URL}]]}}
     bot = AsyncMock()
     bot.send_message.return_value = SimpleNamespace(message_id=45)
     bot.send_video.return_value = SimpleNamespace(message_id=46)
     bot.send_video.side_effect = video_error
     assert await owner_reply.deliver_next_reply(bot)
     assert not await owner_reply.deliver_next_reply(bot)
-    bot.send_message.assert_awaited_once()
     bot.send_video.assert_awaited_once()
+    assert bot.send_video.call_args.kwargs.get("caption") is None
+    if isinstance(video_error, FileNotFoundError):
+        bot.send_message.assert_awaited_once()
+        assert bot.send_message.call_args.kwargs["reply_markup"].inline_keyboard[0][0].url == owner_ui.START_INTRO_URL
+    else:
+        bot.send_message.assert_not_awaited()
     async with store() as session:
         row = await session.get(OwnerReply, 333)
         state = await session.get(OwnerControlState, 333)
-        assert row and row.status == "delivered" and state
-        ui = json.loads(state.storage["ui"])
-        assert ui["message_id"] == 45
-        assert ui.get("preview_ids", []) == ([46] if video_error is None else [])
+        assert row and state
+        if isinstance(video_error, TimeoutError):
+            assert row.status == "uncertain"
+            assert "ui" not in state.storage
+            bot.delete_message.assert_not_awaited()
+        else:
+            assert row.status == "delivered"
+            ui = json.loads(state.storage["ui"])
+            assert ui["message_id"] == (46 if video_error is None else 45)
+            assert ui["video_menu"] == (video_error is None)
+            bot.delete_message.assert_awaited_once()
 
 
 @pytest.mark.asyncio
