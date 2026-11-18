@@ -39,3 +39,33 @@ def test_legacy_and_truncated_formatting():
     row = SimpleNamespace(profile=text, rich_text=spans)
     assert render_text(row, "profile", limit=3) == "абв…"
     assert render_text(row, "profile", limit=4).endswith("…")
+
+
+def test_verified_pack_emoji_round_trip_and_fallback_validation():
+    spans = {"profile": [Span(type="custom_emoji", offset=0, length=2, custom_emoji_id="123456789")]}
+    result = validate_text(spans, {"profile": "😀"}, {"123456789": "😀"})
+    assert render_text(SimpleNamespace(profile="😀", rich_text=result), "profile") == (
+        '<tg-emoji emoji-id="123456789">😀</tg-emoji>'
+    )
+    with pytest.raises(ValueError):
+        validate_text(spans, {"profile": "😀"}, {"123456789": "⭐"})
+
+
+@pytest.mark.asyncio
+async def test_pack_ids_are_verified_through_telegram(monkeypatch):
+    from gramly_partners.circles_admin import verified_emojis
+    from gramly_partners.telegram import Telegram
+
+    body = SimpleNamespace(rich_text={"profile": [
+        Span(type="custom_emoji", offset=0, length=2, custom_emoji_id="123456789"),
+    ]})
+    request = SimpleNamespace(app=SimpleNamespace(state=SimpleNamespace(
+        settings=SimpleNamespace(interface_bot_token="fixture"))))
+
+    async def call(self, token, method, payload):
+        assert token == "fixture" and method == "getCustomEmojiStickers"
+        assert payload == {"custom_emoji_ids": ["123456789"]}
+        return [{"custom_emoji_id": "123456789", "emoji": "😀"}]
+
+    monkeypatch.setattr(Telegram, "call", call)
+    assert await verified_emojis(body, request) == {"123456789": "😀"}

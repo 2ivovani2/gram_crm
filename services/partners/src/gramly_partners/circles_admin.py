@@ -1,6 +1,7 @@
 """Hello-admin storefront catalogue, customers and reconciliation reports."""
 from typing import Annotated, Literal
 
+import httpx
 from fastapi import APIRouter, HTTPException, Query, Request
 from pydantic import BaseModel, Field, StringConstraints
 from sqlalchemy import func, or_, select, text
@@ -14,6 +15,7 @@ from .circles_ui import EMOJI
 from .models import Media, PayoutRequest, utcnow
 from .payment_models import PaymentOrder
 from .services import mutate, usd
+from .telegram import Telegram, TelegramError
 
 router = APIRouter(prefix="/api/admin/v1/partners/circles", tags=["circles-admin"])
 PAGE = 30
@@ -182,10 +184,28 @@ async def emoji_catalog(admin: AdminDep):
             for role, (identifier, fallback) in EMOJI.items()]
 
 
-def rich_text_values(body, row, fields, values):
+async def verified_emojis(body, request):
+    identifiers = {span.custom_emoji_id for spans in body.rich_text.values() for span in spans
+                   if span.type == "custom_emoji" and span.custom_emoji_id}
+    identifiers -= {identifier for identifier, _ in EMOJI.values()}
+    if not identifiers:
+        return {}
+    if len(identifiers) > 100:
+        raise HTTPException(422, "В одной записи допустимо до 100 разных эмодзи")
+    try:
+        async with httpx.AsyncClient(trust_env=False, timeout=8) as client:
+            stickers = await Telegram(client).call(request.app.state.settings.interface_bot_token,
+                "getCustomEmojiStickers", {"custom_emoji_ids": sorted(identifiers)})
+    except TelegramError:
+        raise HTTPException(502, "Не удалось проверить эмодзи в Telegram. Повторите сохранение") from None
+    return {item["custom_emoji_id"]: item.get("emoji") or "⭐" for item in stickers
+            if item.get("custom_emoji_id") in identifiers}
+
+
+def rich_text_values(body, row, fields, values, verified=None):
     if "rich_text" in body.model_fields_set:
         try:
-            return validate_text(body.rich_text, {name: values[name] for name in fields}) or None
+            return validate_text(body.rich_text, {name: values[name] for name in fields}, verified) or None
         except ValueError as exc:
             raise HTTPException(422, str(exc)) from None
     previous = getattr(row, "rich_text", None) or {}
@@ -204,10 +224,11 @@ async def notifications(admin: AdminDep, session: SessionDep):
 @router.put("/notifications")
 async def save_notifications(body: NoticeInput, request: Request, admin: MutationAdminDep, session: SessionDep):
     values = body.model_dump()
+    verified = await verified_emojis(body, request)
 
     async def operation():
         row = await session.get(NoticeConfig, 1, with_for_update=True)
-        values["rich_text"] = rich_text_values(body, row, ("message",), values)
+        values["rich_text"] = rich_text_values(body, row, ("message",), values, verified)
         await session.execute(insert(NoticeConfig).values(id=1, **values).on_conflict_do_update(
             index_elements=[NoticeConfig.id], set_=values))
         return values
@@ -264,6 +285,7 @@ async def catalogue(resource: Literal["authors", "clips", "packs", "tasks"], adm
 
 
 async def save(request, admin, session, resource, item_id, body):
+    verified = await verified_emojis(body, request) if hasattr(body, "rich_text") else {}
     async def operation():
         model = TABLES[resource]
         row = None if item_id is None else await session.get(model, item_id, with_for_update=True)
@@ -272,7 +294,7 @@ async def save(request, admin, session, resource, item_id, body):
         values = body.model_dump()
         text_fields = {"authors": ("name", "teaser", "profile"), "clips": ("title",), "tasks": ("title",)}
         if resource in text_fields:
-            values["rich_text"] = rich_text_values(body, row, text_fields[resource], values)
+            values["rich_text"] = rich_text_values(body, row, text_fields[resource], values, verified)
         if resource in {"authors", "clips", "packs"}:
             prices = {"price_cents", "stars_price", "rub_price_cents"}
             for optional in (prices | {"photo_id", "telegram_username", "resale_allowed"}) - body.model_fields_set:
