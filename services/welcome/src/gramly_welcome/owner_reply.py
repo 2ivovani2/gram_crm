@@ -254,18 +254,23 @@ async def _deliver_next_reply(bot: Bot, cleanup: list[tuple[int, str, int, int]]
                                 )
                     if not anchor:
                         delivery_method = "send"
-                        try:
-                            sent = await bot.send_message(
-                                payload["chat_id"], payload["text"], reply_markup=markup, request_timeout=15
-                            )
-                        except TelegramBadRequest:
-                            sent = await bot.send_message(
-                                payload["chat_id"],
-                                plain_text(payload["text"]),
-                                reply_markup=plain_markup(markup) if isinstance(markup, InlineKeyboardMarkup) else plain_reply_markup(markup),
-                                request_timeout=15,
-                            )
-                        anchor = sent.message_id
+                        if isinstance(markup, InlineKeyboardMarkup) and (payload.get("video_menu") or payload.get("start_intro")):
+                            anchor = await send_start_intro(bot, payload["chat_id"], markup)
+                        if anchor:
+                            delivery_method = "video"
+                        else:
+                            try:
+                                sent = await bot.send_message(
+                                    payload["chat_id"], payload["text"], reply_markup=markup, request_timeout=15
+                                )
+                            except TelegramBadRequest:
+                                sent = await bot.send_message(
+                                    payload["chat_id"],
+                                    plain_text(payload["text"]),
+                                    reply_markup=plain_markup(markup) if isinstance(markup, InlineKeyboardMarkup) else plain_reply_markup(markup),
+                                    request_timeout=15,
+                                )
+                            anchor = sent.message_id
                 except TelegramRetryAfter as exc:
                     status, error = "retry", "telegram_429"
                     available_at = now + timedelta(seconds=max(1, exc.retry_after))
@@ -295,6 +300,7 @@ async def _deliver_next_reply(bot: Bot, cleanup: list[tuple[int, str, int, int]]
                         key = payload["storage_key"]
                         screen = json.loads(values.get(key) or "{}")
                         screen["message_id"] = anchor
+                        screen["video_menu"] = delivery_method == "video"
                         old_anchor = payload.get("replace_anchor")
                         if isinstance(old_anchor, int) and old_anchor != anchor:
                             screen["retired_control_ids"] = list(dict.fromkeys([
@@ -322,14 +328,7 @@ async def _deliver_next_reply(bot: Bot, cleanup: list[tuple[int, str, int, int]]
                         max(0, (reply.delivered_at - reply.created_at).total_seconds())
                     )
                     if not payload.get("notification") and isinstance(anchor, int):
-                        key = payload["storage_key"]
-                        chat_id = payload["chat_id"]
-                        cleanup.append((actor, key, anchor, chat_id))
-                        if payload.get("start_intro") and (intro_id := await send_start_intro(bot, chat_id)):
-                            async with session.begin():
-                                screen = json.loads(state.storage.get(key) or "{}")
-                                screen["preview_ids"] = [*screen.get("preview_ids", []), intro_id]
-                                state.storage = {**state.storage, key: json.dumps(screen)}
+                        cleanup.append((actor, payload["storage_key"], anchor, payload["chat_id"]))
                 return True
         finally:
             if actor is not None:

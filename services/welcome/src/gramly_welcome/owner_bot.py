@@ -143,7 +143,6 @@ from .owner_ui import (
     answer_with_reply_keyboard,
     legal_command,
     show_owner_ui_page,
-    show_start_intro,
     track_preview,
 )
 from .owner_ui import render_owner_ui as answer_with_ui_fallback
@@ -795,14 +794,14 @@ async def show_main_menu(message: Message, owner: Owner, *, start_intro: bool = 
     offer = "\n\n<b>Новый сервис · GramlyView</b>\nБесплатная аналитика каналов. Ссылка есть в меню." if show_view_offer else ""
     await answer_with_ui_fallback(
         message,
+        "<b>Gramly Hello</b>" if start_intro else
         f"🏠 <b>{_owner_display_name(owner)}, добро пожаловать в Gramly</b>\n\n"
         "Приветка — личное сообщение от вашего бота для нового подписчика Telegram. "
         "Подключите бота и канал, напишите сообщение и запустите сценарий.\n\n"
         f"Выберите следующий шаг:{offer}",
         reply_markup=markup,
+        video_menu=start_intro,
     )
-    if start_intro:
-        await show_start_intro(message)
 
 
 @router.callback_query(F.data == "menu:support")

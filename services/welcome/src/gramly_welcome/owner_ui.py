@@ -248,7 +248,10 @@ class OwnerUiSession:
         self.data["preview_ids"] = list(dict.fromkeys([*self.data.get("preview_ids", []), *message_ids]))
         await self.save()
 
-    async def render(self, text: str, markup: InlineKeyboardMarkup | None, *, operation_key: str | None = None) -> None:
+    async def render(
+        self, text: str, markup: InlineKeyboardMarkup | None, *,
+        operation_key: str | None = None, video_menu: bool = False,
+    ) -> None:
         if markup is None:
             self.notices.append(text)
             # Error/input feedback keeps the current actionable controls.
@@ -275,9 +278,9 @@ class OwnerUiSession:
             rows.append([inline_button("Назад", callback_data=f"$back:{self.back_route}", emoji_key="back")])
         raw_markup = InlineKeyboardMarkup(inline_keyboard=rows)
         self.data.update(pages=screen_pages(text), markup=raw_markup.model_dump(exclude_none=True))
-        await self.display_page(0)
+        await self.display_page(0, video_menu=video_menu)
 
-    async def display_page(self, index: int) -> None:
+    async def display_page(self, index: int, *, video_menu: bool = False) -> None:
         pages = list(self.data.get("pages") or ["Откройте меню командой /start."])
         index = max(0, min(index, len(pages) - 1))
         text = pages[index]
@@ -323,20 +326,24 @@ class OwnerUiSession:
             encoded_rows.append(encoded)
         encoded_markup = InlineKeyboardMarkup(inline_keyboard=encoded_rows)
         anchor = self.data.get("message_id")
-        if self.replace_anchor is not None:
+        replace_anchor = self.replace_anchor
+        if video_menu or self.data.get("video_menu"):
+            replace_anchor = anchor
+        if replace_anchor is not None:
             anchor = None
         if stage_screen({"chat_id": self.chat_id, "anchor": anchor, "text": text,
-                         "replace_anchor": self.replace_anchor,
+                         "replace_anchor": replace_anchor, "video_menu": video_menu,
                          "markup": encoded_markup.model_dump(mode="json", exclude_none=True),
                          "storage_key": self.key}):
             self.data.update(actions=actions, page=index)
             await self.save()
             return
+        video_id = await send_start_intro(self.bot, self.chat_id, encoded_markup) if video_menu else None
         try:
             if anchor:
                 await self._edit(anchor, text, encoded_markup)
             else:
-                anchor = await self._send(text, encoded_markup)
+                anchor = video_id or await self._send(text, encoded_markup)
         except TelegramBadRequest as exc:
             error = str(exc).lower()
             if not anchor or not any(
@@ -349,9 +356,9 @@ class OwnerUiSession:
             ):
                 raise
             anchor = await self._send(text, encoded_markup)
-        self.data.update(message_id=anchor, actions=actions, page=index)
-        if self.replace_anchor is not None:
-            self.data["retired_control_ids"] = [*self.data.get("retired_control_ids", []), self.replace_anchor]
+        self.data.update(message_id=anchor, actions=actions, page=index, video_menu=video_id is not None)
+        if replace_anchor is not None:
+            self.data["retired_control_ids"] = [*self.data.get("retired_control_ids", []), replace_anchor]
             self.replace_anchor = None
         await self.save()
         if self.data.get("remove_keyboard"):
@@ -393,18 +400,20 @@ class OwnerUiSession:
 
 async def render_owner_ui(
     message: Message, text: str, *, reply_markup: InlineKeyboardMarkup | None = None,
-    operation_key: str | None = None,
+    operation_key: str | None = None, video_menu: bool = False,
 ) -> None:
     current = _current.get()
     if current is None:
         # Payment receipts are notifications, not navigation. Persist their
         # send intent too, without replacing the current control anchor.
         markup = reply_markup or InlineKeyboardMarkup(inline_keyboard=[])
-        if not stage_screen({"notification": True, "chat_id": message.chat.id, "anchor": None,
+        if not stage_screen({"notification": True, "chat_id": message.chat.id, "anchor": None, "video_menu": video_menu,
                              "text": owner_screen_text(text), "markup": markup.model_dump(mode="json", exclude_none=True)}):
+            if video_menu and message.bot is not None and await send_start_intro(message.bot, message.chat.id, markup):
+                return
             await answer_with_ui_fallback(message, owner_screen_text(text), reply_markup=reply_markup)
     else:
-        await current.render(text, reply_markup, operation_key=operation_key)
+        await current.render(text, reply_markup, operation_key=operation_key, video_menu=video_menu)
 
 
 async def track_preview(message_ids: tuple[int, ...]) -> None:
@@ -413,28 +422,23 @@ async def track_preview(message_ids: tuple[int, ...]) -> None:
         await current.track_preview(message_ids)
 
 
-async def send_start_intro(bot: Bot, chat_id: int) -> int | None:
+async def send_start_intro(bot: Bot, chat_id: int, markup: InlineKeyboardMarkup) -> int | None:
+    video_markup = InlineKeyboardMarkup(inline_keyboard=[
+        row for row in markup.inline_keyboard if not (len(row) == 1 and row[0].url == START_INTRO_URL)
+    ])
     try:
         sent = await bot.send_video(
-            chat_id, FSInputFile(START_INTRO_PATH),
-            caption="Что такое Gramly Hello и как работают приветки",
+            chat_id, FSInputFile(START_INTRO_PATH), reply_markup=video_markup,
             supports_streaming=True, request_timeout=12,
         )
-    except (TelegramAPIError, OSError) as exc:
+    except (TelegramBadRequest, FileNotFoundError, PermissionError) as exc:
         logger.warning("Could not send owner start video (%s)", type(exc).__name__)
         return None
+    except (TelegramAPIError, OSError) as exc:
+        logger.warning("Could not send owner start video (%s)", type(exc).__name__)
+        raise
     logger.info("Owner start video delivered")
     return sent.message_id
-
-
-async def show_start_intro(message: Message) -> None:
-    action = current_action.get()
-    if action is not None:
-        if action.screen is not None:
-            action.screen["start_intro"] = True
-        return
-    if message.bot is not None and (message_id := await send_start_intro(message.bot, message.chat.id)):
-        await track_preview((message_id,))
 
 
 async def answer_with_reply_keyboard(message: Message, text: str, markup: ReplyKeyboardMarkup) -> None:

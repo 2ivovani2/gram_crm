@@ -32,6 +32,7 @@ from aiogram.types import (
     SuccessfulPayment,
     Update,
     User,
+    Video,
 )
 
 from gramly_welcome import owner_bot, owner_ui
@@ -79,7 +80,17 @@ class TelegramSession(BaseSession):
             assert data == owner_ui.START_INTRO_PATH.read_bytes()
             assert data[4:8] == b"ftyp"
             self.next_id += 1
-            return SimpleNamespace(message_id=self.next_id)
+            message = Message(
+                message_id=self.next_id,
+                date=datetime.now(UTC),
+                chat=Chat(id=11, type="private"),
+                from_user=User(id=bot.id, is_bot=True, first_name="Gramly"),
+                video=Video(file_id="intro", file_unique_id="intro", width=720, height=960, duration=16),
+                caption=method.caption,
+                reply_markup=method.reply_markup if isinstance(method.reply_markup, InlineKeyboardMarkup) else None,
+            ).as_(bot)
+            self.messages[message.message_id] = message
+            return message
         if isinstance(method, (SendMessage, EditMessageText)):
             if isinstance(method, SendMessage):
                 self.next_id += 1
@@ -304,18 +315,23 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
     load_owner.assert_not_awaited()
     asset = Path(__file__).resolve().parents[2] / "crm/static/learning/00-hello-intro-v1.mp4"
     monkeypatch.setattr(owner_ui, "START_INTRO_PATH", asset)
+    before_start = len(telegram.calls)
     await send_text("/start")
     anchor = state()["message_id"]
+    assert state()["video_menu"] is True and not state()["preview_ids"]
     assert has_link(telegram.messages[anchor], policy_url)
     assert has_link(telegram.messages[anchor], terms_url)
-    assert has_link(telegram.messages[anchor], owner_ui.START_INTRO_URL)
+    assert not has_link(telegram.messages[anchor], owner_ui.START_INTRO_URL)
     intro = [call for call in telegram.calls if isinstance(call, SendVideo)]
     assert len(intro) == 1 and isinstance(intro[0].video, FSInputFile)
     assert intro[0].video.filename == asset.name
-    sent_menu = next(call for call in telegram.calls if isinstance(call, SendMessage)
-                     and "добро пожаловать в Gramly" in call.text)
-    assert telegram.calls.index(sent_menu) < telegram.calls.index(intro[0])
-    intro_id = state()["preview_ids"][0]
+    assert intro[0].caption is None and intro[0].reply_markup is not None
+    assert not any(isinstance(call, SendMessage) for call in telegram.calls[before_start:])
+    intro_id = anchor
+    await click("menu:bots")
+    anchor = state()["message_id"]
+    assert anchor != intro_id and state()["video_menu"] is False
+    assert intro_id not in telegram.messages
     # Aiogram injects `owner`, not `_owner`: this command must not retry forever.
     await send_text("/help")
     assert "Видеообучение и поддержка" in (telegram.messages[anchor].text or "")
@@ -454,7 +470,7 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
     new_anchor = state()["message_id"]
     assert new_anchor != anchor
     assert anchor not in telegram.messages
-    assert "добро пожаловать" in (telegram.messages[new_anchor].text or "")
+    assert telegram.messages[new_anchor].video is not None and telegram.messages[new_anchor].caption is None
     assert await fsm.get_state() is None
     await fsm.set_state(owner_bot.ReconnectBotState.waiting_for_token)
     await fsm.update_data(destination_bot_id=77, catalog_template_id=3)
@@ -472,7 +488,7 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
     assert await fsm.get_state() == owner_bot.AddBotState.waiting_for_token.state
     await send_text("/start")
     assert await fsm.get_state() is None and await fsm.get_data() == {}
-    assert "добро пожаловать" in (telegram.messages[state()["message_id"]].text or "")
+    assert telegram.messages[state()["message_id"]].video is not None
 
     blocked = "Содержимое доступно через заявку на настройку #12."
     ensure_flow.side_effect = ContentSetupLocked(blocked)
