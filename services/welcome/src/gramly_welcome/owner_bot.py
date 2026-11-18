@@ -136,7 +136,13 @@ from .owner_repository import (
     set_webhook_configured,
     update_delay,
 )
-from .owner_ui import OwnerUiMiddleware, answer_with_reply_keyboard, show_owner_ui_page, track_preview
+from .owner_ui import (
+    OwnerUiMiddleware,
+    answer_with_reply_keyboard,
+    privacy_command,
+    show_owner_ui_page,
+    track_preview,
+)
 from .owner_ui import render_owner_ui as answer_with_ui_fallback
 from .owner_ui import render_owner_ui as edit_with_ui_fallback
 from .private_subscriptions import private_manager, private_payload, set_private_renewal
@@ -282,6 +288,8 @@ class OwnerMiddleware(BaseMiddleware):
         event: TelegramObject,
         data: dict[str, Any],
     ) -> Any:
+        if data.get("owner_public_privacy"):
+            return await handler(event, data)
         user = getattr(event, "from_user", None)
         if user is None:
             return None
@@ -418,7 +426,12 @@ async def main_keyboard(*, show_view_offer: bool = False) -> InlineKeyboardMarku
                 "Скрыть предложение View", callback_data="menu:hide-view-offer",
                 emoji_key="delete", theme=theme,
             )])
+    rows.append(_privacy_row())
     return InlineKeyboardMarkup(inline_keyboard=rows)
+
+
+def _privacy_row() -> list[TelegramInlineKeyboardButton]:
+    return [owner_button(text="Политика конфиденциальности", url="https://gramly.tech/privacy/")]
 
 
 def _one_button(text: str, callback: str) -> InlineKeyboardMarkup:
@@ -698,6 +711,14 @@ async def start(message: Message, owner: Owner, state: FSMContext) -> None:
     await show_main_menu(message, owner)
 
 
+@router.message(privacy_command)
+async def privacy(message: Message) -> None:
+    await message.answer(
+        "Политика конфиденциальности Gramly Hello",
+        reply_markup=InlineKeyboardMarkup(inline_keyboard=[_privacy_row()]),
+    )
+
+
 @router.message(Command("help"))
 async def help_command(message: Message, owner: Owner) -> None:
     settings = get_settings()
@@ -708,6 +729,7 @@ async def help_command(message: Message, owner: Owner) -> None:
             inline_keyboard=[
                 [owner_button(text="Видеообучение", web_app=WebAppInfo(url=f"{settings.mini_app_url}?section=learning"), emoji_key="guide", style="primary")],
                 [owner_button(text="Написать в поддержку", url="https://t.me/gramlymanager", emoji_key="help")],
+                _privacy_row(),
                 _home_row(),
             ]
         ),
@@ -778,6 +800,7 @@ async def support_menu(callback: CallbackQuery) -> None:
         "Не отправляйте токены, пароли и коды входа.",
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[
             [owner_button(text="Написать в поддержку", url="https://t.me/gramlymanager", emoji_key="help")],
+            _privacy_row(),
             _home_row(),
         ]))
     await callback.answer()

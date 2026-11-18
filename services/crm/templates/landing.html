@@ -5,71 +5,43 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
   <meta name="theme-color" content="#F3F4EE">
-  <meta name="description" content="Hello встречает подписчиков от вашего имени. Partners связывает ботов с партнёрскими программами. Два продукта Gramly — прямо в Telegram.">
+  <meta name="description" content="Hello встречает новых подписчиков вашего Telegram-канала. Настройте сообщения, медиа и время отправки.">
   <meta property="og:type" content="website">
-  <meta property="og:title" content="Gramly — Hello и Partners для вашего Telegram">
-  <meta property="og:description" content="Приветствия. Партнёрства. В вашем Telegram.">
+  <meta property="og:title" content="Gramly Hello — приветствия для Telegram">
+  <meta property="og:description" content="Автоматические приветствия для новых подписчиков Telegram-канала.">
   <meta property="og:url" content="https://gramly.tech/">
   <meta property="og:image" content="https://gramly.tech/static/brand/favicon-512.png">
-  <title>Gramly — Hello и Partners для вашего Telegram</title>
+  <title>Gramly Hello — приветствия для Telegram</title>
   {% include "ui/favicon.html" %}
   <link rel="stylesheet" href="{% static 'dist/assets/landing.css' %}">
-  <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Gramly","applicationCategory":"BusinessApplication","operatingSystem":"Telegram","url":"https://gramly.tech/","description":"Hello встречает подписчиков, Partners связывает ботов с партнёрскими программами."}</script>
+  <script type="application/ld+json">{"@context":"https://schema.org","@type":"SoftwareApplication","name":"Gramly","applicationCategory":"BusinessApplication","operatingSystem":"Telegram","url":"https://gramly.tech/","description":"Hello встречает новых подписчиков Telegram-канала с помощью вашего бота."}</script>
 </head>
 <body class="landing-page gramly-home">
 <a class="g-skip" href="#main-content">Перейти к содержимому</a>
 <svg class="g-icons" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs>
   <symbol id="g-send" viewBox="0 0 24 24"><path d="m22 2-7 20-4-9L2 9zM11 13 22 2"/></symbol>
-  <symbol id="g-bot" viewBox="0 0 24 24"><rect x="4" y="7" width="16" height="13" rx="5"/><path d="M12 3v4M8 12v2M16 12v2M9 17h6"/></symbol>
   <symbol id="g-layers" viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8l10-5ZM2 12l10 5 10-5M2 16l10 5 10-5"/></symbol>
-  <symbol id="g-wallet" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="15" rx="4"/><path d="M3 8h18M16 13h5M16 3 6 5"/></symbol>
-  <symbol id="g-check" viewBox="0 0 24 24"><path d="m5 12 4 4L19 6"/></symbol>
   <symbol id="g-spark" viewBox="0 0 24 24"><path d="m12 2 2.5 7.5L22 12l-7.5 2.5L12 22l-2.5-7.5L2 12l7.5-2.5z"/></symbol>
 </defs></svg>
 <header class="g-nav" data-landing-nav>
   <nav class="g-wrap g-nav__inner" aria-label="Основная навигация">
     <a class="g-brand" href="#top" aria-label="Gramly, на главную"><span class="g-brand__mark" aria-hidden="true">g</span>gramly</a>
-    <div class="g-nav__links" id="landing-menu" data-nav-links><a href="#partners">Partners</a><a href="#hello">Hello</a><a href="#start">Как начать</a><a href="#faq">Вопросы</a></div>
-    <a class="g-button g-button--outline g-nav__choose" href="#choose">Выбрать продукт</a>
+    <div class="g-nav__links" id="landing-menu" data-nav-links><a href="#hello">Hello</a><a href="#start">Как начать</a><a href="#faq">Вопросы</a></div>
+    <a class="g-button g-button--outline g-nav__choose" href="#choose">Начать с Hello</a>
     <button class="g-menu-toggle" type="button" aria-controls="landing-menu" aria-expanded="false" aria-label="Открыть меню" data-nav-toggle hidden><span></span><span></span></button>
   </nav>
 </header>
 <main id="main-content" tabindex="-1">
   <section class="g-hero" id="top" aria-labelledby="hero-title">
     <div class="g-wrap">
-      <div class="g-masthead"><p class="g-wordmark" aria-hidden="true">gramly_</p><div class="g-masthead__index"><p class="g-mono">HELLO + PARTNERS</p><p>Инструменты для тех,<br>кто развивает свой Telegram.</p><div class="g-pixels" aria-hidden="true"></div></div></div>
+      <div class="g-masthead"><p class="g-wordmark" aria-hidden="true">gramly_</p><div class="g-masthead__index"><p class="g-mono">GRAMLY HELLO</p><div class="g-pixels" aria-hidden="true"></div></div></div>
       <div class="g-hero__row">
-        <div class="g-hero__copy"><p class="g-eyebrow">СОЗДАНО ДЛЯ TELEGRAM</p><h1 id="hero-title">Приветствия.<br>Партнёрства.<br>В вашем Telegram.</h1><p class="g-hero__lead">Hello встречает подписчиков от вашего имени. Partners связывает ботов с партнёрскими программами.</p></div>
+        <div class="g-hero__copy"><p class="g-eyebrow">СОЗДАНО ДЛЯ TELEGRAM</p><h1 id="hero-title">Приветствия для&nbsp;Telegram</h1><p class="g-hero__lead">Встречайте новых подписчиков от имени своего бота. Настройте первое сообщение или целую цепочку.</p><a class="g-button g-button--outline" href="#start">Как настроить Hello</a></div>
         <div class="g-scene g-scene--hero" data-lottie-scene>
           <div class="g-scene__caption"><span>TELEGRAM / GRAMLY</span><button class="g-motion-toggle" type="button" data-motion-toggle hidden aria-pressed="false">Пауза</button></div>
           <div class="g-mascot g-mascot--hero" data-mascot="thumb" data-parallax="14" role="img" aria-label="Cubigator — маскот Gramly показывает большой палец"><img data-mascot-poster src="{% static 'brand/cubigator-wave.png' %}" alt="" width="1254" height="1254" fetchpriority="high"></div>
           <div class="g-color-channels" aria-hidden="true"><span></span><span></span></div>
         </div>
-      </div>
-      <div class="g-product-index" aria-label="Продукты Gramly">
-        <a class="g-product-link g-product-link--partners" href="#partners"><span class="g-product-link__label">GRAMLY.PARTNERS</span><span class="g-product-link__plus" aria-hidden="true">+</span><strong>Ваши боты. Партнёрские программы. Один кабинет.</strong></a>
-        <a class="g-product-link g-product-link--hello" href="#hello"><span class="g-product-link__label">GRAMLY.HELLO</span><span class="g-product-link__plus" aria-hidden="true">+</span><strong>Первое сообщение, которое хочется прочитать.</strong></a>
-      </div>
-    </div>
-  </section>
-  <section class="g-chapter g-chapter--partners" id="partners" aria-labelledby="partners-title">
-    <div class="g-wrap g-chapter__row">
-      <div class="g-chapter__copy" data-reveal>
-        <p class="g-eyebrow">БОТЫ / ПРОГРАММЫ / ВЫПЛАТЫ</p><h2 class="g-product-title" id="partners-title">Partners</h2>
-        <p class="g-chapter__lead">Подключайте своих ботов к партнёрским программам. Продажи, начисления и статусы выплат — в одном кабинете.</p>
-        <ul class="g-features"><li><svg class="g-icon" aria-hidden="true"><use href="#g-bot"/></svg>Подключение и управление ботами</li><li><svg class="g-icon" aria-hidden="true"><use href="#g-layers"/></svg>Программы, продажи и начисления</li><li><svg class="g-icon" aria-hidden="true"><use href="#g-wallet"/></svg>Заявки и история выплат</li></ul>
-        {% if partners_bot_username %}<a class="g-button g-button--partners" href="https://t.me/{{ partners_bot_username }}?start=from_landing" target="_blank" rel="noopener noreferrer">Открыть Partners<svg class="g-icon" aria-hidden="true"><use href="#g-send"/></svg></a>{% else %}<span class="g-button g-button--disabled" aria-disabled="true">Ссылка временно недоступна</span>{% endif %}
-      </div>
-      <div class="g-scene g-scene--partners" data-lottie-scene data-reveal>
-        <div class="g-scene__caption"><span>PARTNERS / ПРИМЕР КАБИНЕТА</span><button class="g-motion-toggle" type="button" data-motion-toggle hidden aria-pressed="false">Пауза</button></div>
-        <div class="g-cabinet">
-          <div class="g-cabinet__header"><span><svg class="g-icon" aria-hidden="true"><use href="#g-layers"/></svg>Partners</span><small>ДЕМО</small></div>
-          <div class="g-cabinet__tabs" aria-hidden="true"><span>Обзор</span><span>Мои боты</span><span>Выплаты</span></div>
-          <div class="g-cabinet__program"><p>ВАША ПАРТНЁРСКАЯ ПРОГРАММА</p><strong>Всё на своих местах.</strong></div>
-          <div class="g-cabinet__bot"><span class="g-bot-avatar"><svg class="g-icon" aria-hidden="true"><use href="#g-bot"/></svg></span><span>Ваш Telegram-бот</span><svg class="g-icon" aria-hidden="true"><use href="#g-check"/></svg></div>
-        </div>
-        <div class="g-mascot g-mascot--gift" data-mascot="gift" data-parallax="-14" role="img" aria-label="Cubigator — маскот Gramly с подарком"><img data-mascot-poster src="{% static 'brand/cubigator-wave.png' %}" alt="" width="1254" height="1254" loading="lazy"></div>
-        <div class="g-accrual"><svg class="g-icon" aria-hidden="true"><use href="#g-check"/></svg><strong>Начисление учтено</strong><p>Пример статуса в кабинете</p></div>
       </div>
     </div>
   </section>
@@ -91,31 +63,26 @@
   </section>
   <section class="g-start g-section" id="start" aria-labelledby="start-title"><div class="g-wrap" data-reveal>
     <p class="g-eyebrow">ПРОСТО НАЧАТЬ</p><h2 id="start-title">От идеи до первого запуска.</h2>
-    <div class="g-start__columns">
-      <article class="g-steps g-steps--partners"><h3>GRAMLY.PARTNERS</h3><ol><li><h4>Подключите бота</h4><p>Добавьте своего бота в кабинет Partners.</p></li><li><h4>Выберите программу</h4><p>Ознакомьтесь с условиями и настройте подключение.</p></li><li><h4>Следите за результатом</h4><p>Проверяйте продажи, начисления и статусы выплат.</p></li></ol></article>
-      <article class="g-steps g-steps--hello"><h3>GRAMLY.HELLO</h3><ol><li><h4>Добавьте бота и канал</h4><p>Подключите своего Telegram-бота.</p></li><li><h4>Соберите приветствие</h4><p>Выберите сообщения, медиа и кнопки.</p></li><li><h4>Запустите сценарий</h4><p>Hello встретит новых подписчиков за вас.</p></li></ol></article>
-    </div>
+    <div class="g-steps"><ol><li><h3>Добавьте бота и канал</h3><p>Подключите своего Telegram-бота.</p></li><li><h3>Соберите приветствие</h3><p>Выберите сообщения, медиа и кнопки.</p></li><li><h3>Запустите сценарий</h3><p>Hello встретит новых подписчиков за вас.</p></li></ol></div>
   </div></section>
   <section class="g-faq g-section" id="faq" aria-labelledby="faq-title"><div class="g-wrap" data-reveal>
     <p class="g-eyebrow">ЕЩЁ ПАРА ДЕТАЛЕЙ</p><h2 id="faq-title">Коротко о главном.</h2>
     <div class="g-faq__list">
-      <details name="gramly-faq"><summary>Можно подключить своего бота?<span aria-hidden="true">+</span></summary><div><p>Да. В Hello и Partners вы подключаете собственного Telegram-бота. Дальнейшая настройка зависит от задачи — приветствия для канала или участие в партнёрской программе.</p></div></details>
+      <details name="gramly-faq"><summary>Можно подключить своего бота?<span aria-hidden="true">+</span></summary><div><p>Да. Подключите своего Telegram-бота и выберите канал, для которого он будет отправлять приветствия.</p></div></details>
       <details name="gramly-faq"><summary>Что можно настроить в Hello?<span aria-hidden="true">+</span></summary><div><p>Текст, медиа, кнопки и время отправки сообщений. Соберите последовательность приветствий, проверьте её в редакторе и запустите для своего канала.</p></div></details>
-      <details name="gramly-faq"><summary>Что доступно в Partners?<span aria-hidden="true">+</span></summary><div><p>Подключение ботов к партнёрским программам, продажи, начисления, заявки и история выплат — в одном кабинете.</p></div></details>
-      <details name="gramly-faq"><summary>Нужно устанавливать приложение?<span aria-hidden="true">+</span></summary><div><p>Нет. Оба продукта работают внутри Telegram. Кабинеты открываются как Mini App.</p></div></details>
+      <details name="gramly-faq"><summary>Нужно устанавливать приложение?<span aria-hidden="true">+</span></summary><div><p>Нет. Hello открывается прямо в Telegram.</p></div></details>
     </div>
   </div></section>
   <section class="g-choose g-section" id="choose" aria-labelledby="choose-title"><div class="g-wrap">
-    <div class="g-choose__panel" data-reveal><div class="g-color-channels" aria-hidden="true"><span></span><span></span></div><h2 id="choose-title">Начните со своего бота.</h2><p>Два продукта. Выберите задачу.</p>
+    <div class="g-choose__panel" data-reveal><div class="g-color-channels" aria-hidden="true"><span></span><span></span></div><h2 id="choose-title">Начните со своего бота.</h2>
       <div class="g-choose__buttons">
-        {% if partners_bot_username %}<a class="g-button g-button--partners" href="https://t.me/{{ partners_bot_username }}?start=from_landing" target="_blank" rel="noopener noreferrer">Открыть Partners<svg class="g-icon" aria-hidden="true"><use href="#g-send"/></svg></a>{% else %}<span class="g-button g-button--disabled" aria-disabled="true">Partners временно недоступен</span>{% endif %}
         {% if welcome_bot_username %}<a class="g-button g-button--hello" href="https://t.me/{{ welcome_bot_username }}?startapp=dashboard" target="_blank" rel="noopener noreferrer">Открыть Hello<svg class="g-icon" aria-hidden="true"><use href="#g-send"/></svg></a>{% else %}<span class="g-button g-button--disabled" aria-disabled="true">Hello временно недоступен</span>{% endif %}
       </div>
     </div>
     <div class="g-footer-links"><p>Ещё у Gramly есть {% if view_bot_username %}<a href="https://t.me/{{ view_bot_username }}?start=from_landing" target="_blank" rel="noopener noreferrer">View — аналитика каналов в Telegram</a>{% else %}View — аналитика каналов в Telegram{% endif %}.</p><a href="https://t.me/gramlymanager" target="_blank" rel="noopener noreferrer">Поддержка</a></div>
   </div></section>
 </main>
-<footer class="g-footer"><div class="g-wrap"><a class="g-brand" href="#top">gramly</a><p>Внутри Telegram <span>© {% now "Y" %} Gramly</span></p></div></footer>
+<footer class="g-footer"><div class="g-wrap"><a class="g-brand" href="#top">gramly</a><a class="g-privacy-link" href="{% url 'hello-privacy' %}">Политика конфиденциальности</a><p>© {% now "Y" %} Gramly</p></div></footer>
 <script type="module" src="{% static 'dist/assets/landing.js' %}"></script>
 </body>
 </html>

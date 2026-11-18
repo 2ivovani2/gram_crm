@@ -9,6 +9,7 @@ from sqlalchemy import (
     DateTime,
     ForeignKey,
     Index,
+    Integer,
     String,
     Text,
     UniqueConstraint,
@@ -53,14 +54,19 @@ class Customer(Base):
 
 class Author(Base):
     __tablename__ = "circles_author"
+    rich_text: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     __table_args__ = (
         CheckConstraint("gender IN ('female','male')", name="circles_author_gender_check"),
         CheckConstraint("price_cents > 0", name="circles_author_price_cents_check"),
+        CheckConstraint("stars_price > 0", name="circles_author_stars_price_check"),
+        CheckConstraint("rub_price_cents > 0", name="circles_author_rub_price_cents_check"),
     )
     id: Mapped[int] = mapped_column(primary_key=True)
     telegram_username: Mapped[str | None] = mapped_column(String(32))
     photo_id: Mapped[str | None] = mapped_column(ForeignKey("partners_media.id"))
     price_cents: Mapped[int | None] = mapped_column(BigInteger)
+    stars_price: Mapped[int | None] = mapped_column(Integer)
+    rub_price_cents: Mapped[int | None] = mapped_column(BigInteger)
     resale_allowed: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     name: Mapped[str] = mapped_column(String(128))
     gender: Mapped[str] = mapped_column(String(8))
@@ -71,15 +77,20 @@ class Author(Base):
 
 class Clip(Base):
     __tablename__ = "circles_clip"
+    rich_text: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     __table_args__ = (
         Index("circles_clip_feed", "published_at", "sort_order", "id"),
         CheckConstraint("price_cents > 0", name="circles_clip_price_cents_check"),
+        CheckConstraint("stars_price > 0", name="circles_clip_stars_price_check"),
+        CheckConstraint("rub_price_cents > 0", name="circles_clip_rub_price_cents_check"),
     )
     id: Mapped[int] = mapped_column(primary_key=True)
     author_id: Mapped[int] = mapped_column(ForeignKey("circles_author.id"), index=True)
     media_id: Mapped[str] = mapped_column(ForeignKey("partners_media.id"), unique=True)
     title: Mapped[str] = mapped_column(String(128))
     price_cents: Mapped[int | None] = mapped_column(BigInteger)
+    stars_price: Mapped[int | None] = mapped_column(Integer)
+    rub_price_cents: Mapped[int | None] = mapped_column(BigInteger)
     sort_order: Mapped[int] = mapped_column(default=0)
     published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     archived_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
@@ -105,12 +116,18 @@ class Pack(Base):
     __table_args__ = (
         UniqueConstraint("kind", "units"),
         CheckConstraint("kind IN ('views','reveals') AND units > 0 AND "
-                        "(price_cents IS NULL OR price_cents > 0) AND (NOT published OR price_cents IS NOT NULL)", name="circles_pack_catalog_check"),
+                        "(price_cents IS NULL OR price_cents > 0) AND "
+                        "(NOT published OR price_cents IS NOT NULL OR stars_price IS NOT NULL)",
+                        name="circles_pack_catalog_check"),
+        CheckConstraint("stars_price > 0", name="circles_pack_stars_price_check"),
+        CheckConstraint("rub_price_cents > 0", name="circles_pack_rub_price_cents_check"),
     )
     id: Mapped[int] = mapped_column(primary_key=True)
     kind: Mapped[str] = mapped_column(String(8))
     units: Mapped[int]
     price_cents: Mapped[int | None] = mapped_column(BigInteger)
+    stars_price: Mapped[int | None] = mapped_column(Integer)
+    rub_price_cents: Mapped[int | None] = mapped_column(BigInteger)
     published: Mapped[bool] = mapped_column(default=False)
 
 
@@ -118,7 +135,9 @@ class Order(Base):
     __tablename__ = "circles_order"
     __table_args__ = (
         UniqueConstraint("is_test", "provider_invoice_id"),
-        CheckConstraint("units > 0 AND price_cents > 0 AND ("
+        CheckConstraint("units > 0 AND ((provider = 'crypto_pay' AND price_cents IS NOT NULL AND price_cents > 0 "
+            "AND stars_amount IS NULL) OR (provider = 'telegram_stars' AND price_cents IS NULL "
+            "AND stars_amount IS NOT NULL AND stars_amount > 0)) AND ("
             "(kind IN ('views','reveals') AND pack_id IS NOT NULL AND target_id IS NULL AND purchase IS NULL) OR "
             "(kind IN ('clip','author') AND pack_id IS NULL AND target_id IS NOT NULL AND purchase IS NOT NULL))",
             name="circles_order_snapshot_check"),
@@ -134,7 +153,10 @@ class Order(Base):
     purchase: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     kind: Mapped[str] = mapped_column(String(8))
     units: Mapped[int]
-    price_cents: Mapped[int] = mapped_column(BigInteger)
+    price_cents: Mapped[int | None] = mapped_column(BigInteger)
+    provider: Mapped[str] = mapped_column(String(24), default="crypto_pay", server_default="crypto_pay")
+    stars_amount: Mapped[int | None] = mapped_column(Integer)
+    checkout_query_id: Mapped[str | None] = mapped_column(String(128))
     is_test: Mapped[bool]
     status: Mapped[str] = mapped_column(String(24), default="queued")
     provider_invoice_id: Mapped[str | None] = mapped_column(String(128))
@@ -152,6 +174,7 @@ class Order(Base):
 
 class Task(Base):
     __tablename__ = "circles_task"
+    rich_text: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     __table_args__ = (CheckConstraint(
         "kind IN ('clips','streak','invite') AND target > 0 AND reward_kind IN ('views','reveals') "
         "AND (reward IS NULL OR reward > 0) AND (NOT published OR reward IS NOT NULL)", name="circles_task_reward_check"),)
@@ -175,6 +198,7 @@ class TaskClaim(Base):
 
 class NoticeConfig(Base):
     __tablename__ = "circles_notice_config"
+    rich_text: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     __table_args__ = (
         CheckConstraint("id = 1", name="circles_notice_config_id_check"),
         CheckConstraint("interval_hours IN (3,4)", name="circles_notice_config_interval_hours_check"),

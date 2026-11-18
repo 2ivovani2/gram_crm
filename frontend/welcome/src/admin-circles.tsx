@@ -2,12 +2,13 @@ import React, { useEffect, useRef, useState } from "react";
 import { Button, Dialog } from "@santi020k/lumen-react";
 import { allowed, date, TeamIdentity } from "./partners/api";
 import { Confirm, Empty, ErrorNotice, Loading, useMutation, useResource } from "./partners/shared";
+import { CircleEmoji, CircleSpan, CirclesRichField, richForm } from "./circles-rich-field";
 import "./admin-circles.css";
 
 type RecordRow = Record<string, unknown> & { id: number | string };
 type PageData = { items: RecordRow[]; page: number; has_more: boolean };
 type PurchaseData = PageData & {
-  paid: number; revenue_usd: string; review: number;
+  paid: number; revenue_usd: string; revenue_stars?: number; review: number;
   popular: { kind: string; units: number; orders: number; revenue_usd: string }[];
 };
 type Guard = (go: () => void) => void;
@@ -22,7 +23,8 @@ const labels = {
 };
 const statuses: Record<string, string> = {
   paid: "Оплачен", pending: "Счёт выставлен", queued: "В очереди", creating: "Готовится",
-  review: "На сверке", invoice_unknown: "На сверке", expired: "Истёк", cancelled: "Отменён",
+  review: "На сверке", invoice_unknown: "На сверке", expired: "Истёк", cancelled: "Отменён", refunded: "Возвращён",
+  checkout: "Подтверждается",
   draft: "Черновик", published: "Опубликован", archived: "Архив",
 };
 const kindLabel = (value: unknown) => value === "views" ? "Просмотры" : "Раскрытия";
@@ -53,7 +55,7 @@ function Orders({ items }: { items: RecordRow[] }) {
         <td>{row.id}</td><td>{purchase ? <details>
           <summary>{row.kind === "author" ? "Анкета" : "Кружок"} · {purchase.title}</summary>
           <ul>{purchase.clips.map(clip => <li key={clip.id}>{clip.title}</li>)}</ul>
-        </details> : `${kindLabel(row.kind)} · ${row.units}`}</td><td>{amount(row.price_cents)}</td>
+        </details> : `${kindLabel(row.kind)} · ${row.units}`}</td><td>{typeof row.stars_amount === "number" ? `${row.stars_amount} Stars` : amount(row.price_cents)}</td>
         <td>{statuses[String(row.status)] || String(row.status)}
           {row.last_error_code ? <small>{String(row.last_error_code)}</small> : null}</td>
         <td>{displayDate(row.created_at)}</td>
@@ -115,7 +117,7 @@ function Purchases({ isTest }: { isTest: boolean }) {
     {data && <>
       <dl className="partners-stats">
         <div><dt>Успешные оплаты</dt><dd>{data.paid}</dd></div>
-        <div><dt>Выручка</dt><dd>{data.revenue_usd} USD</dd></div>
+        <div><dt>Выручка</dt><dd>{data.revenue_usd} USD{Boolean(data.revenue_stars) && ` · ${data.revenue_stars} Stars`}</dd></div>
         <div><dt>На сверке</dt><dd>{data.review}</dd></div>
       </dl>
       {!!data.popular.length && <details><summary>Популярные пакеты</summary><ul>
@@ -208,7 +210,19 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
     setLocalPreview(url);
     return () => URL.revokeObjectURL(url);
   }, [file]);
-  const [price, setPrice] = useState(row?.price_cents ? (Number(row.price_cents) / 100).toFixed(2) : "");
+  const emojis = useResource<CircleEmoji[]>("/circles/emoji", true);
+  const textField = (name: string, label: string, limit: number, rows?: number) =>
+    <CirclesRichField name={name} label={label} initial={String(row?.[name] ?? "")} rows={rows} limit={limit}
+      formatting={(row?.rich_text as Record<string, CircleSpan[]> | undefined)?.[name]}
+      catalog={emojis.data ?? undefined} dirty={setDirty} />;
+  const prices = canPrice && kind !== "tasks" && <>
+    <label>Цена Crypto Pay, USD <input name="usd_price" inputMode="decimal"
+      defaultValue={row?.price_cents ? (Number(row.price_cents) / 100).toFixed(2) : ""} /></label>
+    <label>Цена, Stars <input name="stars_price" type="number" inputMode="numeric" min={1} max={1000000} step={1}
+      defaultValue={String(row?.stars_price ?? "")} /></label>
+    <label>Цена, ₽ <input name="rub_price" inputMode="decimal"
+      defaultValue={row?.rub_price_cents ? (Number(row.rub_price_cents) / 100).toFixed(2) : ""} /></label>
+  </>;
   const [busy, setBusy] = useState(false);
   const field = (name: string, title: string, type = "text", fallback = "", required = true) =>
     <label>{title}<input name={name} type={type} min={type === "number" ? "0" : undefined}
@@ -243,16 +257,22 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
     setBusy(true); setLocalError("");
     try {
       let body: Record<string, unknown>;
-      const normalized = price.trim().replace(",", ".");
-      if ((canPrice || kind === "packs") && normalized && !/^\d+(\.\d{1,2})?$/.test(normalized)) {
-        setLocalError("Укажите цену в USD с точностью до цента."); return;
+      const usd = value("usd_price").trim().replace(",", ".");
+      const rub = value("rub_price").trim().replace(",", ".");
+      const stars = value("stars_price");
+      if ([usd, rub].some(price => price && !/^\d+(\.\d{1,2})?$/.test(price))) {
+        setLocalError("Укажите сумму USD или ₽ с точностью до сотых."); return;
       }
-      const pricing = canPrice ? {price_cents: normalized ? Math.round(Number(normalized) * 100) : null} : {};
+      const pricing = canPrice ? {
+        price_cents: usd ? Math.round(Number(usd) * 100) : null,
+        rub_price_cents: rub ? Math.round(Number(rub) * 100) : null,
+        stars_price: stars ? Number(stars) : null,
+      } : {};
       if (kind === "clips") {
         if (!media) { setLocalError("Загрузите и проверьте видео перед сохранением."); return; }
         if (!selectedAuthor) { setLocalError("Выберите автора."); return; }
         body = { title: value("title"), author_id: Number(selectedAuthor), media_id: media,
-          sort_order: Number(value("sort_order")), status: value("status"), ...pricing };
+          sort_order: Number(value("sort_order")), status: value("status"), rich_text: richForm(form, "title"), ...pricing };
       } else if (kind === "authors") {
         let photoId = photo;
         if (file) {
@@ -269,12 +289,12 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
         const published = form.has("published");
         body = { name: value("name"), gender: value("gender"), teaser: value("teaser"), photo_id: photoId || null,
           telegram_username: value("telegram_username").trim().replace(/^@/, "") || null,
-          resale_allowed: published || Boolean(row?.resale_allowed), profile: value("profile"), published, ...pricing };
+          resale_allowed: published || Boolean(row?.resale_allowed), profile: value("profile"), published, rich_text: richForm(form, "name", "teaser", "profile"), ...pricing };
       } else if (kind === "packs") {
         body = { kind: row?.kind ?? value("kind"), units: row ? Number(row.units) : Number(value("units")),
-          price_cents: normalized ? Math.round(Number(normalized) * 100) : null, published: form.has("published") };
+          ...pricing, published: form.has("published") };
       } else {
-        body = { title: value("title"), kind: value("kind"), target: Number(value("target")),
+        body = { title: value("title"), kind: value("kind"), target: Number(value("target")), rich_text: richForm(form, "title"),
           reward_kind: value("reward_kind"), reward: value("reward") ? Number(value("reward")) : null,
           published: form.has("published") };
       }
@@ -292,9 +312,9 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
     {kind !== "clips" && <h3>{row ? `Редактировать ${labels[kind][1]}` : `Добавить ${labels[kind][1]}`}</h3>}
     <fieldset disabled={busy || upload.busy} className="partners-form">
       {kind === "authors" && <>
-        {field("name", "Имя автора")}
+        {textField("name", "Имя автора", 128)}
         {choices("gender", "Категория", [["female", "Женская"], ["male", "Мужская"]])}
-        {field("teaser", "Публичное описание")}
+        {textField("teaser", "Описание анкеты", 256, 4)}
         {field("telegram_username", "Контакт автора в Telegram", "text", "", false)}
         <label>Фото автора <input type="file" accept="image/jpeg,image/png" key={photoReset} onChange={event =>
           setFile(event.target.files?.[0] ?? null)} /></label>
@@ -304,11 +324,10 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
             Удалить фото
           </Button>
         </>}
-        <label>Полная анкета <textarea name="profile" className="resize-none" required maxLength={2000} rows={6}
-          defaultValue={String(row?.profile || "")} /></label>
+        {textField("profile", "Полная анкета", 2000, 6)}
       </>}
       {kind === "clips" && <>
-        {field("title", "Название")}
+        {textField("title", "Название", 128)}
         {row ? <p>Автор <strong>{String(row.author_name ?? row.author_id)}</strong></p> : <>
           <label>Поиск автора по имени <input value={authorSearch} maxLength={64} onChange={event =>
             setAuthorSearch(event.target.value)} /></label>
@@ -338,17 +357,15 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
         {preview && <ClipPreview url={preview} duration={prepared?.duration_seconds ?? row?.duration_seconds}
           size={prepared?.size_bytes ?? row?.size_bytes} trimmed={prepared?.was_trimmed ?? row?.was_trimmed} />}
       </>}
-      {(kind === "authors" || kind === "clips") && canPrice &&
-        <label>Цена, USD <input inputMode="decimal" placeholder="Без цены не продаётся"
-          value={price} onChange={event => setPrice(event.target.value)} /></label>}
       {kind === "packs" && <>
         {row ? <p>{kindLabel(row.kind)} · {String(row.units)}</p> : <>
           <input type="hidden" name="kind" value="views" />{field("units", "Количество просмотров", "number")}
         </>}
-        <label>Цена, USD <input inputMode="decimal" value={price} onChange={event => setPrice(event.target.value)} /></label>
       </>}
+      {prices}
+      {emojis.error && kind !== "packs" && <ErrorNotice error={emojis.error} retry={emojis.reload} />}
       {kind === "tasks" && <>
-        {field("title", "Название")}
+        {textField("title", "Название", 128)}
         {choices("kind", "Условие", [["clips", "Новые просмотры"], ["streak", "Дни подряд"], ["invite", "Приглашения"]])}
         {field("target", "Требуемое число", "number", "1")}
         {choices("reward_kind", "Награда", units)}
@@ -465,7 +482,8 @@ function Catalogue({ kind, access, dirty, guard, author, openClips }: {
 }
 
 function Notices({writable, setDirty}: {writable: boolean; setDirty: (value: boolean) => void}) {
-  const resource = useResource<{enabled: boolean; interval_hours: number; message: string}>("/circles/notifications", true);
+  const resource = useResource<{enabled: boolean; interval_hours: number; message: string; rich_text?: {message?: CircleSpan[]}}>("/circles/notifications", true);
+  const emojis = useResource<CircleEmoji[]>("/circles/emoji", true);
   const mutation = useMutation(true);
   if (resource.error) return <ErrorNotice error={resource.error} retry={resource.reload} />;
   if (!resource.data) return <Loading />;
@@ -474,7 +492,7 @@ function Notices({writable, setDirty}: {writable: boolean; setDirty: (value: boo
     event.preventDefault();
     const form = new FormData(event.currentTarget);
     if (await mutation.run("/circles/notifications", {
-      enabled: form.has("enabled"), interval_hours: Number(form.get("interval")), message: String(form.get("message") ?? "").trim(),
+      enabled: form.has("enabled"), interval_hours: Number(form.get("interval")), message: String(form.get("message") ?? ""), rich_text: richForm(form, "message"),
     }, "PUT")) { setDirty(false); resource.reload(); }
   }}>
     <fieldset disabled={!writable || mutation.busy}>
@@ -483,7 +501,9 @@ function Notices({writable, setDirty}: {writable: boolean; setDirty: (value: boo
         <option value="4">Каждые 4 часа · 10:00, 14:00, 18:00, 22:00</option>
         <option value="3">Каждые 3 часа · 10:00, 13:00, 16:00, 19:00</option>
       </select></label>
-      <label>Текст уведомления <textarea name="message" className="resize-none" rows={5} defaultValue={policy.message} required maxLength={500} /></label>
+      <CirclesRichField name="message" label="Текст уведомления" rows={5} initial={policy.message}
+        formatting={policy.rich_text?.message} catalog={emojis.data ?? undefined} limit={500} dirty={setDirty} />
+      {emojis.error && <ErrorNotice error={emojis.error} retry={emojis.reload} />}
       {writable && <Button type="submit">Сохранить</Button>}
     </fieldset>
     {mutation.error && <ErrorNotice error={mutation.error} />}

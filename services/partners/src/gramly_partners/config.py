@@ -30,6 +30,7 @@ class Settings(BaseSettings):
     circles_direct_checkout_enabled: bool = False
     circles_reactivation_enabled: bool = False
     circles_checkout_enabled: bool = False
+    circles_stars_checkout_enabled: bool = False
     circles_sticker_file_id: str = ""
     circles_digest_sticker_file_id: str = ""
     # Legacy configuration compatibility; Telegram identities never grant staff access.
@@ -108,7 +109,7 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def payment_transport(self):
-        if self.stars_enabled:
+        if self.stars_enabled or self.circles_stars_checkout_enabled:
             if self.worker_concurrency < 2:
                 raise ValueError("Stars requires reserved urgent worker capacity")
             if self.telegram_test_environment != (self.payment_environment == "test"):

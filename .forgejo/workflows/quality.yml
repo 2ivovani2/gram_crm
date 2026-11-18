@@ -179,7 +179,7 @@ jobs:
           SOURCE_CONTRACT_GREP=$(cat "$PARTITION_FILE")
           WELCOME_CATALOG_TEST_URL=http://127.0.0.1:5187 npx playwright test "${SPECS[@]}" --project=chromium --workers=1 --grep-invert "$SOURCE_CONTRACT_GREP" --output=test-results/production
           WELCOME_CATALOG_TEST_URL=http://127.0.0.1:5189 npx playwright test "${SPECS[@]}" --project=chromium --workers=1 --grep "$SOURCE_CONTRACT_GREP" --output=test-results/source
-      - run: npm audit --audit-level=high
+      - run: node ops/ci/check-npm-audit.mjs
 
   manifests:
     runs-on: ubuntu-latest

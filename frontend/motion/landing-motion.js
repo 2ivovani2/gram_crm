@@ -1,7 +1,6 @@
 import gsap from "gsap";
 import { ScrollTrigger } from "gsap/ScrollTrigger";
 import thumbUrl from "../assets/landing/crocosaurus-thumb.json?url";
-import giftUrl from "../assets/landing/crocosaurus-gift.json?url";
 
 gsap.registerPlugin(ScrollTrigger);
 
@@ -39,7 +38,7 @@ export function initLandingMotion() {
       container.setAttribute("aria-hidden", "true");
       mascot.node.append(container);
       const animation = lottie.loadAnimation({ container, renderer: "svg", loop: true, autoplay: false,
-        path: mascot.node.dataset.mascot === "gift" ? giftUrl : thumbUrl,
+        path: thumbUrl,
         rendererSettings: { progressiveLoad: false, preserveAspectRatio: "xMidYMid meet" } });
       mascot.animation = animation;
       animation.addEventListener("DOMLoaded", () => {

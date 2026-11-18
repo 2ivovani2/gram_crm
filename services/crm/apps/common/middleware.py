@@ -17,7 +17,7 @@ class PublicSurfaceMiddleware:
             # Retain the existing deployment flag so old public workloads stay
             # restricted while images and manifests roll forward separately.
             host = request.META.get("HTTP_HOST", "").split(":", 1)[0].lower()
-            public_path = request.path == "/" or request.path.startswith(PUBLIC_PREFIXES)
+            public_path = request.path in {"/", "/privacy/"} or request.path.startswith(PUBLIC_PREFIXES)
             if host not in PUBLIC_HOSTS or not public_path:
                 return render(request, "404.html", status=404)
         return self.get_response(request)

@@ -45,7 +45,7 @@ from .telegram import Telegram, TelegramError
 router = APIRouter()
 Provider = Literal["telegram_stars", "crypto_pay", "rub_mock"]
 CRYPTO_PAY_PAYLOAD_PREFIX = "gramlypartners:"
-_LANES = cycle(range(5))
+_LANES = cycle(range(6))
 
 
 def now() -> datetime:
@@ -218,9 +218,9 @@ async def _checkout_valid(session, order: PaymentOrder | None, buyer: int, bot_i
     return bool(bundle and bundle.publication_version == order.publication_version)
 
 
-def _invoice_markup(url: str) -> dict:
+def _invoice_markup(url: str, label: str = "Оплатить") -> dict:
     from .bot import ICONS
-    return {"inline_keyboard": [[{"text": "Оплатить", "url": url,
+    return {"inline_keyboard": [[{"text": label, "url": url,
                                   "icon_custom_emoji_id": ICONS["cabinet"], "style": "primary"}]]}
 
 
@@ -454,9 +454,9 @@ async def verify_crypto(session, keyring, raw: dict, *, is_test: bool, fee_rate:
                   paid_at=payment_time(raw.get("paid_at")))
 
 
-async def _claim(sessions, model, statuses: tuple[str, ...]):
+async def _claim(sessions, model, statuses: tuple[str, ...], *filters):
     async with sessions() as session:
-        row = await session.scalar(select(model).where(model.status.in_(statuses), model.due_at <= now(),
+        row = await session.scalar(select(model).where(*filters, model.status.in_(statuses), model.due_at <= now(),
             or_(model.lease_until.is_(None), model.lease_until <= now()))
             .order_by(model.due_at, model.id).limit(1).with_for_update(skip_locked=True))
         if not row:
@@ -773,6 +773,7 @@ async def tick(sessions: async_sessionmaker[AsyncSession], settings: Settings,
     async with httpx.AsyncClient() as client:
         crypto = CryptoPay(client, settings.crypto_pay_api_token, settings.crypto_pay_api_base_url)
         # Rotate bounded work classes without letting a continuously replenished invoice lane starve payouts.
+        from .circles_payments import stars_invoice_step
         from .circles_payments import step as circles_step
 
         lane = next(_LANES)
@@ -780,7 +781,8 @@ async def tick(sessions: async_sessionmaker[AsyncSession], settings: Settings,
                  lambda: _payout_step(sessions, settings, crypto),
                  lambda: _invoice_step(sessions, settings, telegram, crypto, keyring),
                  lambda: _stars_receipt_step(sessions, settings, telegram, keyring),
-                 lambda: circles_step(sessions, settings, crypto, keyring)]
+                 lambda: circles_step(sessions, settings, crypto, keyring),
+                 lambda: stars_invoice_step(sessions, settings, telegram, keyring)]
         for offset in range(len(steps)):
             if await steps[(lane + offset) % len(steps)]():
                 return True

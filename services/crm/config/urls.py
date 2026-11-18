@@ -1,4 +1,5 @@
 from django.contrib import admin
+from django.views.generic import TemplateView
 from django.urls import path, include
 from django.conf import settings
 from apps.common.views import HealthCheckView, LandingView
@@ -7,6 +8,7 @@ from apps.telegram_bot.webhook import TelegramWebhookView
 urlpatterns = [
     # Landing page (gramly.tech)
     path("", LandingView.as_view(), name="landing"),
+    path("privacy/", TemplateView.as_view(template_name="hello_privacy.html"), name="hello-privacy"),
     # Django admin (superuser/backup tool only)
     path("django-admin/", admin.site.urls),
     # Telegram webhook

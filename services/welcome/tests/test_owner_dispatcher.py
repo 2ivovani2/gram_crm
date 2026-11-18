@@ -34,6 +34,7 @@ from aiogram.types import (
 from gramly_welcome import owner_bot
 from gramly_welcome.bot_ui import BotUiTheme
 from gramly_welcome.content_compiler import CompiledOperation
+from gramly_welcome.content_service import ContentSetupLocked
 from gramly_welcome.models import ContentFlow, ContentFlowVersion, ContentStep, ManagedBot, Owner
 from gramly_welcome.owner_ui import OwnerUiMiddleware
 
@@ -180,7 +181,8 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
             pass
 
     monkeypatch.setattr(owner_bot, "session_factory", Database)
-    monkeypatch.setattr(owner_bot, "owner_from_telegram", AsyncMock(return_value=owner))
+    load_owner = AsyncMock(return_value=owner)
+    monkeypatch.setattr(owner_bot, "owner_from_telegram", load_owner)
     monkeypatch.setattr(
         owner_bot, "check_required_membership", AsyncMock(return_value=SimpleNamespace(allowed=True))
     )
@@ -190,8 +192,10 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
     monkeypatch.setattr(owner_bot, "_get_owned", AsyncMock(return_value=managed))
     monkeypatch.setattr(owner_bot, "bot_contact_statistics", AsyncMock(return_value={"live": 1, "dead": 0}))
     monkeypatch.setattr(owner_bot, "bot_channels", AsyncMock(return_value=[]))
-    monkeypatch.setattr(owner_bot, "ensure_default_welcome_flow", AsyncMock(return_value=flow))
-    monkeypatch.setattr(owner_bot, "open_draft", AsyncMock(return_value=version))
+    ensure_flow = AsyncMock(return_value=flow)
+    open_draft = AsyncMock(return_value=version)
+    monkeypatch.setattr(owner_bot, "ensure_default_welcome_flow", ensure_flow)
+    monkeypatch.setattr(owner_bot, "open_draft", open_draft)
     monkeypatch.setattr(owner_bot, "draft_snapshot", AsyncMock(return_value=snapshot))
     monkeypatch.setattr(owner_bot, "check_draft_revision", AsyncMock(return_value=version))
     monkeypatch.setattr(owner_bot, "owner_flow_step_limit", AsyncMock(return_value=5))
@@ -271,11 +275,25 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
         )
         return encoded
 
+    await send_text("/privacy")
+    assert storage.redis.values == {}
+    load_owner.assert_not_awaited()
+    policy_url = "https://gramly.tech/privacy/"
+
+    def has_policy_link(message: Message) -> bool:
+        markup = message.reply_markup
+        return markup is not None and any(
+            button.url == policy_url for row in markup.inline_keyboard for button in row
+        )
+
+    assert has_policy_link(telegram.messages[telegram.next_id])
     await send_text("/start")
     anchor = state()["message_id"]
+    assert has_policy_link(telegram.messages[anchor])
     # Aiogram injects `owner`, not `_owner`: this command must not retry forever.
     await send_text("/help")
     assert "Видеообучение и поддержка" in (telegram.messages[anchor].text or "")
+    assert has_policy_link(telegram.messages[anchor])
     await click("menu:home")
     await click("menu:bots")
     await click("bot:7")
@@ -295,6 +313,11 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
     assert await fsm.get_state() == owner_bot.ChainDelayState.waiting_for_delay.state
     assert await fsm.get_data() == {"version_id": 9, "step_id": 10, "expected_revision": 1}
     assert state()["preview_ids"] == []
+    before_privacy = state()
+    await send_text("/privacy")
+    assert state() == before_privacy
+    assert await fsm.get_state() == owner_bot.ChainDelayState.waiting_for_delay.state
+    assert has_policy_link(telegram.messages[telegram.next_id])
     await send_text("not a delay")
     assert await fsm.get_state() == owner_bot.ChainDelayState.waiting_for_delay.state
     assert not mutation.called
@@ -418,6 +441,18 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
     assert await fsm.get_state() == owner_bot.AddBotState.waiting_for_token.state
     await send_text("/start")
     assert await fsm.get_state() is None and await fsm.get_data() == {}
+    assert "добро пожаловать" in (telegram.messages[state()["message_id"]].text or "")
+
+    blocked = "Содержимое доступно через заявку на настройку #12."
+    ensure_flow.side_effect = ContentSetupLocked(blocked)
+    open_draft.reset_mock()
+    await click("menu:bots")
+    await click("bot:7")
+    await click("msg:7")
+    assert blocked in (telegram.messages[state()["message_id"]].text or "")
+    assert isinstance(telegram.calls[-1], AnswerCallbackQuery)
+    open_draft.assert_not_awaited()
+    await click("menu:home")
     assert "добро пожаловать" in (telegram.messages[state()["message_id"]].text or "")
     await client.session.close()
 
