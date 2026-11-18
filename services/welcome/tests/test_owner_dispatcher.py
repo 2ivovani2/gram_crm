@@ -12,6 +12,7 @@ import pytest
 from aiogram import Bot, Dispatcher, Router
 from aiogram.client.default import DefaultBotProperties
 from aiogram.client.session.base import BaseSession
+from aiogram.exceptions import TelegramBadRequest
 from aiogram.fsm.storage.memory import MemoryStorage
 from aiogram.methods import (
     AnswerCallbackQuery,
@@ -34,6 +35,8 @@ from aiogram.types import (
     User,
     Video,
 )
+from redis.asyncio import Redis
+from redis.exceptions import RedisError
 
 from gramly_welcome import owner_bot, owner_ui
 from gramly_welcome.bot_ui import BotUiTheme
@@ -41,6 +44,33 @@ from gramly_welcome.content_compiler import CompiledOperation
 from gramly_welcome.content_service import ContentSetupLocked
 from gramly_welcome.models import ContentFlow, ContentFlowVersion, ContentStep, ManagedBot, Owner
 from gramly_welcome.owner_ui import OwnerUiMiddleware
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stale", [False, True])
+async def test_start_video_upload_fallback(stale: bool) -> None:
+    cache = AsyncMock()
+    bot = SimpleNamespace(id=123, send_video=AsyncMock())
+    result = SimpleNamespace(message_id=45, video=SimpleNamespace(file_id="refreshed"))
+    if stale:
+        cache.get.return_value = b"expired"
+        bot.send_video.side_effect = [
+            TelegramBadRequest(method=SendVideo(chat_id=11, video="expired"), message="wrong file identifier"),
+            result,
+        ]
+    else:
+        cache.get.side_effect = cache.set.side_effect = RedisError("unavailable")
+        bot.send_video.return_value = result
+    assert await owner_ui.send_start_intro(
+        cast(Bot, bot), 11, InlineKeyboardMarkup(inline_keyboard=[]), cache=cast(Redis, cache),
+    ) == 45
+    assert bot.send_video.await_count == (2 if stale else 1)
+    assert isinstance(bot.send_video.await_args.args[1], FSInputFile)
+    if stale:
+        assert bot.send_video.await_args_list[0].args[1] == "expired"
+    cache.set.assert_awaited_once_with(
+        f"welcome:owner-start-video:123:{owner_ui.START_INTRO_PATH.name}", "refreshed", ex=90 * 86400,
+    )
 
 
 class FakeRedis:
@@ -75,10 +105,12 @@ class TelegramSession(BaseSession):
     async def make_request(self, bot: Bot, method: TelegramMethod[Any], timeout: int | None = None) -> Any:
         self.calls.append(method)
         if isinstance(method, SendVideo):
-            assert isinstance(method.video, FSInputFile)
-            data = b"".join([chunk async for chunk in method.video.read(bot)])
-            assert data == owner_ui.START_INTRO_PATH.read_bytes()
-            assert data[4:8] == b"ftyp"
+            if isinstance(method.video, FSInputFile):
+                data = b"".join([chunk async for chunk in method.video.read(bot)])
+                assert data == owner_ui.START_INTRO_PATH.read_bytes()
+                assert data[4:8] == b"ftyp"
+            else:
+                assert method.video == "intro"
             self.next_id += 1
             message = Message(
                 message_id=self.next_id,
@@ -471,6 +503,8 @@ async def test_real_owner_dispatcher_routes_encoded_callbacks_and_preserves_fsm(
     assert new_anchor != anchor
     assert anchor not in telegram.messages
     assert telegram.messages[new_anchor].video is not None and telegram.messages[new_anchor].caption is None
+    repeat_video = [call for call in telegram.calls if isinstance(call, SendVideo)][-1]
+    assert repeat_video.video == "intro"
     assert await fsm.get_state() is None
     await fsm.set_state(owner_bot.ReconnectBotState.waiting_for_token)
     await fsm.update_data(destination_bot_id=77, catalog_template_id=3)
