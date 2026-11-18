@@ -44,7 +44,10 @@ export function Empty({ children }: { children: React.ReactNode }) {
     </div>
   );
 }
-export function useResource<T>(path: string, admin: ApiScope = false, transitional = false, retainOnAuthError = false) {
+export function useResource<T>(path: string | null, admin: ApiScope = false, transitional = false,
+  { retainOnAuthError = false, refresh = "automatic" }: {
+    retainOnAuthError?: boolean; refresh?: "automatic" | "focus" | "manual";
+  } = {}) {
   const [data, setData] = useState<T | null>(null),
     [error, setError] = useState(""),
     [status,setStatus]=useState<number|null>(null),
@@ -53,12 +56,27 @@ export function useResource<T>(path: string, admin: ApiScope = false, transition
   const loadedPath=useRef(path),polls=useRef(0),lastRefresh=useRef(0);
   useEffect(()=>{polls.current=0},[path]);
   useEffect(()=>{
-    const refresh=(force=false)=>{if(document.hidden||path==="/session"||(!force&&Date.now()-lastRefresh.current<2000))return;lastRefresh.current=Date.now();setVersion(value=>value+1)};
-    const resumed=()=>refresh();
-    const mutated=(event:Event)=>{if((event as CustomEvent).detail?.admin===admin)refresh(true)};
-    window.addEventListener("focus",resumed);document.addEventListener("visibilitychange",resumed);window.addEventListener("gramly:partners-mutated",mutated);
-    return()=>{window.removeEventListener("focus",resumed);document.removeEventListener("visibilitychange",resumed);window.removeEventListener("gramly:partners-mutated",mutated)};
-  },[path,admin]);
+    if (!path || path === "/session" || refresh === "manual") return;
+    const refreshIfVisible = (force = false) => {
+      const now = Date.now();
+      const freshness = refresh === "focus" ? 30000 : 2000;
+      if (document.hidden || (!force && now - lastRefresh.current < freshness)) return;
+      lastRefresh.current = now;
+      setVersion(value => value + 1);
+    };
+    const resumed = () => refreshIfVisible();
+    const mutated = (event: Event) => {
+      if (refresh === "automatic" && (event as CustomEvent).detail?.admin === admin) refreshIfVisible(true);
+    };
+    window.addEventListener("focus", resumed);
+    document.addEventListener("visibilitychange", resumed);
+    if (refresh === "automatic") window.addEventListener("gramly:partners-mutated", mutated);
+    return () => {
+      window.removeEventListener("focus", resumed);
+      document.removeEventListener("visibilitychange", resumed);
+      window.removeEventListener("gramly:partners-mutated", mutated);
+    };
+  }, [path, admin, refresh]);
   useEffect(()=>{
     if(!transitional||busy||!data||polls.current>=6)return;
     const items=(data as {items?:Array<{status:string}>}).items||[];
@@ -66,13 +84,21 @@ export function useResource<T>(path: string, admin: ApiScope = false, transition
     const timer=setTimeout(()=>{if(!document.hidden){polls.current++;setVersion(value=>value+1)}},15000);return()=>clearTimeout(timer);
   },[data,busy,transitional]);
   useEffect(() => {
+    if (loadedPath.current !== path) {
+      setData(null);
+      loadedPath.current = path;
+    }
+    setError("");
+    setStatus(null);
+    setBusy(Boolean(path));
+    if (!path) return;
     const controller = new AbortController();
-    setBusy(true);
-    setError("");setStatus(null);
-    if(loadedPath.current!==path){setData(null);loadedPath.current=path;}
     partnersApi<T>(path, { signal: controller.signal }, admin)
       .then((value) => {
-        if (!controller.signal.aborted) setData(value);
+        if (!controller.signal.aborted) {
+          if (refresh === "focus") lastRefresh.current = Date.now();
+          setData(value);
+        }
       })
       .catch((e) => {
         if (!controller.signal.aborted) {
@@ -87,7 +113,7 @@ export function useResource<T>(path: string, admin: ApiScope = false, transition
         if (!controller.signal.aborted) setBusy(false);
       });
     return () => controller.abort();
-  }, [path, admin, version, retainOnAuthError]);
+  }, [path, admin, version, retainOnAuthError, refresh]);
   const reload = useCallback(() => setVersion(v => v + 1), []);
   return { data, error, status, busy, reload };
 }

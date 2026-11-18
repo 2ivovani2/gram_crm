@@ -13,6 +13,8 @@ type PurchaseData = PageData & {
   popular: { kind: string; units: number; orders: number; revenue_usd: string }[];
 };
 type Guard = (go: () => void) => void;
+const catalogueReads = { refresh: "manual" } as const;
+const ledgerReads = { refresh: "focus" } as const;
 type ItemType = "clips" | "authors" | "packs" | "tasks";
 const tabs = [
   ["Пользователи", "analytics.view"], ["Покупки", "analytics.view"],
@@ -68,7 +70,7 @@ function Orders({ items }: { items: RecordRow[] }) {
 function CustomerDetail({ id, isTest, close }: { id: string; isTest: boolean; close: () => void }) {
   const [history, setHistory] = useState("views");
   const [page, setPage] = useState(1);
-  const res = useResource<PageData>(`/circles/customers/${id}?is_test=${isTest}&history=${history}&page=${page}`, true);
+  const res = useResource<PageData>(`/circles/customers/${id}?is_test=${isTest}&history=${history}&page=${page}`, true, false, ledgerReads);
   return <section>
     <div className="partners-actions">
       <Button variant="outline" onClick={close}>К пользователям</Button>
@@ -88,7 +90,7 @@ function Customers({ isTest }: { isTest: boolean }) {
   const [query, setQuery] = useState("");
   const [selected, select] = useState("");
   const [page, setPage] = useState(1);
-  const res = useResource<PageData>(`/circles/customers?is_test=${isTest}&page=${page}&q=${encodeURIComponent(query)}`, true);
+  const res = useResource<PageData>(`/circles/customers?is_test=${isTest}&page=${page}&q=${encodeURIComponent(query)}`, true, false, ledgerReads);
   if (selected) return <CustomerDetail id={selected} isTest={isTest} close={() => select("")} />;
   return <section>
     <form noValidate className="partners-actions" onSubmit={event => {
@@ -112,7 +114,7 @@ function Customers({ isTest }: { isTest: boolean }) {
 
 function Purchases({ isTest }: { isTest: boolean }) {
   const [page, setPage] = useState(1);
-  const res = useResource<PurchaseData>(`/circles/purchases?is_test=${isTest}&page=${page}`, true);
+  const res = useResource<PurchaseData>(`/circles/purchases?is_test=${isTest}&page=${page}`, true, false, ledgerReads);
   const data = res.data;
   return <section>
     {data && <>
@@ -147,7 +149,7 @@ function Legacy({ isTest }: { isTest: boolean }) {
 }
 
 function LegacyRows({ isTest, kind, page, change }: { isTest: boolean; kind: string; page: number; change: (page: number) => void }) {
-  const res = useResource<PageData>(`/circles/legacy?is_test=${isTest}&kind=${kind}&page=${page}`, true);
+  const res = useResource<PageData>(`/circles/legacy?is_test=${isTest}&kind=${kind}&page=${page}`, true, false, ledgerReads);
   return <><Results resource={res}><ul>{res.data?.items.map(row => <li key={row.id}>
     {row.id} · {statuses[String(row.status)] || String(row.status || (row.revoked_at ? "Отозван" : "Доступ выдан"))}
     {row.price_cents || row.amount_cents ? ` · ${amount(row.price_cents ?? row.amount_cents)}` : ""}
@@ -194,7 +196,15 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
   const [selectedAuthor, setAuthor] = useState(String(row?.author_id ?? author?.id ?? ""));
   const [pickedAuthor, setPickedAuthor] = useState(author);
   const [authorSearch, setAuthorSearch] = useState("");
-  const authorOptions = useResource<PageData>("/circles/authors?q=" + encodeURIComponent(authorSearch), true);
+  const [authorQuery, setAuthorQuery] = useState("");
+  useEffect(() => {
+    const timer = window.setTimeout(() => setAuthorQuery(authorSearch.trim()), 250);
+    return () => window.clearTimeout(timer);
+  }, [authorSearch]);
+  const searchAuthors = kind === "clips" && !row && (!author || authorQuery);
+  const authorOptions = useResource<PageData>(
+    searchAuthors ? "/circles/authors?q=" + encodeURIComponent(authorQuery) : null, true, false, catalogueReads);
+  const currentAuthorOptions = searchAuthors ? authorOptions.data?.items : undefined;
   const [photo, setPhoto] = useState(String(row?.photo_id ?? ""));
   const [photoURL, setPhotoURL] = useState(String(row?.photo_url ?? ""));
   const [photoReset, resetPhoto] = useState(0);
@@ -211,7 +221,7 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
     setLocalPreview(url);
     return () => URL.revokeObjectURL(url);
   }, [file]);
-  const emojis = useResource<CircleEmoji[]>("/circles/emoji", true);
+  const emojis = useResource<CircleEmoji[]>(kind === "packs" ? null : "/circles/emoji", true, false, catalogueReads);
   const textField = (name: string, label: string, limit: number, rows?: number) =>
     <CirclesRichField name={name} label={label} initial={String(row?.[name] ?? "")} rows={rows} limit={limit}
       formatting={(row?.rich_text as Record<string, CircleSpan[]> | undefined)?.[name]}
@@ -335,12 +345,12 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
           <label>Автор <select value={selectedAuthor} required onChange={event => {
             const id = event.target.value;
             setAuthor(id);
-            setPickedAuthor(authorOptions.data?.items.find(item => String(item.id) === id));
+            setPickedAuthor(currentAuthorOptions?.find(item => String(item.id) === id));
           }}>
             <option value="">Выберите автора</option>
-            {pickedAuthor && !authorOptions.data?.items.some(item => item.id === pickedAuthor.id) &&
+            {pickedAuthor && !currentAuthorOptions?.some(item => item.id === pickedAuthor.id) &&
               <option value={pickedAuthor.id}>{String(pickedAuthor.name)}</option>}
-            {authorOptions.data?.items.map(item => <option key={item.id} value={item.id}>{String(item.name)}</option>)}
+            {currentAuthorOptions?.map(item => <option key={item.id} value={item.id}>{String(item.name)}</option>)}
           </select></label>
           {authorOptions.error && <ErrorNotice error={authorOptions.error} retry={authorOptions.reload} />}
         </>}
@@ -410,7 +420,7 @@ function Catalogue({ kind, access, dirty, guard, author, openClips }: {
     if (processing) params.set("processing", processing);
     params.set("sort", sort);
   }
-  const res = useResource<PageData>(`/circles/${kind}?${params}`, true);
+  const res = useResource<PageData>(`/circles/${kind}?${params}`, true, false, catalogueReads);
   const writable = allowed(access, kind === "packs" ? "pricing.manage" : "content.edit");
   const finish = () => {
     setEdit(null); dirty(false);
@@ -484,8 +494,8 @@ function Catalogue({ kind, access, dirty, guard, author, openClips }: {
 }
 
 function Notices({writable, setDirty}: {writable: boolean; setDirty: (value: boolean) => void}) {
-  const resource = useResource<{enabled: boolean; interval_hours: number; message: string; rich_text?: {message?: CircleSpan[]}}>("/circles/notifications", true, false, true);
-  const emojis = useResource<CircleEmoji[]>("/circles/emoji", true);
+  const resource = useResource<{enabled: boolean; interval_hours: number; message: string; rich_text?: {message?: CircleSpan[]}}>("/circles/notifications", true, false, { ...catalogueReads, retainOnAuthError: true });
+  const emojis = useResource<CircleEmoji[]>("/circles/emoji", true, false, catalogueReads);
   const mutation = useMutation(true);
   if (!resource.data) return resource.error ? <ErrorNotice error={resource.error} retry={resource.reload} /> : <Loading />;
   const policy = resource.data;

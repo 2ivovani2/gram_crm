@@ -732,3 +732,33 @@ async def test_active_screen_removes_replaced_messages_and_preserves_access(app,
     await drain()
     assert (await screen(602))["reply_keyboard_remove_id"] == attempt.id
     assert len(keyboard_removals()) == 2
+
+
+async def test_admin_purchase_totals_include_groups_beyond_popular_limit(app):
+    sessions, settings, _ = context(app)
+    app.include_router(router)
+    async with sessions() as session:
+        customer = Customer(telegram_id=372, is_test=True)
+        pack = Pack(kind="views", units=1, price_cents=100, published=True)
+        session.add_all([customer, pack])
+        await session.flush()
+        for units in range(1, 33):
+            stars = units % 2 == 0
+            session.add(Order(customer_id=customer.id, pack_id=pack.id, kind="views", units=units,
+                              provider="telegram_stars" if stars else "crypto_pay",
+                              price_cents=None if stars else 100, stars_amount=2 if stars else None,
+                              status="paid", is_test=True, expires_at=utcnow()))
+        session.add(Order(customer_id=customer.id, pack_id=pack.id, kind="views", units=1, price_cents=100,
+                          status="review", is_test=True, expires_at=utcnow()))
+        await session.commit()
+
+    headers = {"X-Gramly-Partners-Admin-Secret": settings.admin_proxy_secret,
+               "X-Authentik-Username": "operator", "X-Authentik-Groups": "gramly-owners"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 8090)),
+                                base_url=settings.admin_origin) as client:
+        ledger = (await client.get("/api/admin/v1/partners/circles/purchases?is_test=true", headers=headers)).json()
+    assert len(ledger["popular"]) == 30
+    assert ledger["paid"] == 32
+    assert ledger["review"] == 1
+    assert Decimal(ledger["revenue_usd"]) == 16
+    assert ledger["revenue_stars"] == 32
