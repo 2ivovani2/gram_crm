@@ -25,7 +25,7 @@ export default function AdminPartners({
 }: {
   onLeaveGuard?: (guard: LeaveGuard | null) => void;
 }) {
-  const identity = useResource<TeamIdentity>("/session", true, false, true),
+  const identity = useResource<TeamIdentity>("/session", true, false, { retainOnAuthError: true }),
     [panel, setPanel] = useUrlState<Panel>("partners_panel", "Обзор"),
     [mode, setMode] = useUrlState<LedgerMode>("partners_mode", identity.data?.ledger_mode || "live"),
     [dirty, setDirty] = useState(false),

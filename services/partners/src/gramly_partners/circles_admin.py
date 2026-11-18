@@ -135,21 +135,24 @@ def order_json(row):
 async def purchases(admin: AdminDep, session: SessionDep, is_test: bool = False, page: Page = 1):
     # Bound reporting independently of payment reconciliation.
     await session.execute(text("SET LOCAL statement_timeout = '2s'"))
-    by_pack = (await session.execute(select(Order.kind, Order.units, func.count(), func.coalesce(func.sum(Order.price_cents), 0),
-                                                     func.coalesce(func.sum(Order.stars_amount), 0))
-        .where(Order.is_test == is_test, Order.status == "paid").group_by(Order.kind, Order.units)
-        .order_by(func.count().desc()).limit(30))).all()
-    paid, revenue, stars = (await session.execute(select(func.count(), func.coalesce(func.sum(Order.price_cents), 0),
-                                                 func.coalesce(func.sum(Order.stars_amount), 0))
-        .where(Order.is_test == is_test, Order.status == "paid"))).one()
+    orders, revenue_usd, revenue_stars = func.count(), func.sum(Order.price_cents), func.sum(Order.stars_amount)
+    by_pack = (await session.execute(select(
+        Order.kind, Order.units, orders,
+        func.coalesce(revenue_usd, 0), func.coalesce(revenue_stars, 0),
+        func.sum(orders).over().label("paid_total"),
+        func.coalesce(func.sum(revenue_usd).over(), 0).label("usd_total"),
+        func.coalesce(func.sum(revenue_stars).over(), 0).label("stars_total"),
+    ).where(Order.is_test == is_test, Order.status == "paid").group_by(Order.kind, Order.units)
+        .order_by(orders.desc()).limit(30))).all()
+    paid, revenue, stars = by_pack[0][5:] if by_pack else (0, 0, 0)
     queue = await session.scalar(select(func.count()).select_from(Order).where(
         Order.is_test == is_test, Order.status.in_(("invoice_unknown", "review"))))
     rows = await page_rows(session, select(Order).where(Order.is_test == is_test)
                            .order_by(Order.created_at.desc(), Order.id), page)
-    return {**list_result(rows, page, order_json), "paid": paid, "revenue_usd": usd(int(revenue)), "revenue_stars": int(stars), "review": queue,
+    return {**list_result(rows, page, order_json), "paid": int(paid), "revenue_usd": usd(int(revenue)), "revenue_stars": int(stars), "review": queue,
             "popular": [{"kind": kind, "units": units, "orders": count,
                          "revenue_usd": usd(int(total)), "revenue_stars": int(stars)}
-                        for kind, units, count, total, stars in by_pack]}
+                        for kind, units, count, total, stars, *_ in by_pack]}
 
 
 @router.get("/legacy")

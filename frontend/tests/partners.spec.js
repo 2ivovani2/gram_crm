@@ -586,10 +586,12 @@ test("Кружочки saves an author photo and publishes with a single confirm
   const author = {id: 1, name: "Автор", gender: "female", teaser: "Публичное описание",
     profile: "Полная анкета", published: true, resale_allowed: false};
   let savedAuthor;
+  const authorReads = [];
   await page.route("**/api/admin/v1/**", async route => {
     const request = route.request();
     const { pathname, search } = new URL(request.url());
     const path = pathname.replace("/api/admin/v1/partners", "");
+    if (path === "/circles/authors" && request.method() === "GET") authorReads.push(search);
     if (path === "/session") {
       return route.fulfill({json: {username: "editor", permissions: ["content.view", "content.edit", "pricing.manage"],
         owner_allowed: false, is_super_admin: false, ledger_mode: "test", circles_enabled: true}});
@@ -620,6 +622,8 @@ test("Кружочки saves an author photo and publishes with a single confirm
   await page.getByLabel("Цена, ₽").fill("109,90");
   await page.getByRole("button", {name: "Сохранить", exact: true}).click();
   await expect(page.getByRole("heading", {name: "Редактировать анкету"})).toHaveCount(0);
+  await expect.poll(() => authorReads.filter(query => query === "?page=1").length).toBeGreaterThanOrEqual(2);
+  expect(authorReads.every(query => query === "?page=1")).toBe(true);
   expect(savedAuthor).toMatchObject({photo_id:"photo-1", telegram_username:"AuthorContact",
     published:true, resale_allowed:true, teaser:"Видно до покупки\nЕщё строка",
     stars_price:27, rub_price_cents:10990});
