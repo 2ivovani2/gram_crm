@@ -35,8 +35,15 @@ jobs:
         run: |
           python -m pip list --format=freeze --exclude-editable > /tmp/gramly-partners-dependencies.txt
           python -m pip_audit --strict --disable-pip --no-deps -r /tmp/gramly-partners-dependencies.txt
+      - name: Use HTTPS for Ubuntu package mirrors
+        run: |
+          for source in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+            if [ -f "$source" ]; then
+              sed -i 's|http://archive.ubuntu.com|https://archive.ubuntu.com|g;s|http://security.ubuntu.com|https://security.ubuntu.com|g' "$source"
+            fi
+          done
       - name: Install media validator
-        run: apt-get update && apt-get install -y --no-install-recommends ffmpeg
+        run: apt-get -o Acquire::Retries=3 update && apt-get -o Acquire::Retries=3 install -y --no-install-recommends ffmpeg
       - name: Pinned offline manifest renderer
         run: |
           curl --fail --location --silent --show-error --connect-timeout 20 --max-time 90 \

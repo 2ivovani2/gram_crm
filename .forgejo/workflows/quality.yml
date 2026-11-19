@@ -119,6 +119,13 @@ jobs:
       - run: npm ci
       - run: npm run build
       - run: npx tsc --noEmit -p frontend/welcome/tsconfig.json
+      - name: Use HTTPS for Ubuntu package mirrors
+        run: |
+          for source in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
+            if [ -f "$source" ]; then
+              sed -i 's|http://archive.ubuntu.com|https://archive.ubuntu.com|g;s|http://security.ubuntu.com|https://security.ubuntu.com|g' "$source"
+            fi
+          done
       - name: Install Chromium for Welcome editor regression tests
         run: npx playwright install --with-deps chromium
       - name: Welcome catalog and editor browser tests
