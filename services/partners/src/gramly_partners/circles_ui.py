@@ -50,6 +50,8 @@ EMOJI: dict[str, tuple[str, str]] = {
     "open": ("5440621591387980068", "🔜"),
     "menu": ("5416041192905265756", "🏠"),
     "stars": ("5438496463044752972", "⭐️"),
+    "random": ("5915833712368424979", "🎰"),  # Verified animated DMJSlotMachine2 icon.
+
 }
 ACTION_ICONS = {
     "next": "next", "author": "authors", "authors": "authors", "reveal": "authors",
@@ -58,6 +60,7 @@ ACTION_ICONS = {
     "shop": "shop", "purchases": "purchases", "reveals": "authors", "invite": "invite",
     "notices": "notice", "on": "notice", "off": "close", "close": "close", "support": "support",
     "faq": "info", "rules": "info", "reminder": "open", "menu": "menu",
+    "random": "random", "spin": "random", "randomcancel": "close",
     "buy": "shop", "pay": "shop", "offer": "shop", "bought": "purchases", "skip": "next",
     "profiletext": "authors", "filter": "feed", "alt_feed": "feed",
 }
@@ -77,9 +80,12 @@ def keyboard_button(label, icon=None, style=None):
     return result
 
 
-def menu(*, direct=False):
+def menu(*, direct=False, random_enabled=False):
     shortcut = ("Мои покупки", "purchases:0") if direct else ("Задания", "tasks:0")
-    return markup([*MENU, [shortcut]])
+    rows = [*MENU]
+    if random_enabled:
+        rows.insert(1, [("Случайный кружок", "random", "random", "primary")])
+    return markup([*rows, [shortcut]])
 
 
 def markup(rows, *, navigation=False):

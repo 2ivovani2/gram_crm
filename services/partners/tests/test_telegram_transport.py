@@ -34,6 +34,7 @@ class BodyStream(httpx.AsyncByteStream):
     "method,video,timeout,ambiguous",
     [
         ("sendMessage", None, 8, True),
+        ("sendDice", None, 8, True),
         ("getMe", None, 8, False),
         ("sendVideoNote", b"fixture", 35, True),
         ("answerPreCheckoutQuery", None, 3, False),

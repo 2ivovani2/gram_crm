@@ -215,3 +215,22 @@ class NoticeConfig(Base):
     enabled: Mapped[bool]
     interval_hours: Mapped[int]
     message: Mapped[str] = mapped_column(String(500))
+
+
+class RandomSpin(Base):
+    __tablename__ = "circles_random_spin"
+    __table_args__ = (
+        CheckConstraint("stage IN ('dice','text','video','done','failed','unknown')", name="circles_random_stage_check"),
+        Index("circles_random_active_customer", "customer_id", unique=True,
+              postgresql_where=text("stage IN ('dice','text','video')")),
+        Index("circles_random_active", "created_at", postgresql_where=text("stage IN ('dice','text','video')")),
+    )
+    id: Mapped[str] = mapped_column(String(32), primary_key=True)
+    customer_id: Mapped[int] = mapped_column(ForeignKey("circles_customer.id"))
+    clip_id: Mapped[int] = mapped_column(ForeignKey("circles_clip.id"))
+    stage: Mapped[str] = mapped_column(String(16), default="dice")
+    dice_outbox_id: Mapped[int | None] = mapped_column(ForeignKey("partners_outbox.id", ondelete="SET NULL"))
+    text_outbox_id: Mapped[int | None] = mapped_column(ForeignKey("partners_outbox.id", ondelete="SET NULL"))
+    video_outbox_id: Mapped[int | None] = mapped_column(ForeignKey("partners_outbox.id", ondelete="SET NULL"))
+    reveal_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
