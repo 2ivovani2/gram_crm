@@ -153,3 +153,8 @@ RESPONSE_STAGE_DURATION = Histogram(
     "welcome_response_stage_duration_seconds", "Response stage duration without user identifiers",
     ["product", "stage"], buckets=(0.05, 0.1, 0.25, 0.5, 1, 2, 5, 10, 30, 60, 180, 900),
 )
+
+EXTERNAL_STAGE_DURATION = Histogram(
+    "welcome_external_stage_duration_seconds", "External I/O duration without object or user identifiers",
+    ("stage", "operation", "result"), buckets=(.05, .1, .25, .5, 1, 2, 5, 10, 20, 30, 60, 120),
+)

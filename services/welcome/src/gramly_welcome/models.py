@@ -26,6 +26,7 @@ from sqlalchemy.dialects.postgresql import JSONB, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 from sqlalchemy.sql import func
 
+from .inbox_policy import CLIENT_URGENT_SQL
 from .join_request_policy import OPEN_JOIN_REQUEST_SQL_PREDICATE
 
 
@@ -1741,6 +1742,11 @@ class InboxEvent(Base):
     __tablename__ = "inbox_event"
     actor_id: Mapped[int | None] = mapped_column(BigInteger)
     __table_args__ = (
+        Index("ix_inbox_client_actor_order", "source_key", "actor_id", "update_id",
+              postgresql_where=text("bot_id IS NOT NULL AND actor_id IS NOT NULL AND status IN ('pending','retry','processing')")),
+        Index("ix_inbox_client_priority", "source_key", "available_at", "id",
+              postgresql_where=text("bot_id IS NOT NULL AND status IN ('pending','retry') AND " + CLIENT_URGENT_SQL)),
+
         Index("ix_inbox_completed_retention", text("coalesce(processed_at,received_at)"), "id",
               postgresql_where=text("status='completed'")),
         UniqueConstraint("source_key", "update_id", name="uq_inbox_source_update"),

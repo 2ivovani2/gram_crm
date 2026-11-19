@@ -62,10 +62,10 @@ async def test_plain_start_leaves_token_input_and_connect_link_keeps_owner_scope
     monkeypatch.setattr(owner_bot, "show_main_menu", menu)
     monkeypatch.setattr(owner_bot, "start_channel_selection", connect)
     owner = SimpleNamespace(id=1)
-    message = SimpleNamespace(text="/start")
+    message = SimpleNamespace(text="/start", chat=SimpleNamespace(type="private"))
     await owner_bot.start(message, owner, state)
     assert await state.get_state() is None and await state.get_data() == {}
-    menu.assert_awaited_once_with(message, owner)
+    menu.assert_awaited_once_with(message, owner, start_intro=True)
     message = SimpleNamespace(text="/start connect_10")
     await owner_bot.start(message, owner, state)
     connect.assert_awaited_once_with(message, owner, state, 10)

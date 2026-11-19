@@ -154,3 +154,72 @@ async def test_slow_sends_cannot_exhaust_execution_pool_or_starve_other_queues(
     assert maximum == 3
     assert limits and max(limits) <= 3
     assert other_claims > 0
+
+
+async def test_mass_approvals_leave_room_for_a_new_greeting(monkeypatch: pytest.MonkeyPatch) -> None:
+    approvals_started, greeting_sent = asyncio.Event(), asyncio.Event()
+    stop_callbacks: list[Any] = []
+    active = maximum = 0
+    greeting_claimed = False
+    limits: list[int] = []
+    settings = Settings(delivery_concurrency=16, delivery_lanes="urgent", worker_poll_seconds=.05)
+
+    async def empty(_session: Any, **_kwargs: Any) -> list[Any]:
+        return []
+
+    async def approvals(_session: Any, **kwargs: Any) -> list[Any]:
+        limits.append(kwargs["limit"])
+        return [SimpleNamespace(id=i) for i in range(kwargs["limit"])]
+
+    async def approve(_id: int, **_kwargs: Any) -> None:
+        nonlocal active, maximum
+        active += 1
+        maximum = max(maximum, active)
+        if active == 4:
+            approvals_started.set()
+        try:
+            await greeting_sent.wait()
+        finally:
+            active -= 1
+
+    async def greeting(_session: Any, **_kwargs: Any) -> list[Any]:
+        nonlocal greeting_claimed
+        if not approvals_started.is_set() or greeting_claimed:
+            return []
+        greeting_claimed = True
+        return [SimpleNamespace(id=999)]
+
+    async def send(_id: int, **_kwargs: Any) -> None:
+        assert active == 4  # None of the blocked approvals needed to complete first.
+        greeting_sent.set()
+        stop_callbacks[0]()
+
+    async def leased(work: Any, *_args: Any) -> None:
+        await work
+
+    monkeypatch.setattr(delivery, "get_settings", lambda: settings)
+    monkeypatch.setattr(Redis, "from_url", lambda *_a, **_k: SimpleNamespace(aclose=AsyncMock()))
+    monkeypatch.setattr(delivery, "TelegramRateLimiter", lambda *_a, **_k: None)
+    monkeypatch.setattr(delivery, "ObjectStorage", lambda *_a: None)
+    monkeypatch.setattr(TokenKeyring, "parse", lambda *_a: None)
+    monkeypatch.setattr(delivery, "WorkerHealth", lambda *_a: SimpleNamespace(
+        start=lambda: SimpleNamespace(shutdown=lambda: None), mark=lambda *_a, **_k: None))
+    monkeypatch.setattr(asyncio.get_running_loop(), "add_signal_handler",
+                        lambda _signal, callback: stop_callbacks.append(callback))
+    monkeypatch.setattr(delivery, "session_factory", Session)
+    for name in ("scenario_timer_loop", "delivery_metrics_loop", "album_notifications_loop"):
+        monkeypatch.setattr(delivery, name, AsyncMock())
+    monkeypatch.setattr(delivery, "claim_operation_batch", empty)
+    monkeypatch.setattr(delivery, "claim_activation_batch", empty)
+    monkeypatch.setattr(delivery, "claim_join_request_batch", approvals)
+    monkeypatch.setattr(delivery, "_process_join_request", approve)
+    monkeypatch.setattr(delivery, "claim_delivery_batch", greeting)
+    monkeypatch.setattr(delivery, "_process_delivery", send)
+    monkeypatch.setattr(delivery, "run_leased", leased)
+    monkeypatch.setattr(telegram_clients, "close", AsyncMock())
+    try:
+        await asyncio.wait_for(delivery.serve(), timeout=1)
+    finally:
+        greeting_sent.set()
+    assert greeting_claimed and maximum == 4
+    assert limits and max(limits) <= 4

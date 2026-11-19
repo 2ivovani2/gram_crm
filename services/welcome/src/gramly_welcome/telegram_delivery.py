@@ -10,7 +10,7 @@ from time import monotonic
 from typing import Any, cast
 
 from aiogram import Bot
-from aiogram.exceptions import TelegramAPIError
+from aiogram.exceptions import TelegramAPIError, TelegramBadRequest
 from aiogram.types import (
     FSInputFile,
     InlineKeyboardButton,
@@ -161,6 +161,71 @@ class _OperationMedia:
     storage_key: str
     original_name: str
     size: int
+
+
+_MediaFileKey = tuple[str, str, str, str, str, str, int]
+
+
+class _MediaFileCache:
+    """Bounded process-local LRU of confirmed IDs, never bot tokens or payloads."""
+
+    def __init__(self, *, max_entries: int = 512, ttl_seconds: float = 3600) -> None:
+        self.max_entries = max_entries
+        self.ttl_seconds = ttl_seconds
+        self.entries: OrderedDict[_MediaFileKey, tuple[float, str]] = OrderedDict()
+
+    def get(self, key: _MediaFileKey) -> str | None:
+        entry = self.entries.get(key)
+        if entry is None:
+            return None
+        if entry[0] <= monotonic():
+            del self.entries[key]
+            return None
+        self.entries.move_to_end(key)
+        return entry[1]
+
+    def put(self, key: _MediaFileKey, file_id: str) -> None:
+        self.entries[key] = (monotonic() + self.ttl_seconds, file_id)
+        self.entries.move_to_end(key)
+        while len(self.entries) > self.max_entries:
+            self.entries.popitem(last=False)
+
+    def discard(self, key: _MediaFileKey, file_id: str) -> None:
+        entry = self.entries.get(key)
+        if entry is not None and entry[1] == file_id:
+            del self.entries[key]
+
+
+_media_file_cache = _MediaFileCache()
+_CACHED_MEDIA_TYPES = {"photo", "video", "animation", "audio", "document", "voice", "video_note"}
+
+
+def _media_file_key(bot: Bot, kind: str, media: _OperationMedia, storage: ObjectStorage) -> _MediaFileKey | None:
+    endpoint = getattr(getattr(getattr(storage, "client", None), "meta", None), "endpoint_url", None)
+    bucket = getattr(storage, "bucket", None)
+    if not (isinstance(endpoint, str) and 0 < len(endpoint) <= 2048
+            and isinstance(bucket, str) and 0 < len(bucket) <= 255
+            and 0 < len(media.storage_key) <= 500 and 0 < len(media.original_name) <= 255
+            and 0 < media.size <= getattr(storage, "max_bytes", 0)):
+        return None
+    return (hashlib.sha256(bot.token.encode()).hexdigest(), endpoint, bucket, kind,
+            media.storage_key, media.original_name, media.size)
+
+
+def _verified_media_file_id(message: Any, kind: str, chat_id: int) -> str | None:
+    if not isinstance(message, Message) or message.chat.id != chat_id:
+        return None
+    if kind == "photo":
+        media = max(message.photo or [], key=lambda item: item.width * item.height, default=None)
+    else:
+        media = getattr(message, kind, None)
+    file_id = getattr(media, "file_id", None)
+    return file_id if isinstance(file_id, str) and 0 < len(file_id) <= 1024 else None
+
+
+def _invalid_cached_file_id(exc: TelegramBadRequest, kind: str, file_id: str, chat_id: int) -> bool:
+    return (exc.message.strip().casefold() == "bad request: wrong file identifier/http url specified"
+            and getattr(exc.method, kind, None) == file_id and getattr(exc.method, "chat_id", None) == chat_id)
 
 
 @dataclass(frozen=True)
@@ -412,12 +477,23 @@ async def send_compiled_operation(
         )
         for item in raw_media
     ]
+    # Do not assume that an album rejection is an atomic single-message failure.
+    cache_key = (
+        _media_file_key(bot, operation_type, media_objects[0], storage)
+        if operation_type in _CACHED_MEDIA_TYPES and len(raw_media) == 1
+        and raw_media[0].get("media_type") == operation_type else None
+    )
+    cached_file_id = _media_file_cache.get(cache_key) if cache_key is not None else None
     async with AsyncExitStack() as stack:
-        paths = [await stack.enter_async_context(storage.materialize(media)) for media in media_objects]
-        uploads = [
-            FSInputFile(path, filename=media.original_name)
-            for path, media in zip(paths, media_objects, strict=True)
-        ]
+        uploads: list[FSInputFile | str]
+        if cached_file_id is not None:
+            uploads = [cached_file_id]
+        else:
+            paths = [await stack.enter_async_context(storage.materialize(media)) for media in media_objects]
+            uploads = [
+                FSInputFile(path, filename=media.original_name)
+                for path, media in zip(paths, media_objects, strict=True)
+            ]
         if operation_type == "media_group":
             classes = {
                 "photo": InputMediaPhoto,
@@ -511,21 +587,30 @@ async def send_compiled_operation(
             if method is not None:
                 sender = cast(Callable[..., Awaitable[Any]], method)
                 requested = _custom_emoji_ids(item_payload.get("caption_entities"))
+                send_kwargs = {"reply_markup": markup} if kind in {"video_note", "sticker"} else media_kwargs
                 try:
-                    sent_media = await sender(
-                        chat_id,
-                        upload,
-                        **(
-                            {"reply_markup": markup}
-                            if kind in {"video_note", "sticker"}
-                            else media_kwargs
-                        ),
-                    )
+                    try:
+                        sent_media = await sender(chat_id, upload, **send_kwargs)
+                    except TelegramBadRequest as exc:
+                        if (cache_key is None or cached_file_id is None
+                                or not _invalid_cached_file_id(exc, kind, cached_file_id, chat_id)):
+                            raise
+                        _media_file_cache.discard(cache_key, cached_file_id)
+                        cached_file_id = None
+                        path = await stack.enter_async_context(storage.materialize(media_objects[0]))
+                        sent_media = await sender(
+                            chat_id, FSInputFile(path, filename=media_objects[0].original_name), **send_kwargs,
+                        )
                 except TelegramAPIError:
                     if requested:
                         CUSTOM_EMOJI_TELEGRAM_ERROR.inc()
                     raise
-                return await finish_send(requested, [cast(Message, sent_media)])
+                result = await finish_send(requested, [cast(Message, sent_media)])
+                if cache_key is not None and cached_file_id is None:
+                    file_id = _verified_media_file_id(sent_media, kind, chat_id)
+                    if file_id is not None:
+                        _media_file_cache.put(cache_key, file_id)
+                return result
         if kind == "location":
             location = payload["location"]
             sent_message = await bot.send_location(

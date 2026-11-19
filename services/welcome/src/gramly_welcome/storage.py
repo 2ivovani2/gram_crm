@@ -7,6 +7,7 @@ import tempfile
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path, PurePath
+from time import monotonic
 from typing import Protocol
 
 import boto3
@@ -14,9 +15,12 @@ from botocore.config import Config
 from botocore.exceptions import BotoCoreError, ClientError
 
 from .config import Settings
+from .metrics import EXTERNAL_STAGE_DURATION
 from .resilience import s3_circuit
 
 _storage_bulkhead = asyncio.Semaphore(4)
+_DOWNLOAD_BUDGET_SECONDS = 20
+_STORAGE_WAIT_SECONDS = 5
 
 
 class StoredMedia(Protocol):
@@ -30,6 +34,10 @@ class MediaTooLargeError(ValueError):
 
 
 class ObjectStorageError(RuntimeError):
+    pass
+
+
+class _StorageBusy(ObjectStorageError):
     pass
 
 
@@ -48,6 +56,7 @@ class ObjectStorage:
         )
 
     def _download(self, media: StoredMedia, target: Path) -> None:
+        deadline = monotonic() + _DOWNLOAD_BUDGET_SECONDS
         try:
             response = self.client.get_object(Bucket=self.bucket, Key=media.storage_key)
             declared = int(response.get("ContentLength") or media.size or 0)
@@ -57,7 +66,12 @@ class ObjectStorage:
             total = 0
             try:
                 with target.open("wb") as handle:
+                    if monotonic() >= deadline:
+                        raise ObjectStorageError("Object Storage download budget exceeded")
                     for chunk in response["Body"].iter_chunks(chunk_size=256 * 1024):
+                        # Socket read_timeout alone does not bound a slowly streaming response.
+                        if monotonic() >= deadline:
+                            raise ObjectStorageError("Object Storage download budget exceeded")
                         total += len(chunk)
                         if total > self.max_bytes:
                             raise MediaTooLargeError("Stored media exceeds the configured limit")
@@ -151,14 +165,32 @@ class ObjectStorage:
         path = Path(raw_path)
         try:
             try:
-                async with _storage_bulkhead:
+                started = monotonic()
+                result = "error"
+                try:
+                    await asyncio.wait_for(_storage_bulkhead.acquire(), _STORAGE_WAIT_SECONDS)
+                    result = "ok"
+                except TimeoutError as exc:
+                    raise _StorageBusy("Object Storage capacity is busy") from exc
+                finally:
+                    EXTERNAL_STAGE_DURATION.labels("storage_wait", "download", result).observe(monotonic()-started)
+                try:
+                    started, result = monotonic(), "error"
                     download = asyncio.create_task(asyncio.to_thread(self._download, media, path))
                     try:
                         await asyncio.shield(download)
+                        result = "ok"
                     except BaseException:
                         # A cancelled thread keeps writing; retain its slot and file until it exits.
                         await asyncio.gather(download, return_exceptions=True)
                         raise
+                    finally:
+                        EXTERNAL_STAGE_DURATION.labels("storage_io", "download", result).observe(monotonic()-started)
+                finally:
+                    _storage_bulkhead.release()
+            except _StorageBusy:
+                await s3_circuit.success(probe)
+                raise
             except ObjectStorageError:
                 await s3_circuit.failure(probe)
                 raise

@@ -147,6 +147,7 @@ async def serve() -> None:
     health = WorkerHealth({"events": 150})
     server = health.start()
     sampling = asyncio.create_task(metrics_loop(stopping))
+    claim_turn = 0
     try:
         while not stopping.is_set():
             health.mark("events")
@@ -161,7 +162,10 @@ async def serve() -> None:
                         # Long View scans have a dedicated consumer. Never let
                         # them occupy the Welcome event worker's capacity.
                         include_view=False,
+                        prioritize_clients=claim_turn % 4 != 3,
                     )
+                if events:
+                    claim_turn += 1
                 await process_claimed_batch(
                     list(events), worker_id, settings.max_attempts, settings.worker_concurrency,
                 )
