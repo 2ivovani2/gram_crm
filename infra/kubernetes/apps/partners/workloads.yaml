@@ -204,8 +204,8 @@ spec:
             cpu: 200m
             memory: 256Mi
           limits:
-            cpu: "1"
-            memory: 768Mi
+            cpu: 750m
+            memory: 512Mi
         volumeMounts:
         - name: tmp
           mountPath: /tmp
