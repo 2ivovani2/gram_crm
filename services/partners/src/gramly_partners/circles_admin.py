@@ -1,15 +1,16 @@
 """Hello-admin storefront catalogue, customers and reconciliation reports."""
+from json import dumps
 from typing import Annotated, Literal
 from uuid import uuid4
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BaseModel, Field, StringConstraints
+from pydantic import BaseModel, Field, StringConstraints, model_validator
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 
-from .auth import AdminDep, MutationAdminDep, SessionDep, require_permission
+from .auth import AdminDep, MutationAdminDep, SessionDep, SettingsDep, require_permission
 from .circles_models import (
     Author,
     Category,
@@ -23,8 +24,9 @@ from .circles_models import (
     TaskClaim,
 )
 from .circles_text import Span, validate_text
-from .circles_ui import EMOJI
-from .models import Media, PayoutRequest, utcnow
+from .circles_ui import EMOJI, markup
+from .crypto import TokenKeyring
+from .models import IdempotencyRecord, Media, Outbox, PayoutRequest, utcnow
 from .payment_models import PaymentOrder
 from .services import mutate, usd
 from .telegram import Telegram, TelegramError
@@ -121,7 +123,80 @@ async def customers(admin: AdminDep, session: SessionDep, is_test: bool = False,
         query = query.where(or_(*filters))
     rows = await page_rows(session, query.order_by(Customer.id.desc()), page)
     return list_result(rows, page, lambda row: mapping(
-        row, "id telegram_id name username views reveals trial_remaining last_activity_at opted_in"))
+        row, "id telegram_id name username views reveals trial_remaining last_activity_at opted_in delivery_blocked"))
+
+
+class ViewGrantInput(BaseModel):
+    is_test: bool
+    pack_id: int | None = Field(default=None, strict=True, gt=0)
+    units: int | None = Field(default=None, strict=True, gt=0, le=1_000_000)
+    expected_units: int | None = Field(default=None, strict=True, gt=0, le=1_000_000)
+    reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=256)]
+
+    @model_validator(mode="after")
+    def one_source(self):
+        if (self.pack_id is None) == (self.units is None):
+            raise ValueError("Выберите пакет или укажите количество просмотров")
+        if (self.pack_id is not None) != (self.expected_units is not None):
+            raise ValueError("Подтвердите количество просмотров выбранного пакета")
+        return self
+
+
+@router.post("/customers/{customer_id}/grants")
+async def grant_views(customer_id: int, body: ViewGrantInput, request: Request, admin: MutationAdminDep,
+                      session: SessionDep, settings: SettingsDep):
+    if (not settings.circles_enabled or body.is_test != (settings.payment_environment == "test")
+            or body.is_test != settings.telegram_test_environment):
+        raise HTTPException(409, "Выдача доступна только в активном окружении бота")
+    realm = "test" if body.is_test else "live"
+
+    async def operation():
+        user = await session.get(Customer, customer_id, with_for_update=True)
+        if not user or user.is_test != body.is_test:
+            raise HTTPException(404, "Пользователь не найден")
+        units = body.units
+        if body.pack_id is not None:
+            pack = await session.get(Pack, body.pack_id, with_for_update=True)
+            if not pack or not pack.published or pack.kind != "views":
+                raise HTTPException(409, "Пакет просмотров больше недоступен")
+            if pack.units != body.expected_units:
+                raise HTTPException(409, "Пакет изменился. Проверьте новое количество перед выдачей")
+            units = pack.units
+        if user.views > 2**63 - 1 - units:
+            raise HTTPException(409, "Баланс просмотров превышает допустимый предел")
+        user.views += units
+        notification = None
+        if not user.delivery_blocked:
+            keys = TokenKeyring.parse(settings.token_encryption_keys)
+            notification = Outbox(bot_id=None, chat_id=user.telegram_id, method="sendMessage",
+                payload_ciphertext=keys.encrypt(dumps({"chat_id": user.telegram_id,
+                    "text": f"Вам начислено {units} просмотров.\nДоступно просмотров: {user.views}.",
+                    "reply_markup": markup([[("Смотреть кружки", "next", "watch", "success")],
+                                            [("Мой баланс", "profile")]])})))
+            session.add(notification)
+        await session.flush()
+        return {"id": str(uuid4()), "units": units, "pack_id": body.pack_id, "balance": user.views,
+                "actor": admin.username, "reason": body.reason, "source": "manual_sbp",
+                "created_at": utcnow().isoformat(), "notification_id": notification.id if notification else None,
+                "notification_status": "pending" if notification else "blocked"}
+
+    return await mutate(request, session, f"circles:grant:{realm}:{customer_id}", body.model_dump(), operation,
+                        actor=admin.username, resource=f"circles_customer:{realm}:{customer_id}",
+                        reason=f"Выдача просмотров: units={body.units}, pack={body.pack_id}; {body.reason}")
+
+
+@router.get("/customers/{customer_id}/grants")
+async def view_grants(customer_id: int, admin: AdminDep, session: SessionDep, is_test: bool = False, page: Page = 1):
+    user = await session.get(Customer, customer_id)
+    if not user or user.is_test != is_test:
+        raise HTTPException(404, "Пользователь не найден")
+    scope = f"circles:grant:{'test' if is_test else 'live'}:{customer_id}"
+    rows = await page_rows(session, select(IdempotencyRecord).where(IdempotencyRecord.scope == scope)
+                           .order_by(IdempotencyRecord.created_at.desc(), IdempotencyRecord.key), page)
+    ids = [row.response["notification_id"] for row in rows[:PAGE] if row.response.get("notification_id")]
+    states = dict((await session.execute(select(Outbox.id, Outbox.status).where(Outbox.id.in_(ids)))).all()) if ids else {}
+    return list_result(rows, page, lambda row: {**row.response,
+        "notification_status": states.get(row.response.get("notification_id"), row.response["notification_status"])})
 
 
 @router.get("/customers/{customer_id}")

@@ -207,3 +207,10 @@ Staging is not an active product contour. Its workloads default to zero, schedul
 - Search is server-side across the complete filtered dataset. Optional empty dates are omitted, dates are inclusive in Europe/Moscow for Partners, and applying filters resets the page. Late reads cannot overwrite a newer query. Loading, failed, empty and previous data remain distinct.
 - Returning focus/visibility and completed mutations refresh mounted Partners resources. Only connecting/detaching/processing/pending lists use bounded polling: at most six 15-second attempts, paused while hidden. No permanent polling or synthetic traffic is introduced.
 - Demonstrations on the public landing are local examples. They never contact Telegram or financial APIs. Every product retains a real configured entry link; missing configuration has a readable fallback.
+
+## Circles manual view grants
+
+- In Hello-admin, a customer detail offers a published view pack or a positive custom view quantity after an administrator confirms receipt of an external payment. The confirmation names the recipient, Telegram ID and quantity; it does not claim to verify a bank transaction.
+- Trusted SSO, mutation origin and `access.manage` protect issuance. Test/live recipients must match the bot transport. Credits, idempotency receipt, immutable administrator audit and notification enqueue commit together; identical retries never issue twice. Manual grants remain separate from provider-confirmed orders and revenue totals.
+- The customer receives a separate transactional receipt with the granted quantity and watch/balance buttons. Opting out of reminders does not suppress this receipt. A known blocked recipient keeps the credit without attempting delivery. The admin shows queued/sent/unknown/failed notification states from the existing outbox, never infers delivery from a credit.
+- The form reuses native selects, Lumen Button, `useMutation`, `Confirm`, existing inline errors/status and dirty-navigation guard. Failed/ambiguous retries preserve input and the request key. Success stays on the customer detail, updates the balance and reloads only its history.

@@ -114,13 +114,33 @@ def price_label(amount, *, stars):
     return f"{amount} Stars" if stars else f"{usd(amount)} USD"
 
 
+def sbp_support_url(kind, units=0):
+    topic = {"views": "пакет просмотров", "reveals": "раскрытие автора", "clip": "кружок",
+             "author": "комплект автора"}.get(kind)
+    draft = "Здравствуйте! Хочу оплатить по СБП в «Кружочках»."
+    if topic:
+        draft += f" Интересует {topic}" + (f" ({units})." if kind == "views" and units else ".")
+    return f"https://t.me/gramlysup?{urlencode({'text': draft})}"
+
+
 async def shop(session, keyring, user, kind, page=0, note="", *, direct=False, stars=False):
     price = Pack.stars_price if stars else Pack.price_cents
-    packs = list(await session.execute(select(Pack, price).where(Pack.published, price.is_not(None), Pack.kind == kind)
-        .order_by(Pack.units).offset(page * PAGE).limit(PAGE + 1)))
-    offers = [f"{pack.units} {KINDS[kind]} · {price_label(amount, stars=stars)}" for pack, amount in packs[:PAGE]]
-    rows = [[(label, f"buy:{pack.id}:{pack_attempt(amount, stars=stars) if direct else uuid4().hex}")]
-            for (pack, amount), label in zip(packs[:PAGE], offers, strict=True)]
+    query = select(Pack, price).where(Pack.published, Pack.kind == kind)
+    if not direct:
+        query = query.where(price.is_not(None))
+    packs = list(await session.execute(query.order_by(Pack.units).offset(page * PAGE).limit(PAGE + 1)))
+    offers, rows = [], []
+    for pack, amount in packs[:PAGE]:
+        label = f"{pack.units} {KINDS[kind]}"
+        offers.append(label + (f" · {price_label(amount, stars=stars)}" if amount is not None else " · цена Stars не задана"))
+        if amount is not None:
+            method = "Оплата Stars" if stars else "Crypto Pay"
+            rows.append([(f"{label} · {method} · {price_label(amount, stars=stars)}",
+                          f"buy:{pack.id}:{pack_attempt(amount, stars=stars) if direct else uuid4().hex}",
+                          "stars" if stars else "balance", "success")])
+        if direct:
+            rubles = f" · {usd(pack.rub_price_cents)} ₽" if pack.rub_price_cents else ""
+            rows.append([(f"{label} · СБП / рубли{rubles} · поддержка", sbp_support_url(kind, pack.units), "balance", "primary")])
     rows.extend(pager(f"shop:{kind}", page, len(packs)))
     if direct:
         rows.append([("Назад", "close")])
@@ -138,8 +158,8 @@ async def shop(session, keyring, user, kind, page=0, note="", *, direct=False, s
     if note:
         text += f"\n{note}"
     method = "Telegram Stars" if stars else "Crypto Pay"
-    if stars:
-        rows.append([("Поддержка по оплате", f"support:{kind}", "support", None)])
+    if direct and not packs:
+        rows.append([("Вопрос по СБП / рублям", sbp_support_url(kind), "support", None)])
     send(session, keyring, user.telegram_id, f"{text}\n\n{listing}\n\nОплата через {method}.\n{legal_document_links()}", rows)
 
 
@@ -293,19 +313,14 @@ async def show_offer(session, keyring, user, kind, ident, *, note="", page=0, st
     price, purchase = offer
     label = ("Открыть контакт автора" if access else "Купить кружок и контакт") if clip else "Открыть все кружки пользователя"
     detail = f"{label} · {price_label(price, stars=stars)}"
-    if kind == "author":
-        clips = purchase["clips"]
-        page = min(page, (len(clips) - 1) // PAGE)
-        titles = [f"• {formatted_title(item)}" for item in clips[page * PAGE:(page + 1) * PAGE]]
-        detail += f" · кружков: {len(clips)}\n\n" + "\n".join(titles)
-        rows.extend(pager(f"offer:author:{ident}", page, len(clips) - page * PAGE))
     if stars:
         detail += "\n\nНажимая «Оплата Stars», вы принимаете условия покупки."
-        rows.append([("Поддержка по оплате", f"support:{kind}")])
+    rows.append([("СБП / рубли · поддержка", sbp_support_url(kind), "balance", "primary")])
+    title = render_text(author, "name", transform=public_copy) if clip else formatted_title(purchase)
     send(session, keyring, user.telegram_id,
-         f"{escape(note)}\n<b>{formatted_title(purchase)}</b>\n{detail}\n\n{legal_document_links()}".lstrip(),
+         f"{escape(note)}\n<b>{title}</b>\n{detail}\n\n{legal_document_links()}".lstrip(),
          [[("Оплата Stars" if stars else "Согласен с условиями · Оплатить",
-            f"pay:{kind}:{ident}:{offer_revision(price, purchase, stars=stars)}", "shop", "success")], *rows])
+            f"pay:{kind}:{ident}:{offer_revision(price, purchase, stars=stars)}", "stars" if stars else "shop", "success")], *rows])
 
 
 async def buy_direct(session, settings, keyring, user, kind, ident, ticket):
@@ -370,15 +385,13 @@ async def author_screen(session, keyring, user, author_id, *, reveal=False, page
         user.reveals -= 1
         access = AuthorAccess(customer_id=user.id, author_id=author.id)
         session.add(access)
-    clips = await session.scalar(select(func.count()).select_from(Clip).join(Author)
-        .where(Clip.author_id == author.id, *visible()))
     if direct:
         paid = await paid_target(session, user, "author", author.id)
         photo_id = author.photo_id if author.resale_allowed else None
         field = "profile" if access else "teaser"
         content = render_text(author, field, transform=None if access else public_copy,
                               limit=380 if access and photo_id else None)
-        body = f"<b>{render_text(author, 'name', transform=public_copy)}</b>\n{content}\n\nКружков у автора: {clips}"
+        body = f"<b>{render_text(author, 'name', transform=public_copy)}</b>\n{content}"
         if paid and author.resale_allowed and author.telegram_username:
             body += f"\nКонтакт: @{escape(author.telegram_username)}"
         rows = []
@@ -399,7 +412,6 @@ async def author_screen(session, keyring, user, author_id, *, reveal=False, page
     text = f"{emoji('authors')} <b>Анкета автора</b>\n\n"
     text += f"<b>{render_text(author, 'name', transform=public_copy)}</b>\n"
     text += render_text(author, "profile" if access else "teaser", transform=None if access else public_copy)
-    text += f"\n\n{emoji('video')} <b>Кружков у автора:</b> {clips}"
     rows = [] if access else [[("Узнать автора", f"reveal:{author.id}", "authors", "success")]]
     if not access:
         text += f"\n\n{emoji('info')} <i>Полная анкета стоит одно раскрытие.</i>"
@@ -538,7 +550,7 @@ async def list_screen(session, keyring, user, action, page):
         if action == "reveals":
             rows.append([(item.name[:48], f"author:{item.id}")])
         elif action == "history":
-            rows.append([(item.title[:48], f"clip:{item.id}")])
+            rows.append([(f"Открыть кружок {page * PAGE + len(rows) + 1}", f"clip:{item.id}")])
         elif action == "purchases":
             stars = item.provider == "telegram_stars"
             status = item.status
@@ -547,10 +559,12 @@ async def list_screen(session, keyring, user, action, page):
             state = {"paid": "Оплачен", "expired": "Истёк", "cancelled": "Отменён",
                      "pending": "Ожидает оплаты", "queued": "Счёт готовится", "refunded": "Возврат"}.get(status, "На проверке")
             amount = item.stars_amount if stars else item.price_cents
-            label = formatted_title(item.purchase) if item.purchase else escape(purchase_label(item))
+            label = ("Кружок и контакт автора" if item.kind == "clip" else
+                     formatted_title(item.purchase) if item.purchase else escape(purchase_label(item)))
             lines.append(f"{label} · {price_label(amount, stars=stars)} · {state}")
             if item.status == "paid" and item.purchase:
-                rows.append([(item.purchase["title"][:52], f"bought:{item.id}")])
+                button = "Открыть кружок" if item.kind == "clip" else item.purchase["title"][:52]
+                rows.append([(button, f"bought:{item.id}")])
         else:
             claimed = await session.get(TaskClaim, (user.id, item.id))
             progress = min(item.target, await task_progress(session, user, item))
@@ -668,13 +682,9 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
     elif action == "support":
         name = settings.payment_support_username.lstrip("@")
         contact = f"Поддержка покупок · @{escape(name)}" if name else "Контакт поддержки пока недоступен."
-        topic = {"views": "пакет просмотров", "reveals": "раскрытие автора", "clip": "кружок",
-                 "author": "комплект автора"}.get(args[0] if args else "")
-        draft = "Здравствуйте! Вопрос по СБП в «Кружочках»."
-        if topic:
-            units = number(args[1]) if len(args) > 1 and args[0] == "views" else 0
-            draft += f" Интересует {topic}" + (f" ({units})." if units else ".")
-        rows = [[("Вопрос по СБП", f"https://t.me/gramlysup?{urlencode({'text': draft})}", "support", "primary")]]
+        kind = args[0] if args else ""
+        units = number(args[1]) if len(args) > 1 and kind == "views" else 0
+        rows = [[("Вопрос по СБП", sbp_support_url(kind, units), "support", "primary")]]
         send(session, keyring, user.telegram_id, f"{contact}\n\n{legal_document_links()}", rows)
     elif direct and action in {"offer", "pay"} and len(args) >= 2 and args[0] in {"clip", "author"} and number(args[1]):
         target_id = number(args[1])
@@ -821,10 +831,11 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
 
 async def list_bundle(session, keyring, user, order, page):
     clips = order.purchase["clips"]
-    rows = [[(item["title"][:52], f"clip:{item['id']}")] for item in clips[page * PAGE:(page + 1) * PAGE]]
+    rows = [[(f"Открыть кружок {page * PAGE + index + 1}", f"clip:{item['id']}")]
+            for index, item in enumerate(clips[page * PAGE:(page + 1) * PAGE])]
     rows.extend(pager(f"bought:{order.id}", page, max(0, len(clips) - page * PAGE)))
     rows.append([("Анкета и контакт", f"author:{order.target_id}")])
-    send(session, keyring, user.telegram_id, f"<b>{formatted_title(order.purchase)}</b> · куплено кружков: {len(clips)}",
+    send(session, keyring, user.telegram_id, f"<b>{formatted_title(order.purchase)}</b>\nВыберите кружок",
          rows)
 
 

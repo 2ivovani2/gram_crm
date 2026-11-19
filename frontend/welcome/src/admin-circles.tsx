@@ -67,31 +67,117 @@ function Orders({ items }: { items: RecordRow[] }) {
   </table></div>;
 }
 
-function CustomerDetail({ id, isTest, close }: { id: string; isTest: boolean; close: () => void }) {
-  const [history, setHistory] = useState("views");
+function ViewGrant({ customer, isTest, changed, granted }: {
+  customer: RecordRow; isTest: boolean; changed: (dirty: boolean) => void; granted: (balance: number) => void;
+}) {
+  const [packPage, setPackPage] = useState(1), [packId, setPackId] = useState("");
+  const [units, setUnits] = useState(""), [reason, setReason] = useState("СБП — оплата подтверждена");
+  const [error, setError] = useState(""), [result, setResult] = useState(""), [invalid, setInvalid] = useState("");
+  const [confirm, setConfirm] = useState<{ body: Record<string, unknown>; units: number } | null>(null);
+  const packs = useResource<PageData>(`/circles/packs?page=${packPage}`, true, false, catalogueReads);
+  const mutation = useMutation(true), form = useRef<HTMLFormElement>(null);
+  const available = packs.data?.items.filter(row => row.kind === "views" && row.published) ?? [];
+  useEffect(() => { changed(Boolean(packId || units || reason !== "СБП — оплата подтверждена")); }, [packId, units, reason, changed]);
+  useEffect(() => () => changed(false), [changed]);
+  const submit = (event: React.FormEvent) => {
+    event.preventDefault(); setError(""); setResult(""); setInvalid("");
+    const pack = available.find(row => String(row.id) === packId);
+    const quantity = packId ? Number(pack?.units) : Number(units);
+    if (!Number.isSafeInteger(quantity) || quantity < 1 || quantity > 1000000) {
+      setInvalid(packId ? "pack" : "units");
+      setError("Выберите доступный пакет или укажите целое количество от 1 до 1 000 000.");
+      form.current?.querySelector<HTMLElement>(packId ? "select" : "input")?.focus(); return;
+    }
+    if (reason.trim().length < 3) {
+      setInvalid("reason");
+      setError("Добавьте основание выдачи, не менее 3 символов.");
+      form.current?.querySelector<HTMLElement>("[name=reason]")?.focus(); return;
+    }
+    setConfirm({ units: quantity, body: { is_test: isTest, reason: reason.trim(),
+      ...(pack ? { pack_id: Number(pack.id), expected_units: quantity } : { units: quantity }) } });
+  };
+  return <section className="partners-panel" aria-label="Выдача просмотров">
+    <h3>Выдать просмотры после оплаты по СБП</h3>
+    <p>Начисление увеличит баланс. Бот отдельно уведомит пользователя; банковская оплата здесь не проверяется.</p>
+    {customer.delivery_blocked ? <p role="status">Пользователь запретил доставку сообщений. Просмотры будут начислены без уведомления.</p> : null}
+    <form ref={form} noValidate className="partners-form" onSubmit={submit} aria-busy={mutation.busy}>
+      <label>Пакет просмотров <select value={packId} disabled={mutation.busy} aria-invalid={invalid === "pack"}
+        aria-describedby={invalid === "pack" ? "grant-error" : undefined} onChange={event => { setPackId(event.target.value); setError(""); setInvalid(""); }}>
+        <option value="">Количество вручную</option>
+        {available.map(pack => <option key={pack.id} value={String(pack.id)}>{String(pack.units)} просмотров</option>)}
+      </select></label>
+      {packs.error && <ErrorNotice error={packs.error} retry={packs.reload} />}
+      {packs.busy && !packs.data && <Loading />}
+      <More page={packPage} hasMore={packs.data?.has_more} change={page => { setPackId(""); setPackPage(page); }} />
+      {!packId && <label>Количество просмотров <input name="units" type="number" min={1} max={1000000} step={1}
+        value={units} disabled={mutation.busy} aria-invalid={invalid === "units"} aria-describedby={invalid === "units" ? "grant-error" : undefined}
+        onChange={event => { setUnits(event.target.value); setError(""); setInvalid(""); }} /></label>}
+      <label>Основание выдачи <input name="reason" value={reason} maxLength={256} disabled={mutation.busy}
+        aria-invalid={invalid === "reason"} aria-describedby={invalid === "reason" ? "grant-error" : undefined}
+        onChange={event => { setReason(event.target.value); setError(""); setInvalid(""); }} /></label>
+      {error && <p id="grant-error" role="alert">{error}</p>}
+      {mutation.error && !confirm && <ErrorNotice error={mutation.error} />}
+      {result && <p role="status">{result}</p>}
+      <Button type="submit" disabled={mutation.busy}>Выдать просмотры</Button>
+    </form>
+    {confirm && <Confirm title="Подтвердить выдачу просмотров?" busy={mutation.busy} confirmLabel="Начислить просмотры"
+      onCancel={() => setConfirm(null)} onConfirm={async () => {
+        const response = await mutation.run<{ units: number; balance: number; notification_status: string }>(
+          `/circles/customers/${customer.id}/grants`, confirm.body);
+        if (!response) { if (confirm.body.pack_id) packs.reload(); return; }
+        granted(response.balance); setConfirm(null); setPackId(""); setUnits(""); setReason("СБП — оплата подтверждена");
+        setResult(`Начислено ${response.units} просмотров. Баланс: ${response.balance}. ` +
+          (response.notification_status === "blocked" ? "Бот заблокирован пользователем; уведомление не отправлено." : "Уведомление поставлено в очередь."));
+      }}>
+      <p>{String(customer.name || customer.username || customer.telegram_id)} · Telegram ID {String(customer.telegram_id)}</p>
+      <p>Начислить {confirm.units} просмотров. {String(confirm.body.reason)}</p>
+      {mutation.error && <ErrorNotice error={mutation.error} />}
+    </Confirm>}
+  </section>;
+}
+
+function CustomerDetail({ customer, isTest, close, canGrant, changed }: {
+  customer: RecordRow; isTest: boolean; close: () => void; canGrant: boolean; changed: (dirty: boolean) => void;
+}) {
+  const [history, setHistory] = useState("views"), [balance, setBalance] = useState(Number(customer.views));
   const [page, setPage] = useState(1);
-  const res = useResource<PageData>(`/circles/customers/${id}?is_test=${isTest}&history=${history}&page=${page}`, true, false, ledgerReads);
+  const path = `/circles/customers/${customer.id}`;
+  const res = useResource<PageData>(history === "grants" ? `${path}/grants?is_test=${isTest}&page=${page}` :
+    `${path}?is_test=${isTest}&history=${history}&page=${page}`, true, false, ledgerReads);
+  const delivery: Record<string, string> = { pending: "Уведомление в очереди", processing: "Уведомление отправляется",
+    sent: "Уведомление отправлено", blocked: "Бот заблокирован", dead: "Доставка не удалась", unknown: "Результат доставки неизвестен",
+    cancelled: "Уведомление отменено" };
   return <section>
     <div className="partners-actions">
       <Button variant="outline" onClick={close}>К пользователям</Button>
       <label>История <select value={history} onChange={event => {
         setHistory(event.target.value); setPage(1);
-      }}><option value="views">Просмотры</option><option value="purchases">Покупки</option></select></label>
+      }}><option value="views">Просмотры</option><option value="purchases">Покупки</option><option value="grants">Начисления</option></select></label>
     </div>
-    <Results resource={res}>{history === "purchases" ? <Orders items={res.data?.items ?? []} /> :
+    <h3>{String(customer.name || customer.username || customer.telegram_id)}</h3>
+    <p>{customer.username ? `@${customer.username} · ` : ""}Telegram ID {String(customer.telegram_id)} · Баланс просмотров: {balance}</p>
+    {canGrant && <ViewGrant customer={customer} isTest={isTest} changed={changed} granted={value => { setBalance(value); res.reload(); }} />}
+    <Results resource={res}>{history === "purchases" ? <Orders items={res.data?.items ?? []} /> : history === "grants" ?
+      <ul>{res.data?.items.map(row => <li key={row.id}>
+        +{String(row.units)} просмотров · {String(row.actor)} · {displayDate(row.created_at)}<br />
+        {String(row.reason)} · {delivery[String(row.notification_status)] ?? "Статус уведомления недоступен"}
+      </li>)}</ul> :
       <ul>{res.data?.items.map(row => <li key={String(row.clip_id)}>
         {String(row.title)} · {displayDate(row.accessed_at)}</li>)}</ul>}</Results>
     <More page={page} hasMore={res.data?.has_more} change={setPage} />
   </section>;
 }
 
-function Customers({ isTest }: { isTest: boolean }) {
+function Customers({ isTest, canGrant, guard, changed }: {
+  isTest: boolean; canGrant: boolean; guard: Guard; changed: (dirty: boolean) => void;
+}) {
   const [input, setInput] = useState("");
   const [query, setQuery] = useState("");
-  const [selected, select] = useState("");
+  const [selected, select] = useState<RecordRow | null>(null);
   const [page, setPage] = useState(1);
   const res = useResource<PageData>(`/circles/customers?is_test=${isTest}&page=${page}&q=${encodeURIComponent(query)}`, true, false, ledgerReads);
-  if (selected) return <CustomerDetail id={selected} isTest={isTest} close={() => select("")} />;
+  if (selected) return <CustomerDetail customer={selected} isTest={isTest} canGrant={canGrant} changed={changed}
+    close={() => guard(() => { select(null); res.reload(); })} />;
   return <section>
     <form noValidate className="partners-actions" onSubmit={event => {
       event.preventDefault(); setQuery(input.trim()); setPage(1);
@@ -102,7 +188,7 @@ function Customers({ isTest }: { isTest: boolean }) {
     <Results resource={res}><div className="partners-table-scroll"><table className="partners-table">
       <thead><tr><th>Пользователь</th><th>Бесплатные</th><th>Просмотры</th><th>Старые раскрытия</th><th>Последний визит</th></tr></thead>
       <tbody>{res.data?.items.map(row => <tr key={row.id}>
-        <td><Button variant="ghost" onClick={() => select(String(row.id))}>
+        <td><Button variant="ghost" onClick={() => select(row)}>
           {String(row.name || row.username || row.telegram_id)}</Button>
           {row.username ? <small> @{String(row.username)}</small> : null}</td>
         <td>{String(row.trial_remaining ?? 0)}</td><td>{String(row.views)}</td><td>{String(row.reveals)}</td><td>{displayDate(row.last_activity_at)}</td>
@@ -683,10 +769,12 @@ export default function AdminCircles({ access, onLeaveGuard }: {
       <Button key={name} variant="ghost" aria-current={tab === name ? "page" : undefined}
         onClick={() => guard(() => select(name))}>{name}</Button>)}</nav>
     {(tab === "Пользователи" || tab === "Покупки") && <label>Учёт
-      <select value={String(isTest)} onChange={event => setTest(event.target.value === "true")}>
+      <select value={String(isTest)} onChange={event => {
+        const next = event.target.value === "true"; guard(() => setTest(next));
+      }}>
         <option value="false">Реальный</option><option value="true">Тестовый</option>
       </select></label>}
-    {tab === "Пользователи" && <Customers key={String(isTest)} isTest={isTest} />}
+    {tab === "Пользователи" && <Customers key={String(isTest)} isTest={isTest} canGrant={allowed(access, "access.manage")} guard={guard} changed={setDirty} />}
     {tab === "Покупки" && <Purchases key={String(isTest)} isTest={isTest} />}
     {tab === "Кружки" && <>
       <nav className="partners-actions" aria-label="Управление каталогом">
