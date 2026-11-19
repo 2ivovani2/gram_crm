@@ -1335,6 +1335,7 @@ async def serve() -> None:
     queues = [queue for queue in queues if queue[0] in enabled_lanes]
     in_flight: set[asyncio.Task[None]] = set()
     operation_tasks: set[asyncio.Task[None]] = set()
+    approval_tasks: set[asyncio.Task[None]] = set()
     # Each scenario-fenced send holds a direct-primary connection through I/O;
     # leave one connection for the timer loop instead of leasing work that cannot start.
     operation_concurrency = (
@@ -1366,6 +1367,12 @@ async def serve() -> None:
                     available = min(available, operation_concurrency - len(operation_tasks))
                     if available <= 0:
                         continue
+                if model is JoinRequest:
+                    # Mass approvals leave slots for greetings with a short Telegram window.
+                    approval_tasks.intersection_update(in_flight)
+                    available = min(available, max(1, settings.delivery_concurrency // 4) - len(approval_tasks))
+                    if available <= 0:
+                        continue
                 health.mark("delivery")
                 try:
                     async with session_factory() as session:
@@ -1387,6 +1394,8 @@ async def serve() -> None:
                         in_flight.add(task)
                         if model is DeliveryOperation:
                             operation_tasks.add(task)
+                        elif model is JoinRequest:
+                            approval_tasks.add(task)
                     health.mark("delivery", healthy=True)
                 except Exception as exc:
                     health.mark("delivery", healthy=False)

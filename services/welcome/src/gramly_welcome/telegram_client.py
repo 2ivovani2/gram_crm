@@ -11,10 +11,30 @@ from typing import Any
 
 from aiogram import Bot
 from aiogram.client.session.aiohttp import AiohttpSession
+from aiogram.client.session.middlewares.base import BaseRequestMiddleware, NextRequestMiddlewareType
 from aiogram.exceptions import TelegramNetworkError, TelegramServerError
+from aiogram.methods import Response, TelegramMethod
+from aiogram.methods.base import TelegramType
 
-from .metrics import TELEGRAM_CLIENT_CACHE
+from .metrics import EXTERNAL_STAGE_DURATION, TELEGRAM_CLIENT_CACHE
 from .resilience import telegram_circuit
+
+
+class RequestTiming(BaseRequestMiddleware):
+    async def __call__(self, make_request: NextRequestMiddlewareType[TelegramType], bot: Bot,
+                       method: TelegramMethod[TelegramType]) -> Response[TelegramType]:
+        operation = method.__api_method__
+        if operation not in {"sendMessage", "sendPhoto", "sendVideo", "sendAnimation", "sendAudio",
+                             "sendVoice", "sendVideoNote", "sendDocument", "sendMediaGroup",
+                             "approveChatJoinRequest", "declineChatJoinRequest"}:
+            operation = "other"
+        started, result = monotonic(), "error"
+        try:
+            response = await make_request(bot, method)
+            result = "ok"
+            return response
+        finally:
+            EXTERNAL_STAGE_DURATION.labels("telegram", operation, result).observe(monotonic()-started)
 
 
 @dataclass
@@ -52,7 +72,9 @@ class TelegramClientPool:
                 entry.in_use += 1
                 self._entries.move_to_end(key)
                 return key, entry.bot
-            bot = Bot(token=token, session=AiohttpSession(timeout=self.timeout_seconds))
+            session = AiohttpSession(timeout=self.timeout_seconds)
+            session.middleware.register(RequestTiming())
+            bot = Bot(token=token, session=session)
             TELEGRAM_CLIENT_CACHE.labels("miss").inc()
             self._entries[key] = _Entry(bot=bot, last_used=monotonic(), in_use=1)
             await self._evict_unlocked()

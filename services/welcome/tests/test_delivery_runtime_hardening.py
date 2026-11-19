@@ -139,10 +139,12 @@ async def test_refill_uses_slots_and_rotates_continuously_busy_urgent_queues(
 
     await asyncio.wait_for(delivery.serve(), timeout=1)
 
-    expected = ["operation", "greeting", "join", "activation"] if busy_queues == "all" else ["operation"] * 4
-    assert processed == [name for name in expected for _ in range(concurrency)] * 2
+    expected = {"operation", "greeting", "join", "activation"} if busy_queues == "all" else {"operation"}
+    assert set(processed) == expected
+    assert all(processed.count(name) >= 2 for name in expected)
     assert maximum == concurrency
-    assert all(limit == concurrency for _name, limit in claims)
+    assert all(0 < limit <= (max(1, concurrency // 4) if name == "join" else concurrency)
+               for name, limit in claims)
     assert metrics_fail or cancelled.is_set()
     redis.aclose.assert_awaited_once()
 
@@ -150,7 +152,7 @@ async def test_refill_uses_slots_and_rotates_continuously_busy_urgent_queues(
 async def test_refill_credits_jobs_finished_while_another_queue_was_checked(monkeypatch: pytest.MonkeyPatch) -> None:
     finished = asyncio.Event()
     stop_callbacks: list[Any] = []
-    join_limits: list[int] = []
+    activation_limits: list[int] = []
 
     async def operation_claim(_session: Any, **_kwargs: Any) -> list[Any]:
         return [SimpleNamespace(id=1)]
@@ -163,8 +165,8 @@ async def test_refill_credits_jobs_finished_while_another_queue_was_checked(monk
         await asyncio.sleep(0)
         return []
 
-    async def join_claim(_session: Any, **kwargs: Any) -> list[Any]:
-        join_limits.append(kwargs["limit"])
+    async def activation_claim(_session: Any, **kwargs: Any) -> list[Any]:
+        activation_limits.append(kwargs["limit"])
         stop_callbacks[0]()
         return []
 
@@ -197,10 +199,10 @@ async def test_refill_credits_jobs_finished_while_another_queue_was_checked(monk
     monkeypatch.setattr(delivery, "claim_operation_batch", operation_claim)
     monkeypatch.setattr(delivery, "_process_operation", operation_handler)
     monkeypatch.setattr(delivery, "claim_delivery_batch", greeting_claim)
-    monkeypatch.setattr(delivery, "claim_join_request_batch", join_claim)
-    monkeypatch.setattr(delivery, "claim_activation_batch", empty)
+    monkeypatch.setattr(delivery, "claim_join_request_batch", empty)
+    monkeypatch.setattr(delivery, "claim_activation_batch", activation_claim)
     await asyncio.wait_for(delivery.serve(), timeout=1)
-    assert join_limits == [2]
+    assert activation_limits == [2]
 
 
 async def test_delivery_metrics_have_sql_and_wall_bounds_and_preserve_last_sample(

@@ -2,9 +2,9 @@ from __future__ import annotations
 
 import uuid
 from datetime import UTC, datetime, timedelta
-from typing import Any
+from typing import Any, cast
 
-from sqlalchemy import case, func, select, text, update
+from sqlalchemy import case, func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
 
@@ -19,6 +19,7 @@ from .bot_diagnostics import record_incident
 from .channel_approval import approval_not_before, approval_settings, channel_approval_enabled
 from .config import get_settings
 from .flow_delivery import close_temporary_delivery, schedule_content_flow
+from .inbox_policy import telegram_user
 from .join_activation import (
     ActivationContext,
     activation_token_valid,
@@ -155,28 +156,7 @@ def is_actionable_payload(payload: dict[str, Any]) -> bool:
     return any(isinstance(payload.get(key), dict) for key in ACTIONABLE_UPDATE_KEYS)
 
 
-def _telegram_user(payload: dict[str, Any]) -> dict[str, Any] | None:
-    membership = payload.get("my_chat_member") or {}
-    private_chat = membership.get("chat") or {}
-    if private_chat.get("type") == "private" and "id" in private_chat:
-        return {"id": private_chat["id"]}
-    for event_name in ("chat_join_request", "chat_member"):
-        event = payload.get(event_name)
-        if not isinstance(event, dict):
-            continue
-        if event_name == "chat_join_request":
-            user = event.get("from")
-        else:
-            member = event.get("new_chat_member")
-            user = member.get("user") if isinstance(member, dict) else None
-        if isinstance(user, dict):
-            return user
-    message = payload.get("message")
-    user = message.get("from") if isinstance(message, dict) else None
-    if not isinstance(user, dict):
-        callback = payload.get("callback_query")
-        user = callback.get("from") if isinstance(callback, dict) else None
-    return user if isinstance(user, dict) else None
+_telegram_user = telegram_user
 
 
 async def _upsert_contact(
@@ -233,16 +213,18 @@ async def _upsert_contact(
 
 
 async def _upsert_channel(session: AsyncSession, bot_id: int, chat: dict[str, Any]) -> int | None:
-    # Membership notifications are metadata, never permission to connect a chat.
-    channel = await session.scalar(select(Channel).where(
+    conditions = (
         Channel.bot_id == bot_id, Channel.telegram_id == int(chat["id"]),
         Channel.connection_enabled.is_(True), Channel.is_active.is_(True),
-    ).with_for_update(key_share=True))
-    if channel is None:
-        return None
-    channel.title = str(chat.get("title") or chat["id"])
-    channel.username = str(chat.get("username") or "")
-    return channel.id
+    )
+    title, username = str(chat.get("title") or chat["id"]), str(chat.get("username") or "")
+    # Ordinary membership events share the channel fence; metadata changes alone need a writer.
+    await session.execute(update(Channel).where(
+        *conditions, or_(Channel.title != title, Channel.username != username),
+    ).values(title=title, username=username))
+    return cast(int | None, await session.scalar(
+        select(Channel.id).where(*conditions).with_for_update(read=True),
+    ))
 
 
 async def _private_activation_contexts(

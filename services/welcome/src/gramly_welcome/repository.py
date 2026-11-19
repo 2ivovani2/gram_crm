@@ -13,6 +13,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy.orm import aliased
 from sqlalchemy.sql.elements import ColumnElement
 
+from .inbox_policy import CLIENT_URGENT_SQL, client_actor_id
 from .models import (
     Channel,
     Contact,
@@ -107,7 +108,7 @@ async def insert_inbox_event(
             update_id=update_id,
             payload=payload,
             bot_id=bot_id,
-            actor_id=owner_actor_id(payload) if bot_id is None else None,
+            actor_id=owner_actor_id(payload) if bot_id is None else client_actor_id(payload),
             available_at=available_at,
         )
         .on_conflict_do_nothing(constraint="uq_inbox_source_update")
@@ -157,7 +158,18 @@ def _inbox_claim_query(now: datetime, source_key: str) -> Select[tuple[InboxEven
     )
     if source_key == "view":
         query = query.where(_view_actor_is_next())
+    else:
+        query = query.where(or_(InboxEvent.bot_id.is_(None), _client_actor_is_next()))
     return query
+
+
+def _client_actor_is_next() -> ColumnElement[bool]:
+    earlier = aliased(InboxEvent)
+    return or_(InboxEvent.actor_id.is_(None), ~select(earlier.id).where(
+        earlier.bot_id.is_not(None), earlier.source_key == InboxEvent.source_key,
+        earlier.actor_id == InboxEvent.actor_id, earlier.update_id < InboxEvent.update_id,
+        earlier.status.in_(("pending", "retry", "processing")),
+    ).exists())
 
 
 def _view_actor_is_next() -> ColumnElement[bool]:
@@ -194,12 +206,14 @@ def _expired_inbox_claim_query(now: datetime) -> Select[tuple[InboxEvent]]:
 async def claim_inbox_batch(
     session: AsyncSession, *, worker_id: str, limit: int, lease_seconds: int,
     include_owner: bool = True, include_view: bool = False, only_view: bool = False,
+    prioritize_clients: bool = True,
 ) -> list[InboxEvent]:
     now = datetime.now(UTC)
     async with session.begin():
         # Recover expired leases separately so the hot pending path can use a
         # narrow partial index without an expensive OR across queue states.
-        expired_query = _expired_inbox_claim_query(now)
+        expired_query = _expired_inbox_claim_query(now).where(
+            or_(InboxEvent.bot_id.is_(None), _client_actor_is_next()))
         source_query = _inbox_source_claim_query(now)
         if only_view:
             expired_query = expired_query.where(InboxEvent.source_key == "view", _view_actor_is_next())
@@ -227,9 +241,17 @@ async def claim_inbox_batch(
             # fairness without scanning or joining the growing inbox.
             source = await session.scalar(source_query.limit(1))
             if source is not None:
-                source_events = list(
-                    (await session.scalars(_inbox_claim_query(now, source.source_key).limit(remaining))).all()
-                )
+                source_events = []
+                if prioritize_clients and source.bot_id is not None:
+                    source_events = list((await session.scalars(
+                        _inbox_claim_query(now, source.source_key).where(InboxEvent.bot_id.is_not(None), text(CLIENT_URGENT_SQL))
+                        .limit(max(1, remaining - 1)))).all())
+                # Keep a FIFO slot for membership work, preserving per-actor order and progress.
+                if len(source_events) < remaining:
+                    source_events.extend((await session.scalars(
+                        _inbox_claim_query(now, source.source_key)
+                        .where(InboxEvent.id.not_in([event.id for event in source_events]))
+                        .limit(remaining - len(source_events)))).all())
                 events.extend(source_events)
                 source.pending_count = max(0, source.pending_count - len(source_events))
                 if source.pending_count == 0:
