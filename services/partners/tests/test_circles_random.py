@@ -123,7 +123,7 @@ async def test_durable_stages_wait_for_ack_and_recover_without_reroll(app, monke
         spin = await session.get(RandomSpin, ticket)
         assert spin.stage == "text"
         text = await session.get(Outbox, spin.text_outbox_id)
-        assert text.due_at == at + timedelta(seconds=0 if dice_status == "dead" else 8)
+        assert text.due_at == at + timedelta(seconds=0 if dice_status == "dead" else 4)
         assert json.loads(keys.decrypt(text.payload_ciphertext))["text"] == "Ваш случайный кружок готов"
         assert await session.scalar(select(func.count()).select_from(Outbox).where(Outbox.method == "sendDice")) == 1
     assert not await circles_random.tick(sessions, settings, keys)
@@ -155,7 +155,7 @@ async def test_topup_and_manual_sbp_grant_offer_return_without_spending(app, cli
     assert response.status_code == 200
     async with sessions() as session, session.begin():
         receipt = await session.get(Outbox, response.json()["notification_id"])
-        assert "circles:random" in keys.decrypt(receipt.payload_ciphertext)
+        assert "circles:notice:random" in keys.decrypt(receipt.payload_ciphertext)
         row = await session.get(Customer, user)
         order = Order(customer_id=user, pack_id=pack, kind="views", units=10, provider="telegram_stars",
                       stars_amount=35, is_test=True, expires_at=utcnow())
@@ -163,7 +163,7 @@ async def test_topup_and_manual_sbp_grant_offer_return_without_spending(app, cli
         await session.flush()
         await fulfill(session, keys, row, order, utcnow(), "charge", settings=settings)
     async with sessions() as session:
-        assert "circles:random" in json.dumps((await latest(session, keys))["reply_markup"])
+        assert "circles:notice:random" in json.dumps((await latest(session, keys))["reply_markup"])
         assert (await session.get(Customer, user)).views == 30
         assert await session.scalar(select(func.count()).select_from(RandomSpin)) == 0
 
@@ -203,8 +203,8 @@ async def test_actual_worker_pipeline_does_not_sleep_or_block_another_chat(app, 
     async with sessions() as session:
         spin = await session.get(RandomSpin, ticket)
         reveal = spin.reveal_at
-        assert reveal == next(at for method, _, at in calls if method == "sendDice") + timedelta(seconds=8)
-    clock[0] = reveal - timedelta(seconds=5)
+        assert reveal == next(at for method, _, at in calls if method == "sendDice") + timedelta(seconds=4)
+    clock[0] = reveal - timedelta(seconds=2)
     await tap(sessions, settings, keys, 302)
     await drain()
     assert any(payload.get("chat_id") == 302 and method == "sendMessage" for method, payload, _ in calls)

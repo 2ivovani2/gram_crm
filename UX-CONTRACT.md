@@ -219,5 +219,12 @@ Staging is not an active product contour. Its workloads default to zero, schedul
 
 - The main menu offers one random unopened clip for one balance view after explicit confirmation. Trial views are excluded; the category filter does not apply. With no eligible clips, nothing is charged. The native slot result is cosmetic and never changes access or grants a prize.
 - Balance debit, selected access and one durable spin commit together under the customer lock. Confirmation tokens are single-use; only one active spin per customer is allowed. Delivery retries reuse the selected access without charging again.
-- Native Telegram dice stays separate from the interactive screen. A durable outbox message becomes due eight seconds after Telegram acknowledges the dice, followed by the clip and a repeat-confirmation button. This is a fixed delay, not evidence of client animation completion. Unknown dice outcomes are never replayed; failed cosmetic delivery does not suppress the selected clip.
+- Native Telegram dice stays separate from the interactive screen. A durable outbox message becomes due four seconds after Telegram acknowledges the dice, followed by the clip and a repeat-confirmation button. This is a fixed delay, not evidence of client animation completion. Unknown dice outcomes are never replayed; failed cosmetic delivery does not suppress the selected clip.
 - With no balance, the existing shop is opened. A Stars or manual-grant receipt offers a return to confirmation, never automatic spending. Cancel/main-menu clears the return intent. New starts are feature-gated independently of draining accepted operations; technical retention keeps spin/access history and may detach expired outbox references.
+
+## Circles checkout and trial views
+
+- New direct-store customers receive two trial views once. Existing trial and purchased balances are preserved; repeated starts never refill them. Random clips still consume only the purchased balance.
+- Every checkout starts with a payment-method choice, then shows only that method's available prices. Stars and Crypto Pay are independent gates; missing prices are hidden. SBP opens support with the selected product and configured ruble price without creating an order or granting access.
+- Existing invoices retain their original currency, price and purchase snapshot. Changing the method never cancels or reprices an active invoice. Replayed payment events and clicks cannot grant twice.
+- Transactional receipt buttons open a fresh interactive screen below the receipt when the previous control message is elsewhere. Receipts remain separate from navigation.

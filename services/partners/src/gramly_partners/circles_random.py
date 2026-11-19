@@ -9,11 +9,11 @@ from .circles_models import Author, Clip, ClipAccess, Customer, RandomSpin
 from .models import Outbox, utcnow
 
 ACTIVE = ("dice", "text", "video")
-WAIT_SECONDS = 8
+WAIT_SECONDS = 4
 
 
 def return_buttons(user, settings):
-    return [[("Случайный кружок", "random", "random", "primary")]] if (
+    return [[("Случайный кружок", "notice:random", "random", "primary")]] if (
         settings.circles_random_enabled and settings.circles_direct_sales and user.screen.get("random_return")) else []
 
 
@@ -105,7 +105,7 @@ async def tick(sessions, settings, keyring):
                 spin.text_outbox_id, spin.stage = text.id, "text"
             elif spin.stage == "text":
                 from .circles_bot import view
-                request = {"customer": user, "force_send": True}
+                request = {"customer": user, "settings": settings, "force_send": True}
                 session.info["circles_screen"] = request
                 try:
                     await view(session, keyring, user, spin.clip_id, direct=settings.circles_direct_sales,

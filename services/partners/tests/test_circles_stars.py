@@ -112,14 +112,14 @@ async def test_stars_settle_each_purchase_once(app, kind, amount):
 async def test_stars_reject_old_quote_and_support_opens_telegram_draft(app):
     sessions, settings, keys, _, _, pack = await setup_stars(app)
     buyer = 301
-    await tap(sessions, settings, keys, buyer, f"buy:{pack}:{circles_bot.pack_attempt(750)}")
+    await tap(sessions, settings, keys, buyer, f"buy:{pack}:{circles_bot.pack_attempt(751)}")
     await tap(sessions, settings, keys, buyer, f"buy:{pack}:{circles_bot.pack_attempt(36, stars=True)}")
     await tap(sessions, settings, keys, buyer, "support:views:10")
     async with sessions() as session:
         assert await session.scalar(select(func.count()).select_from(Order)) == 0
         rows = await session.scalars(select(Outbox).where(Outbox.method == "sendMessage").order_by(Outbox.id))
         messages = [json.loads(keys.decrypt(row.payload_ciphertext)) for row in rows]
-    assert "Способ оплаты изменился" in messages[0]["text"]
+    assert "Цена изменилась" in messages[0]["text"]
     assert "Цена изменилась" in messages[1]["text"]
     buttons = [button for row in messages[2]["reply_markup"]["inline_keyboard"] for button in row]
     url = urlsplit(next(button["url"] for button in buttons if button["text"] == "Вопрос по СБП"))
@@ -127,15 +127,21 @@ async def test_stars_reject_old_quote_and_support_opens_telegram_draft(app):
     assert "(10)" in parse_qs(url.query)["text"][0]
 
 
-async def test_stars_cutover_and_reopen_after_a_catalog_price_change(app):
+async def test_stars_enabling_preserves_crypto_and_reopen_after_catalog_price_change(app):
     sessions, settings, keys, _, _, pack = await setup_stars(app)
     buyer = 301
     settings.circles_stars_checkout_enabled = False
     await tap(sessions, settings, keys, buyer, f"buy:{pack}:{circles_bot.pack_attempt(750)}")
     settings.circles_stars_checkout_enabled = True
-    assert await circles_payments.step(sessions, settings, object(), keys)
-    async with sessions() as session:
-        assert await session.scalar(select(Order.status)) == "cancelled"
+    class Crypto:
+        async def create_invoice(self, amount, payload, label, ttl):
+            return {"invoice_id": 811, "payload": payload, "currency_type": "fiat", "fiat": "USD",
+                    "amount": amount, "status": "active", "bot_invoice_url": "https://t.me/$crypto-fixture"}
+    assert await circles_payments.step(sessions, settings, Crypto(), keys)
+    async with sessions() as session, session.begin():
+        order = await session.scalar(select(Order))
+        assert order.status == "pending" and order.price_cents == 750 and order.provider == "crypto_pay"
+        order.status = "expired"  # A separate, provider-confirmed expiry permits the next purchase.
 
     await tap(sessions, settings, keys, buyer, f"buy:{pack}:{circles_bot.pack_attempt(35, stars=True)}")
     telegram = Telegram()
@@ -170,25 +176,41 @@ async def test_views_shop_names_payment_methods_and_keeps_sbp_without_stars_pric
         message = json.loads(keys.decrypt(row.payload_ciphertext))
         assert await session.scalar(select(func.count()).select_from(Order)) == 0
     buttons = [button for row in message["reply_markup"]["inline_keyboard"] for button in row]
+    assert any(button["text"] == "Crypto Pay" for button in buttons)
+    assert any(button["text"] == "СБП / рубли" for button in buttons)
+    assert any(button["text"] == "Telegram Stars" for button in buttons) is stars
+    assert not any("circles:buy:" in button.get("callback_data", "") for button in buttons)
+    await tap(sessions, settings, keys, 301, f"method:views:{'stars' if stars else 'crypto'}:0")
+    async with sessions() as session:
+        row = await session.scalar(select(Outbox).where(Outbox.method == "sendMessage").order_by(Outbox.id.desc()).limit(1))
+        message = json.loads(keys.decrypt(row.payload_ciphertext))
+    buttons = [button for row in message["reply_markup"]["inline_keyboard"] for button in row]
     payment = next(button for button in buttons if "callback_data" in button and "circles:buy:" in button["callback_data"])
-    assert ("Оплата Stars · 35 Stars" if stars else "Crypto Pay · 7.50 USD") in payment["text"]
-    support = next(button for button in buttons if "10 просмотров · СБП" in button["text"])
+    assert ("35 Stars" if stars else "7.50 USD") in payment["text"]
+    assert not any("url" in button for button in buttons)
+    if stars:
+        assert not any("25 просмотров" in button["text"] for button in buttons)
+        assert sum("circles:buy:" in button.get("callback_data", "") for button in buttons) == 1
+    await tap(sessions, settings, keys, 301, "method:views:sbp:0")
+    async with sessions() as session:
+        row = await session.scalar(select(Outbox).where(Outbox.method == "sendMessage").order_by(Outbox.id.desc()).limit(1))
+        message = json.loads(keys.decrypt(row.payload_ciphertext))
+    buttons = [button for row in message["reply_markup"]["inline_keyboard"] for button in row]
+    support = next(button for button in buttons if "10 просмотров" in button["text"])
     assert "199.00 ₽" in support["text"]
     assert all(button.get("icon_custom_emoji_id") for button in buttons)
     url = urlsplit(support["url"])
     assert url.path == "/gramlysup" and "(10)" in parse_qs(url.query)["text"][0]
     assert "Хочу оплатить по СБП" in parse_qs(url.query)["text"][0]
-    assert any("25 просмотров · СБП" in button["text"] for button in buttons)
+    assert not any("25 просмотров" in button["text"] for button in buttons)
     assert not any("None" in button["text"] for button in buttons)
-    if stars:
-        assert "25 просмотров · цена Stars не задана" in message["text"]
-        assert sum("circles:buy:" in button.get("callback_data", "") for button in buttons) == 1
 
 
 async def test_author_offer_and_purchased_bundle_hide_clip_names_and_counts(app):
     sessions, settings, keys, clip, author, _ = await setup_stars(app)
     async with sessions() as session, session.begin():
         (await session.get(Clip, clip)).title = "Hidden internal clip name"
+        (await session.get(Author, author)).price_cents = 700
     for action in (f"author:{author}", f"offer:author:{author}", f"offer:clip:{clip}"):
         await tap(sessions, settings, keys, 301, action)
     async with sessions() as session, session.begin():
@@ -214,6 +236,7 @@ async def test_author_offer_and_purchased_bundle_hide_clip_names_and_counts(app)
         assert "кружков:" not in message["text"].lower()
         assert "кружков у автора" not in message["text"].lower()
     offer_buttons = [button for row in messages[1]["reply_markup"]["inline_keyboard"] for button in row]
-    assert any("Оплата Stars" in button["text"] for button in offer_buttons)
+    assert any("Telegram Stars" in button["text"] for button in offer_buttons)
+    assert any("Crypto Pay" in button["text"] for button in offer_buttons)
     assert any("СБП" in button["text"] for button in offer_buttons)
     assert "Открыть кружок 1" in json.dumps(messages[3], ensure_ascii=False)

@@ -172,8 +172,8 @@ async def grant_views(customer_id: int, body: ViewGrantInput, request: Request, 
             notification = Outbox(bot_id=None, chat_id=user.telegram_id, method="sendMessage",
                 payload_ciphertext=keys.encrypt(dumps({"chat_id": user.telegram_id,
                     "text": f"Вам начислено {units} просмотров.\nДоступно просмотров: {user.views}.",
-                    "reply_markup": markup([*return_buttons(user, settings), [("Смотреть кружки", "next", "watch", "success")],
-                                            [("Мой баланс", "profile")]])})))
+                    "reply_markup": markup([*return_buttons(user, settings), [("Смотреть кружки", "notice:next", "watch", "success")],
+                                            [("Мой баланс", "notice:profile", "profile", None)]])})))
             session.add(notification)
         await session.flush()
         return {"id": str(uuid4()), "units": units, "pack_id": body.pack_id, "balance": user.views,
