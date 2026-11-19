@@ -22,7 +22,7 @@ spec:
   hard:
     requests.cpu: "3"
     requests.memory: 5Gi
-    limits.cpu: "10"
+    limits.cpu: "11"
     limits.memory: 8Gi
     requests.storage: 40Gi
     persistentvolumeclaims: "4"

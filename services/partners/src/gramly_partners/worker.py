@@ -472,7 +472,7 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
             last_reply = select(func.max(Outbox.sent_at)).where(
                 Outbox.chat_id == row.chat_id, Outbox.bot_id.is_not_distinct_from(row.bot_id))
             if settings.circles_enabled and row.bot_id is None:
-                last_reply = last_reply.where(Outbox.method != "deleteMessage")
+                last_reply = last_reply.where(Outbox.method.in_(SEND_METHODS))
             last_sent = await session.scalar(last_reply)
             if last_sent and (utcnow() - last_sent).total_seconds() < 1:
                 row.status, row.lease_token, row.lease_until = "pending", None, None
