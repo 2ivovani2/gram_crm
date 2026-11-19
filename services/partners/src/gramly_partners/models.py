@@ -192,6 +192,15 @@ class Media(Base):
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
+class TelegramMedia(Base):
+    __tablename__ = "partners_telegram_media"
+    media_id: Mapped[str] = mapped_column(ForeignKey("partners_media.id"), primary_key=True)
+    scope: Mapped[str] = mapped_column(String(64), primary_key=True)
+    kind: Mapped[str] = mapped_column(String(16), primary_key=True)
+    file_id_ciphertext: Mapped[str] = mapped_column(Text)
+    updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class CatalogItem(Base):
     __tablename__ = "partners_catalog_item"
     __table_args__ = (CheckConstraint("state IN ('draft','published','archived','deleted')", name="ck_partners_catalog_item_v3_0"),

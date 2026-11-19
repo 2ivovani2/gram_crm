@@ -5,8 +5,9 @@ import os
 import re
 import ssl
 import tempfile
+import time
 from collections.abc import AsyncIterator
-from contextlib import ExitStack
+from contextlib import ExitStack, asynccontextmanager
 from math import isfinite
 from urllib.parse import quote
 from uuid import NAMESPACE_URL, uuid5
@@ -23,6 +24,7 @@ from fastapi.responses import StreamingResponse
 from starlette.background import BackgroundTask
 
 from .auth import AdminDep, MutationAdminDep, SessionDep, SettingsDep
+from .metrics import STORAGE_DOWNLOAD
 from .models import IdempotencyRecord, Media
 from .services import mutate
 from .telegram import TelegramError
@@ -33,7 +35,29 @@ VIDEO_FORMATS = "mov,mp4,m4a,3gp,3g2,mj2,matroska,webm,avi,mpeg,mpegts,flv,ogg"
 router = APIRouter(prefix="/api/admin/v1/partners/media", tags=["partners-media"])
 
 
-async def download_video(settings, media: Media, target) -> None:
+@asynccontextmanager
+async def download_client(client=None):
+    if client is not None:
+        yield client
+    else:
+        context = ssl.create_default_context(cafile=os.environ.get("AWS_CA_BUNDLE"))
+        async with httpx.AsyncClient(verify=context, trust_env=False, follow_redirects=False, timeout=5,
+                                     limits=httpx.Limits(max_connections=4, max_keepalive_connections=4)) as owned:
+            yield owned
+
+
+async def download_video(settings, media: Media, target, *, client=None) -> None:
+    started, status = time.perf_counter(), "success"
+    try:
+        await _download_video(settings, media, target, client=client)
+    except BaseException:
+        status = "error"
+        raise
+    finally:
+        STORAGE_DOWNLOAD.labels(status).observe(time.perf_counter() - started)
+
+
+async def _download_video(settings, media: Media, target, *, client=None) -> None:
     if not 0 < media.size_bytes <= settings.media_max_bytes:
         raise TelegramError("media_size_invalid")
     if not settings.s3_access_key_id or not settings.s3_secret_access_key:
@@ -43,12 +67,9 @@ async def download_video(settings, media: Media, target) -> None:
     request = AWSRequest(method="GET", url=url)
     S3SigV4Auth(Credentials(settings.s3_access_key_id, settings.s3_secret_access_key),
                "s3", settings.s3_region_name).add_auth(request)
-    context = ssl.create_default_context(cafile=os.environ.get("AWS_CA_BUNDLE"))
     size, digest = 0, hashlib.sha256()
     try:
-        async with asyncio.timeout(15), httpx.AsyncClient(
-            verify=context, trust_env=False, follow_redirects=False, timeout=5,
-        ) as client:
+        async with asyncio.timeout(15), download_client(client) as client:
             async with client.stream("GET", url, headers=dict(request.headers)) as response:
                 if response.status_code != 200:
                     raise TelegramError("media_unavailable", retry_after=10)

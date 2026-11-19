@@ -38,10 +38,11 @@ def plain_payload(value: Any) -> Any:
 
 class Telegram:
     def __init__(self, client: httpx.AsyncClient, base_url: str = "https://api.telegram.org", *,
-                 test_environment: bool = False):
+                 test_environment: bool = False, media_client: httpx.AsyncClient | None = None):
         self.client = client
         self.base_url = base_url.rstrip("/")
         self.test_environment = test_environment
+        self.media_client = media_client
 
     async def call(self, token: str, method: str, payload: dict[str, Any] | None = None, *,
                    video: BinaryIO | None = None, profile_photo: BinaryIO | None = None) -> Any:
@@ -141,6 +142,11 @@ class Telegram:
             item in description for item in ("message to edit not found", "message can't be edited", "there is no text", "message is not a media message")
         ):
             raise TelegramError("edit_target_missing")
+        if code == 400 and any(word in description for word in (
+            "wrong file identifier", "wrong remote file identifier", "file_id is invalid", "invalid file id",
+            "file identifier is not specified", "file reference expired",
+        )):
+            raise TelegramError("telegram_file_invalid")
         if code == 400 and payload:
             plain = plain_payload(payload)
             if plain != payload and any(word in description for word in ("emoji", "parse entities", "button", "style")):

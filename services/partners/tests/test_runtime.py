@@ -890,3 +890,19 @@ async def test_shared_pressure_protects_both_products_and_fails_closed(value, ex
 async def test_malformed_shared_diagnostics_pause_optional_work_without_crashing():
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda _request: httpx.Response(200, json=[]))) as client:
         assert await hello_busy(client, 'https://prometheus.test/api/v1/query')
+
+
+async def test_callback_ack_precedes_cleanup_without_bypassing_screen_fifo(runtime):
+    sessions = runtime.state.sessions
+    keys = TokenKeyring.parse(runtime.state.settings.token_encryption_keys)
+    payload = keys.encrypt("{}")
+    screen = Outbox(chat_id=101, method="sendMessage", payload_ciphertext=payload)
+    cleanup = Outbox(chat_id=101, method="deleteMessage", payload_ciphertext=payload)
+    ack = Outbox(chat_id=101, method="answerCallbackQuery", payload_ciphertext=payload)
+    next_screen = Outbox(chat_id=101, method="sendMessage", payload_ciphertext=payload)
+    async with sessions() as session, session.begin():
+        session.add_all([screen, cleanup, ack, next_screen])
+    assert (await claim(sessions, Outbox, 60, lane="reply"))[0] == ack.id
+    assert (await claim(sessions, Outbox, 60, lane="reply"))[0] == cleanup.id
+    assert (await claim(sessions, Outbox, 60, lane="reply"))[0] == screen.id
+    assert await claim(sessions, Outbox, 60, lane="reply") is None

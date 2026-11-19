@@ -422,21 +422,21 @@ def author_card(session, keyring, user, body, rows, photo_id=None, *, author_id=
 
 async def browse_authors(session, keyring, user, page, *, direct=False, stars=False):
     if direct:
-        author_id = await session.scalar(select(Author.id).where(Author.published, Author.id > page)
+        author = await session.scalar(select(Author).where(Author.published, Author.id > page)
                                          .order_by(Author.id).limit(1))
-        if author_id is None:
+        if author is None:
             author_card(session, keyring, user, "Анкеты закончились." if page else "Анкет пока нет.",
                         [[("Начать заново", "authors:0")]] if page else [])
         else:
-            await author_screen(session, keyring, user, author_id, page=author_id, direct=True, stars=stars)
+            await author_screen(session, keyring, user, author.id, page=author.id, direct=True, stars=stars)
         return
-    ids = list(await session.scalars(select(Author.id).where(Author.published)
+    authors = list(await session.scalars(select(Author).where(Author.published)
         .order_by(Author.id).offset(page).limit(2)))
-    if not ids:
+    if not authors:
         send(session, keyring, user.telegram_id, f"{emoji('authors')} <b>Анкеты</b>\n\nАнкет пока нет.")
         return
-    next_page = page + 1 if len(ids) == 2 else 0 if page else None
-    await author_screen(session, keyring, user, ids[0], page=next_page)
+    next_page = page + 1 if len(authors) == 2 else 0 if page else None
+    await author_screen(session, keyring, user, authors[0].id, page=next_page)
 
 
 async def task_progress(session, user, task):
@@ -586,7 +586,7 @@ async def handle(session, settings, keyring, event, update):
     raw = (callback or {}).get("data")
     callback_message_id = (message or {}).get("message_id") if callback else None
     if callback:
-        enqueue(session, keyring, None, actor["id"], "answerCallbackQuery", {"callback_query_id": callback["id"]})
+        enqueue(session, keyring, None, actor["id"], "answerCallbackQuery", {"callback_query_id": callback["id"], "_circles_received_at": event.created_at.isoformat()})
     version = ""
     legacy_action = MENU_ACTIONS.get(message_text.casefold())
     commands = {"/catalog": "feed", "/purchases": "purchases", "/paysupport": "support"}

@@ -29,7 +29,8 @@ def enqueue_screen(session, keyring, chat_id, method, payload):
     version = token_urlsafe(6)
     version_markup(payload.setdefault("reply_markup", {"inline_keyboard": []}), version)
     metadata = {"customer_id": request["customer"].id, "version": version, "send_method": method,
-                "force_send": request["force_send"], "inline_only": True}
+                "force_send": request["force_send"], "inline_only": True,
+                "started_at": session.info.get("owner_operation_started_at")}
     row = Outbox(chat_id=chat_id, method=method,
                  payload_ciphertext=keyring.encrypt(json.dumps({**payload, "_circles_screen": metadata})))
     session.add(row)

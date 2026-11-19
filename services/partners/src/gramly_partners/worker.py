@@ -34,7 +34,7 @@ from .config import Settings, get_settings
 from .content_models import ContentCycle
 from .crypto import TokenKeyring
 from .db import build_session_factory
-from .metrics import DELIVERY_LAG, LOOP_HEARTBEAT, OWNER_RESPONSE, observe_operation
+from .metrics import CIRCLES_RESPONSE, DELIVERY_LAG, LOOP_HEARTBEAT, OWNER_RESPONSE, observe_operation
 from .models import InboxEvent, ManagedBot, Media, Outbox, Owner, OwnerState, PayoutRequest, utcnow
 from .owner_ui import (
     RENDER_METHOD,
@@ -113,7 +113,7 @@ async def claim(sessions: async_sessionmaker[AsyncSession], model: Any, lease_se
             query = query.order_by((Outbox.method != "answerPreCheckoutQuery"),
                                    or_(Outbox.notification_state_id.is_not(None), Outbox.circles_notice),
                                    case((source > after, 0), else_=1), source,
-                                   (Outbox.method != "deleteMessage"), model.due_at, model.id)
+                                   (Outbox.method != "answerCallbackQuery"), (Outbox.method != "deleteMessage"), model.due_at, model.id)
         else:
             previous = aliased(InboxEvent)
             earlier = select(previous.id).where(
@@ -396,6 +396,8 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                 return
             token = keyring.decrypt(bot.token_ciphertext)
         payload = json.loads(keyring.decrypt(row.payload_ciphertext))
+        circles_received = payload.pop("_circles_received_at", None)
+        media_path = "plain"
         notice = None
         if row.circles_notice:
             from .circles_notices import eligible as circles_notice_eligible
@@ -502,17 +504,44 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
     # Remote I/O owns only its lease, never a DB transaction or checked-out DB connection.
     if not await owns_outbox_lease(sessions, identifier, lease):
         return
+
+    def observe_circles(status):
+        received = screen.get("started_at") if screen else circles_received
+        if received:
+            kind = screen_kind if screen else "callback"
+            CIRCLES_RESPONSE.labels(kind, status, media_path if status == "sent" else "unknown").observe(
+                max(0, (utcnow() - datetime.fromisoformat(received)).total_seconds()))
+
+    async def before_media_send():
+        if not await owns_outbox_lease(sessions, identifier, lease):
+            return False
+        async with sessions() as check:
+            current_bot = await check.get(ManagedBot, bot_id) if bot_id else None
+            if photo_id:
+                from .circles_models import Author
+                valid = await check.scalar(select(Media.id).join(Author, Author.photo_id == Media.id).where(
+                    Media.id == photo_id, Author.id == author_id, Author.resale_allowed))
+            else:
+                valid = await allowed_media(check, current_bot, chat_id, payload)
+        if valid is None:
+            async with sessions() as receipt, receipt.begin():
+                item = await receipt.scalar(select(Outbox).where(
+                    Outbox.id == identifier, Outbox.lease_token == lease).with_for_update())
+                if item:
+                    finish_outbox(item, keyring, "cancelled")
+            return False
+        return True
+
     try:
         if photo_id:
-            from .media import download_video
             try:
                 if photo is None:
                     raise TelegramError("photo_unavailable")
-                with tempfile.TemporaryFile() as image:
-                    await download_video(settings, photo, image)
-                    if not await owns_outbox_lease(sessions, identifier, lease):
-                        return
-                    result = await telegram.call(token, method, {**payload, "_photo_mime": photo.content_type}, video=image)
+                from .telegram_media import cached_send
+                result, media_path = await cached_send(sessions, settings, telegram, keyring, token, method,
+                                                       payload, photo, before_media_send)
+                if result is None:
+                    return
             except TelegramError as exc:
                 if exc.code not in {"edit_target_missing", "photo_unavailable", "telegram_rejected"}:
                     raise
@@ -532,6 +561,15 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                     if row:
                         row.method, row.payload_ciphertext = fallback_method, keyring.encrypt(json.dumps(fallback))
                         row.status, row.lease_token, row.lease_until = "pending", None, None
+                return
+        elif method == "sendVideoNote" and settings.circles_enabled and bot_id is None:
+            from .telegram_media import cached_send
+            fields = {"chat_id": chat_id, "protect_content": True}
+            if payload.get("reply_markup"):
+                fields["reply_markup"] = payload["reply_markup"]
+            result, media_path = await cached_send(sessions, settings, telegram, keyring, token, method,
+                                                   fields, media, before_media_send)
+            if result is None:
                 return
         elif method == "sendVideoNote":
             from .media import download_video
@@ -600,6 +638,7 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                             {**payload, "_ui": metadata, "_circles_replace": replace_card}))
                     result = await telegram.call(token, method, payload)
     except TelegramError as exc:
+        observe_circles("failed")
         if notice and exc.code == "telegram_forbidden":
             from .circles_models import Customer
             async with sessions() as session, session.begin():
@@ -653,6 +692,7 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
         if method == "sendVideoNote":
             DELIVERY_LAG.labels("sent").observe(max(0, (utcnow() - due_at).total_seconds()))
         finish_outbox(row, keyring)
+    observe_circles("sent")
     observe_operation("media" if method == "sendVideoNote" else "reply" if bot_id is None else "client",
                       max(0, (utcnow() - created_at).total_seconds()))
 
@@ -734,8 +774,10 @@ async def work(settings: Settings, *, stop: asyncio.Event | None = None) -> None
         except TimeoutError:
             pass
 
-    async with httpx.AsyncClient(follow_redirects=False, limits=httpx.Limits(max_connections=4)) as client:
-        telegram = Telegram(client, settings.telegram_api_base_url, test_environment=settings.telegram_test_environment)
+    from .media import download_client
+    async with httpx.AsyncClient(follow_redirects=False, limits=httpx.Limits(max_connections=4)) as client, download_client() as media_client:
+        telegram = Telegram(client, settings.telegram_api_base_url, test_environment=settings.telegram_test_environment,
+                            media_client=media_client)
         owner_client = httpx.AsyncClient(follow_redirects=False, limits=httpx.Limits(max_connections=2))
         owner_telegram = Telegram(owner_client, settings.telegram_api_base_url,
                                   test_environment=settings.telegram_test_environment)
@@ -893,7 +935,7 @@ async def work(settings: Settings, *, stop: asyncio.Event | None = None) -> None
                     except Exception:
                         logger.warning("partners_dedicated_work_unavailable")
                 if not worked:
-                    await pause(0.1 if lane == "payment" else min(.25, settings.worker_poll_seconds))
+                    await pause(0.1 if lane in {"payment", "owner", "reply"} else min(.25, settings.worker_poll_seconds))
 
         try:
             async with asyncio.TaskGroup() as tasks:
