@@ -416,7 +416,7 @@ function Categories({writable, dirty}: {writable: boolean; dirty: (value: boolea
     {resource.error && <ErrorNotice error={resource.error} retry={resource.reload} />}
     {resource.busy && !resource.data && <Loading />}
     <ul>{resource.data?.items.map(item => <li key={item.id}>{item.name}</li>)}</ul>
-    {writable && <form className="partners-form" onSubmit={async event => {
+    {writable && <form noValidate className="partners-form" onSubmit={async event => {
       event.preventDefault();
       if (await mutation.run("/circles/categories", {name: name.trim()})) {
         setName(""); dirty(false); resource.reload();
@@ -437,14 +437,20 @@ type BatchFile = {
 };
 
 function BatchClips({author, dirty, done}: {
-  author: RecordRow; dirty: (value: boolean) => void; done: () => void;
+  author?: RecordRow; dirty: (value: boolean) => void; done: () => void;
 }) {
+  const [pickedAuthor, setAuthor] = useState(author);
+  const [search, setSearch] = useState("");
+  const searchInput = useRef<HTMLInputElement>(null);
+  const [query, setQuery] = useState("");
+  const authors = useResource<PageData>(author ? null : "/circles/authors?q=" + encodeURIComponent(query),
+    true, false, catalogueReads);
   const [files, setFiles] = useState<BatchFile[]>([]);
   const [busy, setBusy] = useState(false);
   const [active, setActive] = useState(-1);
   const [error, setError] = useState("");
   async function uploadAll() {
-    if (busy) return;
+    if (busy || !pickedAuthor) return;
     setBusy(true);
     const updated = [...files];
     try {
@@ -462,7 +468,7 @@ function BatchClips({author, dirty, done}: {
           }
           await partnersApi("/circles/clips", {method: "POST",
             headers: {"Idempotency-Key": next.saveKey},
-            body: JSON.stringify({author_id: Number(author.id), media_id: next.mediaId,
+            body: JSON.stringify({author_id: Number(pickedAuthor.id), media_id: next.mediaId,
               title: next.file.name.replace(/\.[^.]+$/, "").slice(0, 128) || "Кружок",
               sort_order: 0, status: "draft"})}, true);
           next.saved = true;
@@ -475,7 +481,32 @@ function BatchClips({author, dirty, done}: {
     } finally { setBusy(false); setActive(-1); }
   }
   return <section aria-label="Массовая загрузка кружков">
-    <h3>Загрузить кружки автора</h3>
+    <h3>Загрузить несколько кружков</h3>
+    {!author && <fieldset disabled={busy || files.some(item => item.saved || item.mediaId || item.error)}>
+      <form noValidate className="partners-actions" onSubmit={event => {
+        event.preventDefault(); setQuery(search.trim());
+      }}>
+        <label>Найти автора для загрузки <span className="circles-search">
+          <input ref={searchInput} type="search" value={search} maxLength={64}
+            onChange={event => setSearch(event.target.value)} />
+          {!!search && <Button type="button" variant="ghost" aria-label="Очистить поиск автора для загрузки"
+            onClick={() => {setSearch(""); setQuery(""); searchInput.current?.focus();}}>×</Button>}
+        </span></label>
+        <Button type="submit" variant="outline">Найти автора</Button>
+      </form>
+      <label>Автор для загрузки <select value={String(pickedAuthor?.id ?? "")} aria-label="Автор для загрузки"
+        disabled={authors.busy} onChange={event => {
+          setAuthor(authors.data?.items.find(item => String(item.id) === event.target.value));
+        }}>
+        <option value="">Выберите автора</option>
+        {pickedAuthor && !authors.data?.items.some(item => item.id === pickedAuthor.id) &&
+          <option value={String(pickedAuthor.id)}>{String(pickedAuthor.name)}</option>}
+        {authors.data?.items.map(item => <option key={item.id} value={String(item.id)}>{String(item.name)}</option>)}
+      </select></label>
+      {authors.busy && !authors.data && <Loading />}
+      {authors.error && <ErrorNotice error={authors.error} retry={authors.reload} />}
+      {!authors.busy && authors.data?.items.length === 0 && <p>Авторы не найдены. Измените поиск или создайте анкету автора.</p>}
+    </fieldset>}
     <label>Выбрать несколько видео <input type="file" accept="video/*" multiple disabled={busy}
       onChange={event => {
         const selected = Array.from(event.target.files ?? []);
@@ -492,7 +523,7 @@ function BatchClips({author, dirty, done}: {
       {item.file.name} — {item.saved ? "Черновик сохранён" : busy && active === index ? "Обрабатываем…" :
         item.error || "Ожидает загрузки"}
     </li>)}</ul>
-    {files.some(item => !item.saved) && <Button type="button" disabled={busy} onClick={() => void uploadAll()}>
+    {files.some(item => !item.saved) && <Button type="button" disabled={busy || !pickedAuthor} onClick={() => void uploadAll()}>
       {busy ? "Загружаем…" : files.some(item => item.error) ? "Повторить ошибки" : "Загрузить выбранные"}
     </Button>}
   </section>;
@@ -502,6 +533,7 @@ function Catalogue({ kind, access, dirty, guard, author, openClips }: {
   kind: ItemType; access: TeamIdentity; author?: RecordRow; openClips: (row: RecordRow) => void; dirty: (value: boolean) => void; guard: Guard;
 }) {
   const [page, setPage] = useState(1);
+  const [batchOpen, setBatchOpen] = useState(false);
   const [edit, setEdit] = useState<RecordRow | "create" | null>(null);
   const [query, setQuery] = useState("");
   const [committedQuery, setCommittedQuery] = useState("");
@@ -568,8 +600,10 @@ function Catalogue({ kind, access, dirty, guard, author, openClips }: {
         duration={edit.duration_seconds} size={edit.size_bytes} trimmed={edit.was_trimmed} />}
       {next && <Button variant="outline" onClick={() => guard(() => setEdit(next))}>Следующий кружок</Button>}
     </Dialog> : editor)}
-    {(!edit || clips) && writable && <Button onClick={() => open("create")}>Добавить {labels[kind][1]}</Button>}
-    {clips && author && writable && !edit && <BatchClips key={author.id} author={author} dirty={dirty} done={res.reload} />}
+    {(!edit || clips) && writable && <Button onClick={() => guard(() => open("create"))}>Добавить {labels[kind][1]}</Button>}
+    {clips && writable && !edit && (author || batchOpen
+      ? <BatchClips key={author?.id ?? "all"} author={author} dirty={dirty} done={res.reload} />
+      : <Button variant="outline" onClick={() => setBatchOpen(true)}>Загрузить несколько кружков</Button>)}
     <Results resource={res}><div className="partners-table-scroll"><table className="partners-table">
       <thead><tr>{!clips && <th>ID</th>}<th>{labels[kind][0]}</th>
         {clips && <><th>Автор</th><th>Загружен</th><th>Длительность</th><th>Обработка</th></>}

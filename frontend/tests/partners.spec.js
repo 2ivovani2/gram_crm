@@ -668,7 +668,7 @@ test("Кружочки opens video moderation without losing filters and retries
   await page.goto(`${origin}/admin.html`);
   await page.getByRole("navigation", {name: "Разделы администрирования"})
     .getByRole("button", {name: /^Кружочки/}).click();
-  await page.getByRole("searchbox", {name: "Автор"}).fill("Анна");
+  await page.getByRole("searchbox", {name: "Автор", exact: true}).fill("Анна");
   await page.getByRole("button", {name: "Найти", exact: true}).click();
   await page.getByLabel("Публикация", {exact: true}).selectOption("draft");
   await expect.poll(() => filter?.get("status")).toBe("draft");
@@ -789,7 +789,9 @@ test("Кружочки loads a linked emoji pack and saves its Telegram ID", asy
   await expect.poll(()=>saved?.rich_text.message[0]?.custom_emoji_id).toBe("123456789");
 });
 
-test("Кружочки creates categories and retries only failed batch files", async ({page}) => {
+for (const entry of ["author", "main"])
+test(`Кружочки creates categories and retries only failed batch files from ${entry}`, async ({page}) => {
+  await page.setViewportSize({width:entry === "main" ? 390 : 1440,height:932});
   let categories=[{id:"female",name:"Женская"},{id:"male",name:"Мужская"},{id:"alt",name:"Альтушки"}];
   const author={id:1,name:"Автор",gender:"alt",teaser:"Описание",profile:"Полная анкета"};
   let failed=true;
@@ -832,15 +834,28 @@ test("Кружочки creates categories and retries only failed batch files", 
   await expect(page.getByLabel("Категория",{exact:true})).toHaveValue("alt");
   await expect(page.getByRole("option",{name:"Косплей",exact:true})).toHaveCount(1);
   await page.getByRole("button",{name:"Отмена",exact:true}).click();
-  await page.getByRole("button",{name:"Кружки автора"}).click();
+  if (entry === "author") await page.getByRole("button",{name:"Кружки автора"}).click();
+  else {
+    await page.getByRole("navigation",{name:"Управление каталогом"}).getByRole("button",{name:"Кружки",exact:true}).click();
+    await page.getByRole("button",{name:"Загрузить несколько кружков",exact:true}).click();
+  }
   const batch=page.getByRole("region",{name:"Массовая загрузка кружков"});
   await batch.getByLabel("Выбрать несколько видео").setInputFiles([
     {name:"Первый.mp4",mimeType:"video/mp4",buffer:Buffer.from("first")},
     {name:"Второй.mp4",mimeType:"video/mp4",buffer:Buffer.from("second")},
     {name:"Третий.mp4",mimeType:"video/mp4",buffer:Buffer.from("third")},
   ]);
+  if (entry === "main") {
+    await expect(batch.getByRole("button",{name:"Загрузить выбранные"})).toBeDisabled();
+    await batch.getByLabel("Найти автора для загрузки").fill("Автор");
+    const search = page.waitForRequest(request => request.url().includes("/circles/authors?q=%D0%90%D0%B2%D1%82%D0%BE%D1%80"));
+    await batch.getByRole("button",{name:"Найти автора",exact:true}).click();
+    await search;
+    await batch.getByLabel("Автор для загрузки",{exact:true}).selectOption("1");
+  }
   await batch.getByRole("button",{name:"Загрузить выбранные"}).click();
   await expect(batch.getByRole("button",{name:"Повторить ошибки"})).toBeVisible();
+  if (entry === "main") await expect(batch.getByLabel("Автор для загрузки",{exact:true})).toBeDisabled();
   expect(drafts).toHaveLength(2);
   await batch.getByRole("button",{name:"Повторить ошибки"}).click();
   await expect(batch.getByText(/Черновик сохранён/)).toHaveCount(3);
