@@ -399,6 +399,23 @@ async def test_admin_author_upload_publication_and_search(app, monkeypatch):
         assert Decimal(str(ledger.json()["revenue_usd"])) == 0
 
 
+@pytest.mark.parametrize("existing", [None, 0, 1, 3])
+async def test_direct_trial_allowance_is_once_and_preserves_existing_balances(app, existing):
+    sessions, settings, keyring = context(app)
+    settings.circles_direct_sales = True
+    if existing is not None:
+        await tap(sessions, settings, keyring, 301)
+        async with sessions() as session, session.begin():
+            user = await session.scalar(select(Customer))
+            user.trial_remaining, user.views = existing, 17
+    await asyncio.gather(*(tap(sessions, settings, keyring, 301) for _ in range(2)))
+    async with sessions() as session:
+        users = list(await session.scalars(select(Customer)))
+        assert len(users) == 1
+        assert users[0].trial_remaining == (2 if existing is None else existing)
+        assert users[0].views == (0 if existing is None else 17)
+
+
 async def test_direct_store_trials_and_immutable_purchases(app):
     sessions, settings, keyring = context(app)
     settings.circles_direct_sales = settings.circles_direct_checkout_enabled = True
@@ -428,11 +445,11 @@ async def test_direct_store_trials_and_immutable_purchases(app):
     await tap(sessions, settings, keyring, 301, f"claim:{task}")
     async with sessions() as session:
         assert await session.scalar(select(Customer.trial_remaining)) == 0
-        assert await session.scalar(select(func.count()).select_from(ClipAccess)) == 3
+        assert await session.scalar(select(func.count()).select_from(ClipAccess)) == 2
         assert await session.scalar(select(func.count()).select_from(TaskClaim)) == 0
         messages = [json.loads(keyring.decrypt(row.payload_ciphertext)) for row in
                     await session.scalars(select(Outbox).where(Outbox.method == "sendMessage"))]
-        assert any("3 бесплатных кружка" in msg["text"] for msg in messages)
+        assert any("Бесплатных просмотров осталось: 2" in msg["text"] for msg in messages)
         assert any("У вас закончились просмотры" in msg["text"] for msg in messages)
         assert all("PrivateContact" not in msg["text"] for msg in messages)
 
@@ -486,7 +503,7 @@ async def test_direct_store_trials_and_immutable_purchases(app):
     await settle(single, 812)
     await tap(sessions, settings, keyring, 301, f"offer:clip:{fourth}")
     async with sessions() as session:
-        assert await session.scalar(select(func.count()).select_from(ClipAccess)) == 4
+        assert await session.scalar(select(func.count()).select_from(ClipAccess)) == 3
         assert not await session.scalar(select(ClipAccess).where(ClipAccess.clip_id == fifth))
         row = await session.scalar(select(Outbox).where(Outbox.method == "sendMessage").order_by(Outbox.id.desc()).limit(1))
         assert "@PrivateContact" in json.loads(keyring.decrypt(row.payload_ciphertext))["text"]

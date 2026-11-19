@@ -43,7 +43,7 @@ def invoice_matches(order, raw, *, is_test):
             and decimal_value(raw.get("amount")) == Decimal(order.price_cents) / 100)
 
 
-async def settle(session, keyring, raw: dict, *, is_test: bool) -> None:
+async def settle(session, keyring, raw: dict, *, is_test: bool, settings=None) -> None:
     payload = raw.get("payload")
     if not isinstance(payload, str) or not payload.startswith(PREFIX):
         return
@@ -62,7 +62,7 @@ async def settle(session, keyring, raw: dict, *, is_test: bool) -> None:
         return
     user = (await session.scalars(select(Customer).where(Customer.id == order.customer_id,
         Customer.is_test == is_test).with_for_update())).one()
-    await fulfill(session, keyring, user, order, paid, reference(raw))
+    await fulfill(session, keyring, user, order, paid, reference(raw), settings=settings)
 
 
 async def fulfill(session, keyring, user, order, paid, provider_invoice_id, *, settings=None):
@@ -125,7 +125,7 @@ async def step(sessions, settings, crypto, keyring):
                 checkout = settings.circles_direct_checkout_enabled and (direct or order.kind == "views")
             else:
                 checkout = settings.circles_checkout_enabled and not direct
-            if (not settings.circles_enabled or not checkout or settings.circles_stars_checkout_enabled
+            if (not settings.circles_enabled or not checkout
                     or not enabled(settings, "crypto_pay")):
                 order.status = "cancelled"
                 order.lease_token = order.lease_until = None
@@ -168,7 +168,7 @@ async def step(sessions, settings, crypto, keyring):
                 return True
             raw = matches[0]
             if raw.get("status") == "paid":
-                await settle(session, keyring, raw, is_test=is_test)
+                await settle(session, keyring, raw, is_test=is_test, settings=settings)
             elif raw.get("status") == "expired":
                 order.status, order.provider_invoice_id = "expired", reference(raw)
             elif raw.get("status") == "active":

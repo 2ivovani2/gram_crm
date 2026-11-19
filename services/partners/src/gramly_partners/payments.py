@@ -414,13 +414,13 @@ async def crypto_webhook(request: Request) -> dict:
     return {"ok": True}
 
 
-async def verify_crypto(session, keyring, raw: dict, *, is_test: bool, fee_rate: Decimal | None = None) -> None:
+async def verify_crypto(session, keyring, raw: dict, *, is_test: bool, fee_rate: Decimal | None = None, settings=None) -> None:
     from .circles_payments import PREFIX, settle
 
     identifier = str(raw.get("invoice_id", ""))
     payload = raw.get("payload")
     if isinstance(payload, str) and payload.startswith(PREFIX):
-        await settle(session, keyring, raw, is_test=is_test)
+        await settle(session, keyring, raw, is_test=is_test, settings=settings)
         return
     order_id = payload.removeprefix(CRYPTO_PAY_PAYLOAD_PREFIX) if isinstance(payload, str) else ""
     order = await session.scalar(select(PaymentOrder).where(PaymentOrder.id == order_id)
@@ -511,7 +511,7 @@ async def _crypto_event_step(sessions, settings, crypto, keyring) -> bool:
             current = await session.scalar(select(PaymentEvent).where(PaymentEvent.id == event.id,
                 PaymentEvent.lease_token == event.lease_token).with_for_update())
             if current:
-                await verify_crypto(session, keyring, raw, is_test=event.is_test, fee_rate=fee_rate)
+                await verify_crypto(session, keyring, raw, is_test=event.is_test, fee_rate=fee_rate, settings=settings)
                 current.status, current.payload_ciphertext = "done", ""
                 current.lease_token = current.lease_until = None
                 await session.commit()
@@ -593,7 +593,7 @@ async def _invoice_step(sessions, settings, telegram, crypto, keyring) -> bool:
                         current.provider_invoice_id, current.invoice_url = str(match["invoice_id"]), recovered_url
                         current.status = "expired" if match.get("status") == "expired" else "pending"
                         if match.get("status") == "paid":
-                            await verify_crypto(session, keyring, match, is_test=current.is_test, fee_rate=fee_rate)
+                            await verify_crypto(session, keyring, match, is_test=current.is_test, fee_rate=fee_rate, settings=settings)
                     else:
                         current.status = "invoice_unknown"
                         current.reconcile_offset = order.reconcile_offset + 100 if len(invoices) == 100 else 0
