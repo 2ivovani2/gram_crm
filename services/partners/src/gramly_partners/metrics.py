@@ -22,6 +22,16 @@ DELIVERY_LAG = Histogram(
     buckets=(.1, .25, .5, 1, 2, 3, 5, 10, 30, 60, 120, 300),
 )
 
+CIRCLES_RESPONSE = Histogram(
+    "partners_circles_response_seconds", "Circles accepted event to confirmed Telegram response",
+    ["kind", "status", "path"], buckets=(.05, .1, .25, .5, .7, 1, 1.5, 2, 3, 5, 10, 30, 60),
+)
+MEDIA_CACHE = Counter("partners_telegram_media_cache_total", "Telegram media cache outcomes", ["kind", "result"])
+STORAGE_DOWNLOAD = Histogram(
+    "partners_storage_download_seconds", "Bounded media download time", ["status"],
+    buckets=(.01, .05, .1, .25, .5, 1, 2, 5, 10, 15),
+)
+
 # Logical operations share one bounded family, including Telegram's fallback attempts.
 BUSINESS_OPERATIONS = frozenset({"owner", "onboard", "configure", "detach", "client", "payment", "media", "reply"})
 TELEGRAM_OPERATIONS = frozenset(f"telegram.{method}" for method in (
@@ -39,6 +49,10 @@ OPERATION_DURATION = Histogram(
 DB_QUERY_DURATION = Histogram(
     "partners_db_query_duration_seconds", "SQL execution time without statement or parameter labels",
     ["operation", "status"], buckets=(.001, .0025, .005, .01, .025, .05, .1, .25, .5, 1, 2, 5, 10),
+)
+DB_ACQUIRE = Histogram(
+    "partners_db_acquire_seconds", "Database pool acquisition including connection establishment", ["status"],
+    buckets=(.001, .005, .01, .025, .05, .1, .25, .5, 1, 2, 5),
 )
 DB_POOL_CONNECTIONS = Gauge("partners_db_pool_connections", "Current process database pool connections", ["status"])
 _SQL_OPERATIONS = frozenset({"select", "insert", "update", "delete", "merge", "create", "alter", "drop"})

@@ -228,3 +228,16 @@ async def test_existing_response_semantics_close_without_retry(body, code, delay
             await Telegram(client).call("SECRET", "sendMessage")
     assert (caught.value.code, caught.value.retry_after, caught.value.ambiguous) == (code, delay, ambiguous)
     assert len(calls) == 1 and stream.closed
+
+
+@pytest.mark.parametrize("method", ["sendVideoNote", "sendPhoto", "editMessageMedia"])
+@pytest.mark.parametrize("description", ["wrong file identifier/HTTP URL specified", "wrong remote file identifier specified", "file reference expired"])
+async def test_invalid_file_id_is_a_definite_rejection(method, description):
+    calls = []
+    def respond(request):
+        calls.append(request)
+        return httpx.Response(400, json={"ok": False, "error_code": 400, "description": description})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(respond)) as client:
+        with pytest.raises(TelegramError) as error:
+            await Telegram(client).call("fixture", method, {"chat_id": 1, "video_note": "file-fixture"})
+    assert error.value.code == "telegram_file_invalid" and not error.value.ambiguous and len(calls) == 1
