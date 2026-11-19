@@ -1,5 +1,6 @@
 """Hello-admin storefront catalogue, customers and reconciliation reports."""
 from typing import Annotated, Literal
+from uuid import uuid4
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query, Request
@@ -9,7 +10,18 @@ from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 
 from .auth import AdminDep, MutationAdminDep, SessionDep, require_permission
-from .circles_models import Author, Clip, ClipAccess, Customer, NoticeConfig, Order, Pack, Task, TaskClaim
+from .circles_models import (
+    Author,
+    Category,
+    Clip,
+    ClipAccess,
+    Customer,
+    NoticeConfig,
+    Order,
+    Pack,
+    Task,
+    TaskClaim,
+)
 from .circles_text import Span, validate_text
 from .circles_ui import EMOJI
 from .models import Media, PayoutRequest, utcnow
@@ -30,7 +42,7 @@ class AuthorInput(BaseModel):
     stars_price: int | None = Field(default=None, strict=True, gt=0, le=1_000_000)
     rub_price_cents: int | None = Field(default=None, strict=True, gt=0, le=100_000_000)
     name: Title
-    gender: Literal["female", "male"]
+    gender: str = Field(pattern=r"^[a-z0-9_]{1,8}$")
     teaser: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=256)]
     profile: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=2000)]
     published: bool = False
@@ -178,6 +190,34 @@ class NoticeInput(BaseModel):
     message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
 
 
+class CategoryInput(BaseModel):
+    name: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=64)]
+
+
+@router.get("/categories")
+async def categories(admin: AdminDep, session: SessionDep):
+    rows = await session.scalars(select(Category).order_by(Category.sort_order, Category.id))
+    return {"items": [{"id": row.id, "name": row.name} for row in rows]}
+
+
+@router.post("/categories")
+async def add_category(body: CategoryInput, request: Request, admin: MutationAdminDep, session: SessionDep):
+    async def operation():
+        # Serializing category creation also bounds the Telegram filter keyboard.
+        await session.execute(text("SELECT pg_advisory_xact_lock(18271541)"))
+        if await session.scalar(select(Category.id).where(func.lower(Category.name) == body.name.lower())):
+            raise HTTPException(409, "Категория с таким названием уже существует")
+        if await session.scalar(select(func.count()).select_from(Category)) >= 50:
+            raise HTTPException(422, "Допустимо до 50 категорий")
+        row = Category(id=uuid4().hex[:8], name=body.name)
+        session.add(row)
+        await session.flush()
+        return {"id": row.id, "name": row.name}
+
+    return await mutate(request, session, f"admin:{admin.username}", body.model_dump(), operation,
+                        actor=admin.username, resource="circles_category")
+
+
 @router.get("/emoji")
 async def emoji_catalog(admin: AdminDep):
     return [{"role": role, "id": identifier, "fallback": fallback}
@@ -292,6 +332,8 @@ async def save(request, admin, session, resource, item_id, body):
         if item_id is not None and row is None:
             raise HTTPException(404, "Запись не найдена")
         values = body.model_dump()
+        if resource == "authors" and await session.get(Category, body.gender) is None:
+            raise HTTPException(422, "Выберите существующую категорию")
         text_fields = {"authors": ("name", "teaser", "profile"), "clips": ("title",), "tasks": ("title",)}
         if resource in text_fields:
             values["rich_text"] = rich_text_values(body, row, text_fields[resource], values, verified)

@@ -52,11 +52,19 @@ class Customer(Base):
     notice_revision: Mapped[int] = mapped_column(default=0)
 
 
+class Category(Base):
+    __tablename__ = "circles_category"
+    __table_args__ = (Index("circles_category_name_unique", text("lower(name)"), unique=True),)
+
+    id: Mapped[str] = mapped_column(String(8), primary_key=True)
+    name: Mapped[str] = mapped_column(String(64))
+    sort_order: Mapped[int] = mapped_column(default=100, server_default=text("100"))
+
+
 class Author(Base):
     __tablename__ = "circles_author"
     rich_text: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     __table_args__ = (
-        CheckConstraint("gender IN ('female','male')", name="circles_author_gender_check"),
         CheckConstraint("price_cents > 0", name="circles_author_price_cents_check"),
         CheckConstraint("stars_price > 0", name="circles_author_stars_price_check"),
         CheckConstraint("rub_price_cents > 0", name="circles_author_rub_price_cents_check"),
@@ -69,7 +77,7 @@ class Author(Base):
     rub_price_cents: Mapped[int | None] = mapped_column(BigInteger)
     resale_allowed: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
     name: Mapped[str] = mapped_column(String(128))
-    gender: Mapped[str] = mapped_column(String(8))
+    gender: Mapped[str] = mapped_column(ForeignKey("circles_category.id"))
     teaser: Mapped[str] = mapped_column(String(256))
     profile: Mapped[str] = mapped_column(Text)
     published: Mapped[bool] = mapped_column(default=False)

@@ -92,7 +92,7 @@ async def test_native_menu_and_storefront_screens(app):
             menu = message["reply_markup"]["inline_keyboard"][-1][0]
             assert menu["callback_data"].partition("~")[0] == "circles:menu"
         assert shop["reply_markup"]["inline_keyboard"][-2][0]["style"] == "primary"
-        assert "Женские" in filtered["text"] and "Я — бот «Кружочки»" in home["text"]
+        assert "Женская" in filtered["text"] and "Я — бот «Кружочки»" in home["text"]
         cleanup = [json.loads(keyring.decrypt(row.payload_ciphertext))["message_id"]
                    for row in rows if row.method == "deleteMessage"]
         assert cleanup == [17] * 6
@@ -631,7 +631,7 @@ async def test_active_screen_removes_replaced_messages_and_preserves_access(app,
     await drain()
     filtered = await screen()
     assert filtered["message_id"] == feed["message_id"]
-    assert any(method == "editMessageText" and "Женские" in p["text"] for method, p in calls)
+    assert any(method == "editMessageText" and "Женская" in p["text"] for method, p in calls)
     await tap(sessions, settings, keyring, 601, f"close~{filtered['version']}", message_id=feed["message_id"])
     await drain()
     assert (await screen())["kind"] == "text" and (await screen())["message_id"] == feed["message_id"]
@@ -762,3 +762,43 @@ async def test_admin_purchase_totals_include_groups_beyond_popular_limit(app):
     assert ledger["review"] == 1
     assert Decimal(ledger["revenue_usd"]) == 16
     assert ledger["revenue_stars"] == 32
+
+
+async def test_admin_categories_are_dynamic_and_filter_storefront(app):
+    sessions, settings, keyring = context(app)
+    app.include_router(router)
+    first, author_id, *_ = await catalog(sessions)
+    headers = {"X-Gramly-Partners-Admin-Secret": settings.admin_proxy_secret,
+               "X-Authentik-Username": "operator", "X-Authentik-Groups": "gramly-owners",
+               "X-Gramly-Admin-Request": "1", "Origin": settings.admin_origin}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app, client=("127.0.0.1", 8090)),
+                                base_url=settings.admin_origin) as client:
+        root = "/api/admin/v1/partners/circles"
+        assert (await client.get(root + "/categories")).status_code == 403
+        categories = (await client.get(root + "/categories", headers=headers)).json()["items"]
+        assert {item["id"] for item in categories} == {"female", "male", "alt"}
+        created = await client.post(root + "/categories",
+            headers={**headers, "Idempotency-Key": "category-new-001"}, json={"name": "Косплей"})
+        assert created.status_code == 200, created.text
+        new = created.json()
+        replay = await client.post(root + "/categories",
+            headers={**headers, "Idempotency-Key": "category-new-001"}, json={"name": "Косплей"})
+        assert replay.json() == new
+        duplicate = await client.post(root + "/categories",
+            headers={**headers, "Idempotency-Key": "category-new-002"}, json={"name": "КОСПЛЕЙ"})
+        assert duplicate.status_code == 409
+        async with sessions() as session:
+            row = await session.get(Author, author_id)
+            payload = {"name": row.name, "gender": new["id"], "teaser": row.teaser, "profile": row.profile,
+                       "published": row.published}
+        saved = await client.put(f"{root}/authors/{author_id}",
+            headers={**headers, "Idempotency-Key": "category-author-1"}, json=payload)
+        assert saved.status_code == 200 and saved.json()["gender"] == new["id"]
+    await tap(sessions, settings, keyring, 873, "alt_feed")
+    async with sessions() as session:
+        user = await session.scalar(select(Customer).where(Customer.telegram_id == 873))
+        assert user.gender == "alt"
+    await tap(sessions, settings, keyring, 873, "filter:" + new["id"])
+    async with sessions() as session:
+        user = await session.scalar(select(Customer).where(Customer.telegram_id == 873))
+        assert user.gender == new["id"]

@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Button, Dialog } from "@santi020k/lumen-react";
-import { allowed, date, TeamIdentity } from "./partners/api";
+import { allowed, date, mutationKey, partnersApi, TeamIdentity } from "./partners/api";
 import { useUrlState } from "./url-state";
 import { Confirm, Empty, ErrorNotice, Loading, useMutation, useResource } from "./partners/shared";
 import { CircleEmoji, CircleSpan, CirclesRichField, richForm } from "./circles-rich-field";
@@ -205,6 +205,9 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
   const authorOptions = useResource<PageData>(
     searchAuthors ? "/circles/authors?q=" + encodeURIComponent(authorQuery) : null, true, false, catalogueReads);
   const currentAuthorOptions = searchAuthors ? authorOptions.data?.items : undefined;
+  const categories = useResource<{items: {id: string; name: string}[]}>(
+    kind === "authors" ? "/circles/categories" : null, true, false, catalogueReads);
+  const [category, setCategory] = useState(String(row?.gender ?? "female"));
   const [photo, setPhoto] = useState(String(row?.photo_id ?? ""));
   const [photoURL, setPhotoURL] = useState(String(row?.photo_url ?? ""));
   const [photoReset, resetPhoto] = useState(0);
@@ -323,7 +326,12 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
     <fieldset disabled={busy || upload.busy} className="partners-form">
       {kind === "authors" && <>
         {textField("name", "Имя автора", 128)}
-        {choices("gender", "Категория", [["female", "Женская"], ["male", "Мужская"]])}
+        <label>Категория <select name="gender" aria-label="Категория" value={category} required
+          disabled={categories.busy || !categories.data}
+          onChange={event => { setCategory(event.target.value); setDirty(true); }}>
+          {categories.data?.items.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}
+        </select></label>
+        {categories.error && <ErrorNotice error={categories.error} retry={categories.reload} />}
         {textField("teaser", "Описание анкеты", 256, 4)}
         {field("telegram_username", "Контакт автора в Telegram", "text", "", false)}
         <label>Фото автора <input type="file" accept="image/jpeg,image/png" key={photoReset} onChange={event =>
@@ -387,7 +395,7 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
         <input name="published" type="checkbox" defaultChecked={Boolean(row?.published)} /> Опубликовать
         {kind === "authors" && <small>Публикуйте только анкеты, для которых автор разрешил показ фото, продажу видео и раскрытие контакта.</small>}
       </label>}
-      <div className="partners-actions"><Button type="submit" disabled={busy || upload.busy || (kind === "clips" && !media)}>{busy ? "Сохраняем…" : "Сохранить"}</Button>
+      <div className="partners-actions"><Button type="submit" disabled={busy || upload.busy || (kind === "clips" && !media) || (kind === "authors" && !categories.data)}>{busy ? "Сохраняем…" : "Сохранить"}</Button>
         <Button type="button" variant="outline" disabled={busy} onClick={cancel}>Отмена</Button></div>
     </fieldset>
     {(localError || mutation.error) && <ErrorNotice error={localError || mutation.error} />}
@@ -397,6 +405,97 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
         setArchive(false);
       }}><p>Кружок исчезнет из ленты. Покупатели сохранят доступ через историю.</p></Confirm>}
   </form>;
+}
+
+function Categories({writable, dirty}: {writable: boolean; dirty: (value: boolean) => void}) {
+  const resource = useResource<{items: {id: string; name: string}[]}>("/circles/categories", true, false, catalogueReads);
+  const mutation = useMutation(true);
+  const [name, setName] = useState("");
+  return <section aria-label="Категории анкет">
+    <h3>Категории анкет</h3>
+    {resource.error && <ErrorNotice error={resource.error} retry={resource.reload} />}
+    {resource.busy && !resource.data && <Loading />}
+    <ul>{resource.data?.items.map(item => <li key={item.id}>{item.name}</li>)}</ul>
+    {writable && <form className="partners-form" onSubmit={async event => {
+      event.preventDefault();
+      if (await mutation.run("/circles/categories", {name: name.trim()})) {
+        setName(""); dirty(false); resource.reload();
+      }
+    }}>
+      <label>Название категории <input value={name} required maxLength={64}
+        onChange={event => {setName(event.target.value); dirty(true);}} /></label>
+      <Button type="submit" disabled={mutation.busy || !name.trim()}>
+        {mutation.busy ? "Добавляем…" : "Добавить категорию"}
+      </Button>
+      {mutation.error && <ErrorNotice error={mutation.error} />}
+    </form>}
+  </section>;
+}
+
+type BatchFile = {
+  file: File; uploadKey: string; saveKey: string; mediaId?: string; saved?: boolean; error?: string;
+};
+
+function BatchClips({author, dirty, done}: {
+  author: RecordRow; dirty: (value: boolean) => void; done: () => void;
+}) {
+  const [files, setFiles] = useState<BatchFile[]>([]);
+  const [busy, setBusy] = useState(false);
+  const [active, setActive] = useState(-1);
+  const [error, setError] = useState("");
+  async function uploadAll() {
+    if (busy) return;
+    setBusy(true);
+    const updated = [...files];
+    try {
+      for (const [index, item] of updated.entries()) {
+        if (item.saved) continue;
+        setActive(index);
+        const next: BatchFile = {...item, error: undefined};
+        try {
+          if (!next.mediaId) {
+            const body = new FormData();
+            body.append("file", next.file);
+            const media = await partnersApi<ClipMedia>("/media?kind=circle",
+              {method: "POST", body, headers: {"Idempotency-Key": next.uploadKey}}, true);
+            next.mediaId = media.id;
+          }
+          await partnersApi("/circles/clips", {method: "POST",
+            headers: {"Idempotency-Key": next.saveKey},
+            body: JSON.stringify({author_id: Number(author.id), media_id: next.mediaId,
+              title: next.file.name.replace(/\.[^.]+$/, "").slice(0, 128) || "Кружок",
+              sort_order: 0, status: "draft"})}, true);
+          next.saved = true;
+        } catch (error) { next.error = error instanceof Error ? error.message : "Не удалось загрузить"; }
+        updated[index] = next;
+        setFiles([...updated]);
+      }
+      dirty(updated.some(item => !item.saved));
+      done();
+    } finally { setBusy(false); setActive(-1); }
+  }
+  return <section aria-label="Массовая загрузка кружков">
+    <h3>Загрузить кружки автора</h3>
+    <label>Выбрать несколько видео <input type="file" accept="video/*" multiple disabled={busy}
+      onChange={event => {
+        const selected = Array.from(event.target.files ?? []);
+        if (selected.some(file => file.size > 40 * 1024 * 1024)) {
+          setError("Каждый файл должен быть не больше 40 МБ."); return;
+        }
+        setError("");
+        setFiles(selected.map(file => ({file, uploadKey: mutationKey(), saveKey: mutationKey()})));
+        dirty(selected.length > 0);
+      }} /></label>
+    <p>После обработки кружки сохранятся в черновиках. Проверьте их перед публикацией.</p>
+    {error && <ErrorNotice error={error} />}
+    <ul aria-live="polite">{files.map((item, index) => <li key={item.saveKey}>
+      {item.file.name} — {item.saved ? "Черновик сохранён" : busy && active === index ? "Обрабатываем…" :
+        item.error || "Ожидает загрузки"}
+    </li>)}</ul>
+    {files.some(item => !item.saved) && <Button type="button" disabled={busy} onClick={() => void uploadAll()}>
+      {busy ? "Загружаем…" : files.some(item => item.error) ? "Повторить ошибки" : "Загрузить выбранные"}
+    </Button>}
+  </section>;
 }
 
 function Catalogue({ kind, access, dirty, guard, author, openClips }: {
@@ -470,6 +569,7 @@ function Catalogue({ kind, access, dirty, guard, author, openClips }: {
       {next && <Button variant="outline" onClick={() => guard(() => setEdit(next))}>Следующий кружок</Button>}
     </Dialog> : editor)}
     {(!edit || clips) && writable && <Button onClick={() => open("create")}>Добавить {labels[kind][1]}</Button>}
+    {clips && author && writable && !edit && <BatchClips key={author.id} author={author} dirty={dirty} done={res.reload} />}
     <Results resource={res}><div className="partners-table-scroll"><table className="partners-table">
       <thead><tr>{!clips && <th>ID</th>}<th>{labels[kind][0]}</th>
         {clips && <><th>Автор</th><th>Загружен</th><th>Длительность</th><th>Обработка</th></>}
@@ -528,8 +628,8 @@ export default function AdminCircles({ access, onLeaveGuard }: {
 }) {
   const available = tabs.filter(([, permission]) => allowed(access, permission));
   const [selected, select] = useUrlState<typeof tabs[number][0]>("circles_tab", available[0]?.[0] ?? "Пользователи");
-  const [catalogue, setKind] = useUrlState<"clips" | "authors">("circles_catalogue", "clips");
-  const kind = catalogue === "authors" ? "authors" : "clips";
+  const [catalogue, setKind] = useUrlState<"clips" | "authors" | "categories">("circles_catalogue", "clips");
+  const kind = catalogue === "authors" || catalogue === "categories" ? catalogue : "clips";
   const [author, setAuthor] = useState<RecordRow>();
   const [isTest, setTest] = useState(access.ledger_mode === "test");
   const [dirty, setDirty] = useState(false);
@@ -559,10 +659,15 @@ export default function AdminCircles({ access, onLeaveGuard }: {
         {(["clips", "authors"] as const).map(value =>
           <Button key={value} variant={kind === value ? "default" : "outline"}
             aria-pressed={kind === value} onClick={() => guard(() => {setAuthor(undefined); setKind(value);})}>{labels[value][0]}</Button>)}
+        <Button variant={kind === "categories" ? "default" : "outline"}
+          aria-pressed={kind === "categories"} onClick={() => guard(() => {setAuthor(undefined); setKind("categories");})}>
+          Категории
+        </Button>
       </nav>
       {author && <Button variant="outline" onClick={() => guard(() => setAuthor(undefined))}>Все кружки</Button>}
+      {kind === "categories" ? <Categories writable={allowed(access, "content.edit")} dirty={setDirty} /> :
       <Catalogue key={kind + String(author?.id ?? "")} kind={kind} access={access} dirty={setDirty} guard={guard}
-        author={kind === "clips" ? author : undefined} openClips={row => {setAuthor(row); setKind("clips");}} />
+        author={kind === "clips" ? author : undefined} openClips={row => {setAuthor(row); setKind("clips");}} />}
     </>}
     {tab === "Тарифы" && <Catalogue key="packs" kind="packs" access={access} dirty={setDirty} guard={guard}
       openClips={() => {}} />}

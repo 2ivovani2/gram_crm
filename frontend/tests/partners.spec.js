@@ -539,6 +539,8 @@ test("Кружочки replaces the partner tools and lets operators configure r
   await page.route("**/api/admin/v1/**", async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname.replace("/api/admin/v1/partners", "");
+    if (path === "/circles/categories") return route.fulfill({json:{items:[
+      {id:"female",name:"Женская"},{id:"male",name:"Мужская"},{id:"alt",name:"Альтушки"}]}});
     if (path === "/session") {
       return route.fulfill({json: {username: "editor", permissions: ["content.view", "content.edit"],
         owner_allowed: false, is_super_admin: false, ledger_mode: "test", circles_enabled: true}});
@@ -592,6 +594,8 @@ test("Кружочки saves an author photo and publishes with a single confirm
     const { pathname, search } = new URL(request.url());
     const path = pathname.replace("/api/admin/v1/partners", "");
     if (path === "/circles/authors" && request.method() === "GET") authorReads.push(search);
+    if (path === "/circles/categories") return route.fulfill({json:{items:[
+      {id:"female",name:"Женская"},{id:"male",name:"Мужская"},{id:"alt",name:"Альтушки"}]}});
     if (path === "/session") {
       return route.fulfill({json: {username: "editor", permissions: ["content.view", "content.edit", "pricing.manage"],
         owner_allowed: false, is_super_admin: false, ledger_mode: "test", circles_enabled: true}});
@@ -641,6 +645,8 @@ test("Кружочки opens video moderation without losing filters and retries
     const request = route.request();
     const url = new URL(request.url());
     const path = url.pathname.replace("/api/admin/v1/partners", "");
+    if (path === "/circles/categories") return route.fulfill({json:{items:[
+      {id:"female",name:"Женская"},{id:"male",name:"Мужская"},{id:"alt",name:"Альтушки"}]}});
     if (path === "/session") return route.fulfill({json: {username: "editor",
       permissions: ["content.view", "content.edit"], owner_allowed: false,
       is_super_admin: false, ledger_mode: "test", circles_enabled: true}});
@@ -693,6 +699,8 @@ test("Кружочки keeps the author form across a permission denial and reau
   await page.route("**/api/admin/v1/**", async route => {
     const request = route.request();
     const path = new URL(request.url()).pathname.replace("/api/admin/v1/partners", "");
+    if (path === "/circles/categories") return route.fulfill({json:{items:[
+      {id:"female",name:"Женская"},{id:"male",name:"Мужская"},{id:"alt",name:"Альтушки"}]}});
     if (path === "/session") {
       sessions++;
       if (!signedIn) return route.fulfill({status: 401});
@@ -779,4 +787,65 @@ test("Кружочки loads a linked emoji pack and saves its Telegram ID", asy
   await page.getByRole("button",{name:"😀",exact:true}).click();
   await page.getByRole("button",{name:"Сохранить",exact:true}).click();
   await expect.poll(()=>saved?.rich_text.message[0]?.custom_emoji_id).toBe("123456789");
+});
+
+test("Кружочки creates categories and retries only failed batch files", async ({page}) => {
+  let categories=[{id:"female",name:"Женская"},{id:"male",name:"Мужская"},{id:"alt",name:"Альтушки"}];
+  const author={id:1,name:"Автор",gender:"alt",teaser:"Описание",profile:"Полная анкета"};
+  let failed=true;
+  const uploads=[];
+  const drafts=[];
+  await page.route("**/api/admin/v1/**",async route=>{
+    const request=route.request(),url=new URL(request.url()),path=url.pathname.replace("/api/admin/v1/partners","");
+    if(path==="/session") return route.fulfill({json:{username:"fixture",
+      permissions:["content.view","content.edit"],circles_enabled:true,ledger_mode:"test"}});
+    if(path==="/circles/categories"){
+      if(request.method()==="POST"){
+        const item={id:"costume",name:request.postDataJSON().name};
+        categories.push(item); return route.fulfill({json:item});
+      }
+      return route.fulfill({json:{items:categories}});
+    }
+    if(path==="/circles/emoji")return route.fulfill({json:[]});
+    if(path==="/media"){
+      const key=request.headers()["idempotency-key"];
+      uploads.push(key);
+      if(uploads.length===2 && failed){failed=false;return route.fulfill({status:503,json:{detail:"Попробуйте ещё раз"}});}
+      return route.fulfill({json:{id:"m-"+key,preview_url:"/preview.mp4"}});
+    }
+    if(path==="/circles/clips" && request.method()==="POST"){
+      const body=request.postDataJSON(); drafts.push(body);return route.fulfill({json:{id:drafts.length,...body}});
+    }
+    return route.fulfill({json:{items:path==="/circles/authors"?[author]:[],page:1,has_more:false}});
+  });
+  await page.goto(`${origin}/admin.html`);
+  await page.getByRole("navigation",{name:"Разделы администрирования"}).getByRole("button",{name:/^Кружочки/}).click();
+  const nav=page.getByRole("navigation",{name:"Разделы магазина"});
+  await nav.getByRole("button",{name:"Кружки",exact:true}).click();
+  await page.getByRole("button",{name:"Категории",exact:true}).click();
+  await expect(page.getByRole("listitem").filter({hasText:"Альтушки"})).toBeVisible();
+  await page.getByLabel("Название категории").fill("Косплей");
+  await page.getByRole("button",{name:"Добавить категорию"}).click();
+  await expect(page.getByRole("listitem").filter({hasText:"Косплей"})).toBeVisible();
+  await page.getByRole("button",{name:"Анкеты авторов",exact:true}).click();
+  await page.getByRole("button",{name:"Редактировать",exact:true}).click();
+  await expect(page.getByLabel("Категория",{exact:true})).toHaveValue("alt");
+  await expect(page.getByRole("option",{name:"Косплей",exact:true})).toHaveCount(1);
+  await page.getByRole("button",{name:"Отмена",exact:true}).click();
+  await page.getByRole("button",{name:"Кружки автора"}).click();
+  const batch=page.getByRole("region",{name:"Массовая загрузка кружков"});
+  await batch.getByLabel("Выбрать несколько видео").setInputFiles([
+    {name:"Первый.mp4",mimeType:"video/mp4",buffer:Buffer.from("first")},
+    {name:"Второй.mp4",mimeType:"video/mp4",buffer:Buffer.from("second")},
+    {name:"Третий.mp4",mimeType:"video/mp4",buffer:Buffer.from("third")},
+  ]);
+  await batch.getByRole("button",{name:"Загрузить выбранные"}).click();
+  await expect(batch.getByRole("button",{name:"Повторить ошибки"})).toBeVisible();
+  expect(drafts).toHaveLength(2);
+  await batch.getByRole("button",{name:"Повторить ошибки"}).click();
+  await expect(batch.getByText(/Черновик сохранён/)).toHaveCount(3);
+  expect(uploads).toHaveLength(4);
+  expect(uploads[3]).toBe(uploads[1]);
+  expect(drafts.map(x=>x.title).sort()).toEqual(["Второй","Первый","Третий"]);
+  expect(drafts.every(x=>x.author_id===1 && x.status==="draft")).toBe(true);
 });
