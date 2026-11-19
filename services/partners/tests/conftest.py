@@ -12,6 +12,7 @@ from sqlalchemy import text
 from sqlalchemy.ext.asyncio import async_sessionmaker
 
 from gramly_partners import admin_api, app_api, media, team
+from gramly_partners.circles_models import Category
 from gramly_partners.config import Settings
 from gramly_partners.db import build_engine
 from gramly_partners.models import Base, Owner, Program
@@ -46,6 +47,9 @@ async def app(pg_url):
         names = ",".join(table.name for table in Base.metadata.sorted_tables)
         await connection.execute(text(f"TRUNCATE {names} RESTART IDENTITY CASCADE"))
     async with sessions() as session:
+        session.add_all([Category(id="female", name="Женская", sort_order=0),
+                         Category(id="male", name="Мужская", sort_order=1),
+                         Category(id="alt", name="Альтушки", sort_order=2)])
         session.add_all([Owner(id=1, telegram_id=101, first_name="First"),
                          Owner(id=2, telegram_id=202, first_name="Second"),
                          Program(id=1, slug="circles", name="Кружки", is_available=True)])

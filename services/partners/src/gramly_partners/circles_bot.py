@@ -713,19 +713,21 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
                     "chat_id": user.telegram_id, "message_id": callback_message_id,
                     "reply_markup": version_markup(buttons, version) if version else buttons,
                 })
-    elif action in {"feed", "filter"}:
-        if args and args[0] in {"all", "female", "male"}:
-            user.gender = args[0]
-        labels = {"all": "Любые", "male": "Мужские", "female": "Женские"}
+    elif action in {"feed", "filter", "alt_feed"}:
+        from .circles_models import Category
+        categories = await session.scalars(select(Category).order_by(Category.sort_order, Category.id).limit(50))
+        labels = {"all": "Любые", **{row.id: row.name for row in categories}}
+        chosen = "alt" if action == "alt_feed" else args[0] if args else None
+        if chosen in labels:
+            user.gender = chosen
+        if user.gender not in labels:
+            user.gender = "all"
         active = labels[user.gender]
-        filters = [(("• " if gender == user.gender else "") + label, f"filter:{gender}")
-                   for gender, label in labels.items()]
+        filters = [(("• " if category == user.gender else "") + label, f"filter:{category}")
+                   for category, label in labels.items()]
         send(session, keyring, user.telegram_id,
-             f"{emoji('feed')} <b>Настройка ленты</b>\n\nПол: <b>{active}</b>",
-             [filters, [("Альтушки", "alt_feed")]])
-    elif action == "alt_feed":
-        send(session, keyring, user.telegram_id, "Фильтр «Альтушки» пока недоступен.",
-             [[("Назад к настройкам ленты", "feed")]])
+             f"{emoji('feed')} <b>Настройка ленты</b>\n\nКатегория: <b>{escape(active)}</b>",
+             [filters[index:index + 2] for index in range(0, len(filters), 2)])
     elif action == "reminder":
         send(session, keyring, user.telegram_id, "Продолжим просмотр?",
              [[("Смотреть кружки", "next", "watch", "success")]])
