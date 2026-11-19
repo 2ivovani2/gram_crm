@@ -236,3 +236,33 @@ async def test_sql_hotpath_measurements(app):
     finally:
         event.remove(engine, "after_cursor_execute", query)
     print("SQL_BENCHMARK=" + json.dumps(measurements))
+
+
+@pytest.mark.parametrize("previous_method,expected", [("answerCallbackQuery", "sent"), ("sendMessage", "pending")])
+async def test_callback_ack_does_not_delay_video_but_actual_messages_keep_the_limit(app, monkeypatch, previous_method, expected):
+    import json
+
+    from test_circles import catalog, context
+
+    from gramly_partners import worker
+    from gramly_partners.circles_models import ClipAccess, Customer
+    from gramly_partners.models import Outbox, utcnow
+
+    sessions, settings, keys = context(app)
+    clip, _, _, _ = await catalog(sessions)
+    async with sessions() as session, session.begin():
+        user = Customer(telegram_id=601, is_test=True)
+        session.add(user)
+        await session.flush()
+        session.add(ClipAccess(customer_id=user.id, clip_id=clip))
+        session.add(Outbox(chat_id=601, method=previous_method, status="sent", sent_at=utcnow(), payload_ciphertext=keys.encrypt("{}")))
+        row = Outbox(chat_id=601, method="sendVideoNote", payload_ciphertext=keys.encrypt(json.dumps({
+            "customer_id": user.id, "circles_clip_id": clip, "chat_id": 601})))
+        session.add(row)
+    monkeypatch.setattr(media, "download_video", AsyncMock(side_effect=lambda _s, _m, file: file.write(b"video")))
+    telegram = sender()
+    lease = await worker.claim(sessions, Outbox, 60, lane="media")
+    await worker.process_outbox(sessions, settings, telegram, keys, *lease)
+    async with sessions() as session:
+        assert (await session.get(Outbox, row.id)).status == expected
+    assert telegram.call.await_count == (1 if expected == "sent" else 0)
