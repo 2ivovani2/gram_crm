@@ -35,11 +35,11 @@ jobs:
         run: |
           python -m pip list --format=freeze --exclude-editable > /tmp/gramly-partners-dependencies.txt
           python -m pip_audit --strict --disable-pip --no-deps -r /tmp/gramly-partners-dependencies.txt
-      - name: Use HTTPS for Ubuntu package mirrors
+      - name: Use reachable HTTPS Ubuntu package mirrors
         run: |
           for source in /etc/apt/sources.list /etc/apt/sources.list.d/*.list /etc/apt/sources.list.d/*.sources; do
             if [ -f "$source" ]; then
-              sed -i 's|http://archive.ubuntu.com|https://archive.ubuntu.com|g;s|http://security.ubuntu.com|https://security.ubuntu.com|g' "$source"
+              sed -i 's|http://archive.ubuntu.com|https://mirrors.edge.kernel.org|g;s|https://archive.ubuntu.com|https://mirrors.edge.kernel.org|g;s|http://security.ubuntu.com|https://security.ubuntu.com|g' "$source"
             fi
           done
       - name: Install media validator
