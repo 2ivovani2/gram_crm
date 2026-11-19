@@ -155,3 +155,65 @@ async def test_stars_cutover_and_reopen_after_a_catalog_price_change(app):
         answer = await session.scalar(select(Outbox).where(Outbox.method == "answerPreCheckoutQuery"))
         assert rows == [(35, "cancelled"), (40, "queued")]
         assert json.loads(keys.decrypt(answer.payload_ciphertext))["ok"] is False
+
+
+@pytest.mark.parametrize("stars", [True, False])
+async def test_views_shop_names_payment_methods_and_keeps_sbp_without_stars_price(app, stars):
+    sessions, settings, keys, _, _, pack_id = await setup_stars(app)
+    settings.circles_stars_checkout_enabled = stars
+    async with sessions() as session, session.begin():
+        (await session.get(Pack, pack_id)).rub_price_cents = 19900
+        session.add(Pack(kind="views", units=25, price_cents=1500, published=True))
+    await tap(sessions, settings, keys, 301, "shop:views:0")
+    async with sessions() as session:
+        row = await session.scalar(select(Outbox).where(Outbox.method == "sendMessage").order_by(Outbox.id.desc()).limit(1))
+        message = json.loads(keys.decrypt(row.payload_ciphertext))
+        assert await session.scalar(select(func.count()).select_from(Order)) == 0
+    buttons = [button for row in message["reply_markup"]["inline_keyboard"] for button in row]
+    payment = next(button for button in buttons if "callback_data" in button and "circles:buy:" in button["callback_data"])
+    assert ("Оплата Stars · 35 Stars" if stars else "Crypto Pay · 7.50 USD") in payment["text"]
+    support = next(button for button in buttons if "10 просмотров · СБП" in button["text"])
+    assert "199.00 ₽" in support["text"]
+    assert all(button.get("icon_custom_emoji_id") for button in buttons)
+    url = urlsplit(support["url"])
+    assert url.path == "/gramlysup" and "(10)" in parse_qs(url.query)["text"][0]
+    assert "Хочу оплатить по СБП" in parse_qs(url.query)["text"][0]
+    assert any("25 просмотров · СБП" in button["text"] for button in buttons)
+    assert not any("None" in button["text"] for button in buttons)
+    if stars:
+        assert "25 просмотров · цена Stars не задана" in message["text"]
+        assert sum("circles:buy:" in button.get("callback_data", "") for button in buttons) == 1
+
+
+async def test_author_offer_and_purchased_bundle_hide_clip_names_and_counts(app):
+    sessions, settings, keys, clip, author, _ = await setup_stars(app)
+    async with sessions() as session, session.begin():
+        (await session.get(Clip, clip)).title = "Hidden internal clip name"
+    for action in (f"author:{author}", f"offer:author:{author}", f"offer:clip:{clip}"):
+        await tap(sessions, settings, keys, 301, action)
+    async with sessions() as session, session.begin():
+        user = await session.scalar(select(Customer))
+        amount, purchase = await circles_bot.sale_offer(session, "author", author, stars=True)
+        order = Order(customer_id=user.id, kind="author", target_id=author, purchase=purchase,
+                      units=1, provider="telegram_stars", is_test=True, stars_amount=amount,
+                      status="paid", expires_at=utcnow())
+        session.add(order)
+        session.add(ClipAccess(customer_id=user.id, clip_id=clip))
+        await session.flush()
+        order_id = order.id
+    await tap(sessions, settings, keys, 301, f"bought:{order_id}")
+    await tap(sessions, settings, keys, 301, "history:0")
+    async with sessions() as session:
+        rows = await session.scalars(select(Outbox).where(Outbox.method == "sendMessage").order_by(Outbox.id))
+        messages = [json.loads(keys.decrypt(row.payload_ciphertext)) for row in rows]
+        assert (await session.get(Order, order_id)).purchase["clips"][0]["title"] == "Hidden internal clip name"
+        assert await session.scalar(select(Customer.views)) == 0
+    assert len(messages) == 5
+    for message in messages:
+        assert "Hidden internal clip name" not in json.dumps(message, ensure_ascii=False)
+        assert "кружков:" not in message["text"].lower()
+        assert "кружков у автора" not in message["text"].lower()
+    offer_buttons = [button for row in messages[1]["reply_markup"]["inline_keyboard"] for button in row]
+    assert any("Оплата Stars" in button["text"] for button in offer_buttons)
+    assert any("СБП" in button["text"] for button in offer_buttons)
+    assert "Открыть кружок 1" in json.dumps(messages[3], ensure_ascii=False)

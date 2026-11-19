@@ -58,6 +58,8 @@ ACTION_ICONS = {
     "shop": "shop", "purchases": "purchases", "reveals": "authors", "invite": "invite",
     "notices": "notice", "on": "notice", "off": "close", "close": "close", "support": "support",
     "faq": "info", "rules": "info", "reminder": "open", "menu": "menu",
+    "buy": "shop", "pay": "shop", "offer": "shop", "bought": "purchases", "skip": "next",
+    "profiletext": "authors", "filter": "feed", "alt_feed": "feed",
 }
 
 
@@ -87,7 +89,7 @@ def markup(rows, *, navigation=False):
     for row in rows:
         line = []
         for label, action, *appearance in row:
-            icon, style = appearance or (ACTION_ICONS.get(action.partition(":")[0]), None)
+            icon, style = appearance or (ACTION_ICONS.get(action.partition(":")[0], "open"), None)
             target = {"url": action} if action.startswith("https://t.me/") else {"callback_data": f"circles:{action}"}
             line.append({**keyboard_button(label, icon, style), **target})
         buttons.append(line)
