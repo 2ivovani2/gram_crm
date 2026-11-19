@@ -65,7 +65,7 @@ async def settle(session, keyring, raw: dict, *, is_test: bool) -> None:
     await fulfill(session, keyring, user, order, paid, reference(raw))
 
 
-async def fulfill(session, keyring, user, order, paid, provider_invoice_id):
+async def fulfill(session, keyring, user, order, paid, provider_invoice_id, *, settings=None):
     receipt = {"chat_id": user.telegram_id}
     if order.purchase:
         await session.execute(insert(ClipAccess).values([
@@ -84,6 +84,10 @@ async def fulfill(session, keyring, user, order, paid, provider_invoice_id):
     else:
         setattr(user, order.kind, getattr(user, order.kind) + order.units)
         receipt["text"] = f"Оплачено. Начислено {order.units} {KINDS[order.kind]}."
+        if settings is not None and order.kind == "views":
+            from .circles_random import return_buttons
+            if rows := return_buttons(user, settings):
+                receipt["reply_markup"] = markup(rows)
     order.status, order.paid_at, order.provider_invoice_id = "paid", paid, provider_invoice_id
     order.last_error_code = None
     enqueue(session, keyring, None, user.telegram_id, "sendMessage", receipt)
@@ -318,7 +322,7 @@ async def process_stars_update(session, settings, keyring, update, *, bot_id, in
             receipt.status = "review"
             order.status, order.last_error_code = "review", "stars_payment_time_invalid"
         else:
-            await fulfill(session, keyring, user, order, paid, reference)
+            await fulfill(session, keyring, user, order, paid, reference, settings=settings)
             receipt.status = "applied"
     else:
         receipt.status = "review"

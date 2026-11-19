@@ -27,8 +27,12 @@ class TelegramError(Exception):
 
 def plain_payload(value: Any) -> Any:
     if isinstance(value, dict):
-        return {key: plain_payload(item) for key, item in value.items()
-                if key not in {"icon_custom_emoji_id", "style"}}
+        result = {key: plain_payload(item) for key, item in value.items()
+                  if key not in {"icon_custom_emoji_id", "style"}}
+        from .circles_ui import EMOJI
+        if value.get("icon_custom_emoji_id") == EMOJI["random"][0] and isinstance(result.get("text"), str):
+            result["text"] = "🎰 " + result["text"]
+        return result
     if isinstance(value, list):
         return [plain_payload(item) for item in value]
     if isinstance(value, str):
@@ -55,7 +59,7 @@ class Telegram:
             async with asyncio.timeout(timeout):
                 return await self._call(token, method, payload, video=video, profile_photo=profile_photo)
         except TimeoutError as exc:
-            ambiguous = method in {"sendMessage", "sendPhoto", "sendVideoNote", "sendSticker"}
+            ambiguous = method in {"sendMessage", "sendPhoto", "sendVideoNote", "sendSticker", "sendDice"}
             status = "timeout_unknown" if ambiguous else "timeout"
             raise TelegramError("telegram_transport", retry_after=5, ambiguous=ambiguous) from exc
         except TelegramError as exc:
@@ -67,7 +71,7 @@ class Telegram:
                 status = "rate_limited" if exc.code == "telegram_cooldown" else "error"
             raise
         except asyncio.CancelledError:
-            status = "cancelled_unknown" if method in {"sendMessage", "sendPhoto", "sendVideoNote", "sendSticker"} else "cancelled"
+            status = "cancelled_unknown" if method in {"sendMessage", "sendPhoto", "sendVideoNote", "sendSticker", "sendDice"} else "cancelled"
             raise
         except Exception:
             status = "error"
@@ -119,10 +123,10 @@ class Telegram:
             raise TelegramError("telegram_connect_timeout", retry_after=5) from exc
         except httpx.HTTPError as exc:
             raise TelegramError("telegram_transport", retry_after=5,
-                                ambiguous=method in {"sendMessage", "sendPhoto", "sendVideoNote", "sendSticker"}) from exc
+                                ambiguous=method in {"sendMessage", "sendPhoto", "sendVideoNote", "sendSticker", "sendDice"}) from exc
         except ValueError as exc:
             raise TelegramError("telegram_response", retry_after=5,
-                                ambiguous=method in {"sendMessage", "sendPhoto", "sendVideoNote", "sendSticker"}) from exc
+                                ambiguous=method in {"sendMessage", "sendPhoto", "sendVideoNote", "sendSticker", "sendDice"}) from exc
         if body.get("ok") is True:
             return body.get("result")
         code = body.get("error_code", response.status_code)
@@ -158,5 +162,5 @@ class Telegram:
                 })
         if isinstance(code, int) and code >= 500:
             raise TelegramError("telegram_unavailable", retry_after=5,
-                                ambiguous=method in {"sendMessage", "sendPhoto", "sendVideoNote", "sendSticker"})
+                                ambiguous=method in {"sendMessage", "sendPhoto", "sendVideoNote", "sendSticker", "sendDice"})
         raise TelegramError("telegram_rejected")

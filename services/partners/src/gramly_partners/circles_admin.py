@@ -151,6 +151,7 @@ async def grant_views(customer_id: int, body: ViewGrantInput, request: Request, 
     realm = "test" if body.is_test else "live"
 
     async def operation():
+        from .circles_random import return_buttons
         user = await session.get(Customer, customer_id, with_for_update=True)
         if not user or user.is_test != body.is_test:
             raise HTTPException(404, "Пользователь не найден")
@@ -171,7 +172,7 @@ async def grant_views(customer_id: int, body: ViewGrantInput, request: Request, 
             notification = Outbox(bot_id=None, chat_id=user.telegram_id, method="sendMessage",
                 payload_ciphertext=keys.encrypt(dumps({"chat_id": user.telegram_id,
                     "text": f"Вам начислено {units} просмотров.\nДоступно просмотров: {user.views}.",
-                    "reply_markup": markup([[("Смотреть кружки", "next", "watch", "success")],
+                    "reply_markup": markup([*return_buttons(user, settings), [("Смотреть кружки", "next", "watch", "success")],
                                             [("Мой баланс", "profile")]])})))
             session.add(notification)
         await session.flush()

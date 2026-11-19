@@ -48,12 +48,12 @@ def number(value: str) -> int:
     return int(value) if value.isascii() and value.isdigit() and len(value) <= 18 else 0
 
 
-def send(session, keyring, buyer, text, rows=(), *, welcome=False, direct=False, protect=False):
+def send(session, keyring, buyer, text, rows=(), *, welcome=False, direct=False, protect=False, random_enabled=False):
     payload = {"chat_id": buyer, "text": text, "parse_mode": "HTML"}
     if any(url in text for _, url in LEGAL_DOCUMENTS.values()):
         payload["link_preview_options"] = {"is_disabled": True}
     if welcome:
-        payload["reply_markup"] = menu(direct=direct)
+        payload["reply_markup"] = menu(direct=direct, random_enabled=random_enabled)
     else:
         payload["reply_markup"] = markup(rows, navigation=True)
     if protect:
@@ -222,6 +222,7 @@ async def clip_markup(session, user, clip, reaction, *, direct=False):
           "authors" if author_access else "lock", None)],
         [("Кружки автора", f"more:{clip.author_id}")],
         [("Следующий кружок", "next", "next", "success")],
+        *([[("Крутить ещё", "random", "random", "primary")]] if user.screen.get("random_clip") == clip.id else []),
     ], navigation=True)
 
 
@@ -631,7 +632,7 @@ async def handle(session, settings, keyring, event, update):
         if (not state.get("message_id") or version != state.get("version")
                 or callback_message_id != state["message_id"] or in_progress):
             return
-    elif callback and state.get("message_id") and action not in {"bought", "reminder", "notice"}:
+    elif callback and state.get("message_id") and action not in {"bought", "reminder", "notice", "random"}:
         # Old scheduled notifications could link directly to «Смотреть кружки».
         keyboard = (message or {}).get("reply_markup", {}).get("inline_keyboard")
         single_button = keyboard and len(keyboard) == 1 and len(keyboard[0]) == 1
@@ -664,7 +665,14 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
     value = number(args[0]) if args else 0
     if value > 2**31 - 1:
         return
-    if action == "notices" and args in (["on"], ["off"]):
+    if action in {"menu", "close", "home", "randomcancel"}:
+        user.screen = {**user.screen, "random_return": False, "random_confirm": None}
+        action = "menu"
+    if action in {"random", "spin"}:
+        from .circles_random import open_random
+        if action == "random" and not args or action == "spin" and len(args) == 1 and len(args[0]) == 32:
+            await open_random(session, settings, keyring, user, args[0] if action == "spin" else None)
+    elif action == "notices" and args in (["on"], ["off"]):
         user.opted_in = args == ["on"]
         user.idle_due = user.last_activity_at + timedelta(minutes=IDLE_NOTICE_MINUTES) if user.opted_in else None
         user.daily_due = next_scheduled_notice(utcnow(), interval) if user.opted_in else None
@@ -825,7 +833,7 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
              f"{emoji('video')} <i>Смотри кружки и открывай анкеты авторов</i>\n"
              f"{emoji('see')} <i>{viewing}</i>\n"
              f"{emoji('react')} <i>Ставь реакции и находи интересных авторов</i>\n\n"
-             f"Нажми «Смотреть кружки», чтобы начать {emoji('down')}{footer}", welcome=True, direct=direct)
+             f"Нажми «Смотреть кружки», чтобы начать {emoji('down')}{footer}", welcome=True, direct=direct, random_enabled=direct and settings.circles_random_enabled)
 
 
 

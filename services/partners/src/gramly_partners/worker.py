@@ -58,7 +58,7 @@ RETENTION_UPDATED = Gauge("partners_retention_updated_seconds", "Last completed 
 RETENTION_REMOVED = Counter("partners_retention_removed_total", "Expired technical records removed", ["queue"])
 CONTENT_DEFICIT = Gauge("partners_content_deficit", "Outstanding bundle slots in pending cycles")
 logger = logging.getLogger(__name__)
-SEND_METHODS = ("sendMessage", "sendPhoto", "sendVideoNote", "sendSticker")
+SEND_METHODS = ("sendMessage", "sendPhoto", "sendVideoNote", "sendSticker", "sendDice")
 ORDERED_METHODS = (*SEND_METHODS, RENDER_METHOD, "editMessageText", "editMessageReplyMarkup", "editMessageMedia")
 SHUTDOWN_WARNING_SECONDS = 80
 
@@ -652,8 +652,9 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
         raise
     message_id = result.get("message_id") if isinstance(result, dict) else None
     circles_send = screen is not None or keyboard_remove is not None
-    if method in SEND_METHODS and (circles_send or metadata) and type(message_id) is not int:
-        error_code = "circles_message_id_missing" if circles_send else "owner_message_id_missing"
+    if method in SEND_METHODS and (circles_send or metadata or method == "sendDice") and type(message_id) is not int:
+        error_code = ("dice_message_id_missing" if method == "sendDice" else
+                      "circles_message_id_missing" if circles_send else "owner_message_id_missing")
         raise TelegramError(error_code, ambiguous=True)
     async with sessions() as session, session.begin():
         row = await session.scalar(select(Outbox).where(Outbox.id == identifier, Outbox.lease_token == lease)
@@ -855,12 +856,13 @@ async def work(settings: Settings, *, stop: asyncio.Event | None = None) -> None
                 await pause(max(1, settings.worker_poll_seconds))
 
         async def domains() -> None:
-            from . import buyer, buyer_notifications, circles_notices, content
+            from . import buyer, buyer_notifications, circles_notices, circles_random, content
             while not stop.is_set():
                 LOOP_HEARTBEAT.labels("domains").set_to_current_time()
                 worked = False
                 try:
-                    worked = await buyer.tick(sessions, settings, keyring)
+                    worked = await circles_random.tick(sessions, settings, keyring)
+                    worked = await buyer.tick(sessions, settings, keyring) or worked
                     if not paused and not stop.is_set():
                         if settings.circles_enabled:
                             worked = await circles_notices.tick(sessions, settings, keyring) or worked
