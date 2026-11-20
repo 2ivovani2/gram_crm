@@ -289,14 +289,15 @@ async def product_data(session, days, is_test, now):
         for dimension, ident in (("clips", row.clip_id), ("authors", row.author_id), ("categories", row.category)):
             content_groups[dimension][ident].update(row.counts)
     unique_opens = (await session.execute(select(AnalyticsOpenDay.clip_id, AnalyticsOpenDay.author_id, AnalyticsOpenDay.category,
-        func.count(distinct(AnalyticsOpenDay.customer_id))).where(AnalyticsOpenDay.is_test == is_test,
+        func.count(distinct(tuple_(AnalyticsOpenDay.customer_id, AnalyticsOpenDay.clip_id)))).where(AnalyticsOpenDay.is_test == is_test,
             AnalyticsOpenDay.day >= start_day, AnalyticsOpenDay.day < end_day)
-        .group_by(AnalyticsOpenDay.clip_id, AnalyticsOpenDay.author_id, AnalyticsOpenDay.category).limit(50_001))).all()
+        .group_by(func.grouping_sets(AnalyticsOpenDay.clip_id, AnalyticsOpenDay.author_id, AnalyticsOpenDay.category)).limit(50_001))).all()
     if len(unique_opens) + budget[0] > 50_000:
         raise ValueError("analytics_report_working_set_limit")
     for clip, author, category, count in unique_opens:
         for dimension, ident in (("clips", clip), ("authors", author), ("categories", category)):
-            content_groups[dimension][ident]["open"] += count
+            if ident is not None:
+                content_groups[dimension][ident]["open"] = count
     leaderboard = {k: [{"id": ident, **dict(count)} for ident, count in sorted(v.items(), key=lambda x: x[1]["delivery"], reverse=True)[:20]]
                    for k, v in content_groups.items()}
     new_count = len(cohort_people)

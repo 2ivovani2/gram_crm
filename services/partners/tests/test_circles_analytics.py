@@ -384,3 +384,16 @@ async def test_calendar_period_and_prior_period_require_separate_coverage():
     state["holes"] = [{"since": start.isoformat(), "until": start.isoformat()}]
     result = collector.period_coverage(state, now, 7)
     assert not result["period_complete"] and not result["comparison_complete"]
+
+
+async def test_unique_open_survives_a_category_move_between_days(app):
+    now = utcnow()
+    async with app.state.sessions() as session, session.begin():
+        for offset, category in ((0, "female"), (1, "alt")):
+            session.add(AnalyticsOpenDay(day=now.astimezone(collector.MOSCOW).date()-timedelta(days=offset),
+                customer_id=1, clip_id=7, is_test=True, author_id=3, category=category))
+    async with app.state.sessions() as session:
+        content = (await collector.product_data(session, 7, True, now))["content"]
+        assert content["clips"] == [{"id": 7, "open": 1}]
+        assert content["authors"] == [{"id": 3, "open": 1}]
+        assert {r["id"]: r["open"] for r in content["categories"]} == {"female": 1, "alt": 1}
