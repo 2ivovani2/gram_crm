@@ -363,3 +363,20 @@ async def test_first_report_with_dropped_events_is_never_complete(app):
     async with app.state.sessions() as session, session.begin():
         state = await collector.coverage(session, now)
         assert state["writers"] == 2 and state["state"] == "partial" and state["holes"]
+
+
+async def test_calendar_period_and_prior_period_require_separate_coverage():
+    now = datetime(2026, 11, 20, 1, 0, tzinfo=UTC)
+    start = datetime(2026, 11, 14, 0, 0, tzinfo=collector.MOSCOW)
+    state = {"state": "complete", "tracking_since": start.isoformat(), "holes": [], "boots": []}
+    result = collector.period_coverage(state, now, 7)
+    assert result["period_start_at"] == start.isoformat()
+    assert result["period_complete"] and not result["comparison_complete"]
+    state["tracking_since"] = (start - timedelta(days=7)).isoformat()
+    assert collector.period_coverage(state, now, 7)["comparison_complete"]
+    state["holes"] = [{"since": (start - timedelta(days=2)).isoformat(), "until": (start - timedelta(days=1)).isoformat()}]
+    result = collector.period_coverage(state, now, 7)
+    assert result["period_complete"] and not result["comparison_complete"]
+    state["holes"] = [{"since": start.isoformat(), "until": start.isoformat()}]
+    result = collector.period_coverage(state, now, 7)
+    assert not result["period_complete"] and not result["comparison_complete"]

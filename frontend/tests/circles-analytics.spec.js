@@ -3,7 +3,7 @@ const origin=process.env.WELCOME_CATALOG_TEST_URL;
 test.skip(!origin,"Local Welcome server required");
 const now=new Date().toISOString();
 const snapshot=(section)=>({status:"ready",collected_at:now,source_at:now,coverage:{state:"complete",financial_state:"complete",
-  tracking_since:"2026-01-01T00:00:00Z",holes:[]},data:section==="overview"?{new:120,active:210,first_delivery:90,trial_views:180,
+  tracking_since:"2026-01-01T00:00:00Z",period_complete:true,comparison_complete:true,holes:[]},data:section==="overview"?{new:120,active:210,first_delivery:90,trial_views:180,
     first_payers:24,repeat_payers:6,usd_cents:7500,stars:700,manual_grants:2,manual_views:30,
     previous:{new:100,active:180},retention:{d1:{numerator:50,denominator:100,percent:50}},
     series:[{date:"2026-11-19",delivery:50,trial:20},{date:"2026-11-20",delivery:70,trial:30}]}:
@@ -102,4 +102,17 @@ test("missing first snapshot is unknown and never a zero-filled dashboard",async
   await expect(page.getByText("Сбор работает отдельно от бота. Здесь появится первый готовый снимок.")).toBeVisible();
   await expect(page.locator(".circles-kpi-grid .studio-metric")).toHaveCount(0);
   await expect(page.getByText("Покрытие периода подтверждено")).toHaveCount(0);
+});
+
+test("previous-period comparison requires its own complete coverage",async({page})=>{
+  await setup(page);
+  await page.route("**/api/admin/v1/partners/circles/analytics/**",route=>{
+    const data=snapshot("overview");
+    data.coverage.comparison_complete=false;
+    return route.fulfill({json:data});
+  });
+  await page.goto(`${origin}/admin.html?section=GramlyPartners&circles_tab=${encodeURIComponent("Аналитика")}`);
+  await expect(page.getByText("Покрытие периода подтверждено")).toBeVisible();
+  await expect(page.getByText("Сравнение появится после покрытия обоих периодов")).toHaveCount(2);
+  await expect(page.getByText(/Предыдущий период:/)).toHaveCount(0);
 });

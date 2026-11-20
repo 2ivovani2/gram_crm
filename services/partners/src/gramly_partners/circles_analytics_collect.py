@@ -387,6 +387,21 @@ async def coverage(session, now, expected_writers=2):
     return result
 
 
+def period_coverage(state, now, days):
+    end_day = now.astimezone(MOSCOW).date() + timedelta(days=1)
+    start = datetime.combine(end_day - timedelta(days=days), time.min, MOSCOW)
+    previous = start - timedelta(days=days)
+    holes = [*state["holes"], *([state["old_holes"]] if state.get("old_holes") else [])]
+    selected = [h for h in holes if parse_time(h["until"]) >= start]
+    meta = {k: v for k, v in state.items() if k not in {"boots", "holes", "old_holes"}}
+    began = parse_time(state["tracking_since"])
+    meta.update(holes=selected, state="partial" if selected else state["state"], period_start_at=start.isoformat(),
+        period_complete=state["state"] == "complete" and began <= start and not selected,
+        comparison_complete=state["state"] == "complete" and began <= previous and
+            not any(parse_time(h["until"]) >= previous for h in holes))
+    return meta
+
+
 async def collect(sessions, client, settings, *, now=None):
     from .worker import hello_busy
     now = now or utcnow()
@@ -441,13 +456,7 @@ async def collect(sessions, client, settings, *, now=None):
                     async with lock_session.begin():
                         await limits(lock_session)
                         data = await product_data(lock_session, days, is_test, now)
-                    begin = now - timedelta(days=days)
-                    selected_holes = [h for h in state["holes"] if parse_time(h["until"]) >= begin]
-                    if state.get("old_holes") and parse_time(state["old_holes"]["until"]) >= begin:
-                        selected_holes.append(state["old_holes"])
-                    meta = {k: v for k, v in state.items() if k not in {"boots", "holes", "old_holes"}}
-                    meta.update(holes=selected_holes, state="partial" if selected_holes else state["state"],
-                                financial_state=financial_state)
+                    meta = {**period_coverage(state, now, days), "financial_state": financial_state}
                     for section, values in {**data, "quality": quality if is_test == (settings.payment_environment == "test") else {"values": {}, "sample_sufficient": False}}.items():
                         async with lock_session.begin():
                             await limits(lock_session)
