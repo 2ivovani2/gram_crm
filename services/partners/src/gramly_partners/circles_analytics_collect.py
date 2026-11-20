@@ -415,9 +415,12 @@ async def collect(sessions, client, settings, *, now=None):
     response = await client.get(PROM + "/query", params={"query": 'max(kube_deployment_spec_replicas{namespace="gramly-partners",deployment="gramly-partners-worker"})'}, timeout=2)
     expected = response.json().get("data", {}).get("result", [])
     expected_writers = int(float(expected[0]["value"][1])) if response.status_code == 200 and expected else None
+    if not expected_writers:
+        expected_writers = None
     started = monotonic()
     # Session-scoped lock survives short batch transactions and releases on connection close.
     async with sessions() as lock_session:
+        await limits(lock_session)
         locked = await lock_session.scalar(text("SELECT pg_try_advisory_lock(591720261120)"))
         await lock_session.commit()
         if not locked:
@@ -436,10 +439,11 @@ async def collect(sessions, client, settings, *, now=None):
                 await limits(lock_session)
                 await roll_finance(lock_session, now)
                 state = await coverage(lock_session, now, expected_writers=expected_writers)
-            financial = await lock_session.get(ReportSnapshot, "circles:finance:backfill")
-            backfill = dict(financial.payload or {})
-            waiting = await lock_session.scalar(select(AnalyticsFinanceChange.id).order_by(AnalyticsFinanceChange.id).limit(1))
-            await lock_session.commit()
+            async with lock_session.begin():
+                await limits(lock_session)
+                financial = await lock_session.get(ReportSnapshot, "circles:finance:backfill")
+                backfill = dict(financial.payload or {})
+                waiting = await lock_session.scalar(select(AnalyticsFinanceChange.id).order_by(AnalyticsFinanceChange.id).limit(1))
             financial_state = "complete" if backfill.get("orders_done") and backfill.get("grants_done") and waiting is None else "partial"
             financial_at = utcnow()
             async with lock_session.begin():
@@ -478,6 +482,7 @@ async def collect(sessions, client, settings, *, now=None):
             return True
         finally:
             await lock_session.rollback()
+            await limits(lock_session)
             await lock_session.execute(text("SELECT pg_advisory_unlock(591720261120)"))
             await lock_session.commit()
 
