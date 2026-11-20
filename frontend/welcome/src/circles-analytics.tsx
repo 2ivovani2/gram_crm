@@ -23,7 +23,7 @@ type Data = {
   values?:Record<string,number|null>; sample_sufficient?:boolean; sample_window_seconds?:number;
 };
 type Snapshot = {status:string;data:Data|null;collected_at:string|null;source_at?:string;stale?:boolean;coverage:{
-  state:string;tracking_since?:string;financial_state?:string;holes?:{since:string;until:string}[];dropped?:number;oldest_pending?:string|null;
+  state:string;tracking_since?:string;financial_state?:string;period_complete?:boolean;comparison_complete?:boolean;holes?:{since:string;until:string}[];dropped?:number;oldest_pending?:string|null;
 }};
 const screens = [{value:"overview",label:"Обзор"},{value:"activation",label:"Активация и оплата"},
   {value:"content",label:"Удержание и контент"},{value:"quality",label:"Качество работы"}];
@@ -99,12 +99,11 @@ export default function CirclesAnalytics({isTest}:{isTest:boolean}) {
   },[section,days,isTest]);
   const snapshot=resource.data, data=snapshot?.data, coverage=snapshot?.coverage;
   const stale=!!snapshot&&(snapshot.stale||!!snapshot.collected_at&&Date.now()-Date.parse(snapshot.collected_at)>1200000);
-  const complete=coverage?.state==="complete" && !stale && !!coverage.tracking_since &&
-    Date.parse(coverage.tracking_since)<=Date.now()-Number(days)*86400000;
+  const complete=coverage?.state==="complete" && !stale && coverage.period_complete===true;
   const money=coverage?.financial_state==="complete";
   const ratesReliable=coverage?.state==="complete" && !stale;
   const ratio=(value:Ratio|null|undefined)=>ratesReliable && value?.percent!=null ? `${number(value.percent)}%` : "—";
-  const difference=(current:number|undefined,prior:number|undefined)=>complete && current!=null && prior!=null ? `Предыдущий период: ${number(prior)} · изменение ${current-prior>0?"+":""}${number(current-prior)}` : "Сравнение появится после полного периода наблюдений";
+  const difference=(current:number|undefined,prior:number|undefined)=>complete && coverage?.comparison_complete===true && current!=null && prior!=null ? `Предыдущий период: ${number(prior)} · изменение ${current-prior>0?"+":""}${number(current-prior)}` : "Сравнение появится после покрытия обоих периодов";
   return <section className="circles-analytics" aria-label="Аналитика Кружочков" aria-busy={resource.busy}>
     <div className="circles-insight-heading"><div><p className="circles-eyebrow">Пульс продукта</p><h3>От первого кружка до возвращения</h3>
       <p>Активация, покупки и контент — с видимым покрытием данных.</p></div>
