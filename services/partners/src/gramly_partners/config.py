@@ -32,6 +32,7 @@ class Settings(BaseSettings):
     circles_checkout_enabled: bool = False
     circles_stars_checkout_enabled: bool = False
     circles_random_enabled: bool = False
+    circles_analytics_enabled: bool = False
     circles_sticker_file_id: str = ""
     circles_digest_sticker_file_id: str = ""
     # Legacy configuration compatibility; Telegram identities never grant staff access.

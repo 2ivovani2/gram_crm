@@ -1,4 +1,5 @@
-import React, {useState} from "react";
+import React, {useRef, useState} from "react";
+import "./admin-workspace.css";
 
 export type AdminNavigationItem = {name:string;label:string;hint:string;group?:string;icon:React.ReactNode};
 
@@ -6,7 +7,7 @@ export type AdminNavigationItem = {name:string;label:string;hint:string;group?:s
 export function AdminShell({items,active,onNavigate,busy,children}:{items:AdminNavigationItem[];active:string;onNavigate(name:string):void;busy:boolean;children:React.ReactNode}) {
   const [compact,setCompact]=useState(false);
   const current=items.find(item=>item.name===active);
-  return <div className={`admin-shell control-v2 admin-refresh admin-studio ${compact?"is-compact":""}`}>
+  return <div className={`admin-shell control-v2 admin-refresh admin-studio studio-v3 ${compact?"is-compact":""}`}>
     <a className="admin-skip" href="#admin-workspace">К содержимому</a>
     <div className={`admin-network-progress ${busy?"visible":""}`} aria-hidden="true"/>
     <aside className="studio-rail">
@@ -40,7 +41,17 @@ export function AdminStatus({children,tone="neutral"}:{children:React.ReactNode;
 }
 
 /** Active-pill composition adapted from 21st.dev/@ruixen.ui/components/badge-tabs. */
-export function AdminSegmented({items,value,onChange,label,className=""}:{items:{value:string;label:string;badge?:number}[];value:string;onChange(value:string):void;label:string;className?:string}) {
+export function AdminSegmented({items,value,onChange,label,className="",selection="buttons"}:{items:{value:string;label:string;badge?:number}[];value:string;onChange(value:string):void;label:string;className?:string;selection?:"buttons"|"radio"}) {
   const active=Math.max(0,items.findIndex(item=>item.value===value));
-  return <div className={`studio-segmented ${className}`} role="group" aria-label={label} style={{"--segment-count":items.length,"--segment-active":active} as React.CSSProperties}><span className="studio-segment-pill" aria-hidden="true"/>{items.map(item=><button type="button" key={item.value} className={item.value===value?"active":""} aria-pressed={item.value===value} onClick={()=>onChange(item.value)}>{item.label}{item.badge!==undefined&&<span className="studio-segment-badge" key={item.badge}>{item.badge}</span>}</button>)}</div>;
+  const refs=useRef<(HTMLButtonElement|null)[]>([]), radio=selection==="radio";
+  // RangeControl keyboard pattern inspected in 21st @isaiahbjork/app-dashboard-shell.
+  const keys=(event:React.KeyboardEvent)=>{
+    if(!radio||!items.length)return;
+    const next=event.key==="Home"?0:event.key==="End"?items.length-1:
+      ["ArrowRight","ArrowDown"].includes(event.key)?(active+1)%items.length:
+      ["ArrowLeft","ArrowUp"].includes(event.key)?(active-1+items.length)%items.length:null;
+    if(next===null)return;
+    event.preventDefault();onChange(items[next].value);refs.current[next]?.focus();
+  };
+  return <div className={`studio-segmented ${className}`} role={radio?"radiogroup":"group"} aria-label={label} onKeyDown={keys} style={{"--segment-count":items.length,"--segment-active":active} as React.CSSProperties}><span className="studio-segment-pill" aria-hidden="true"/>{items.map((item,index)=><button ref={node=>{refs.current[index]=node;}} type="button" key={item.value} className={item.value===value?"active":""} role={radio?"radio":undefined} aria-checked={radio?item.value===value:undefined} aria-pressed={radio?undefined:item.value===value} tabIndex={radio?(active===index?0:-1):undefined} onClick={()=>onChange(item.value)}>{item.label}{item.badge!==undefined&&<span className="studio-segment-badge" key={item.badge}>{item.badge}</span>}</button>)}</div>;
 }

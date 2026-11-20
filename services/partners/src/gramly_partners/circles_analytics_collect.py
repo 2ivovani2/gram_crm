@@ -1,0 +1,489 @@
+"""Bounded incremental rollups; HTTP readers never invoke this collector."""
+import asyncio
+import logging
+from collections import Counter, defaultdict
+from datetime import datetime, time, timedelta
+from time import monotonic
+from zoneinfo import ZoneInfo
+
+import httpx
+from sqlalchemy import delete, distinct, func, select, text, tuple_
+from sqlalchemy.dialects.postgresql import insert
+
+from .circles_analytics import parse_time
+from .circles_analytics_models import (
+    AnalyticsContentDay,
+    AnalyticsDay,
+    AnalyticsEvent,
+    AnalyticsFinance,
+    AnalyticsFinanceChange,
+    AnalyticsFinanceTotal,
+    AnalyticsOpenDay,
+    AnalyticsPerson,
+)
+from .circles_models import Author, Clip, Order
+from .config import get_settings
+from .db import build_session_factory
+from .maintenance import ReportSnapshot
+from .models import IdempotencyRecord, utcnow
+from .services import usd
+
+MOSCOW = ZoneInfo("Europe/Moscow")
+PROM = "http://kube-prometheus-stack-prometheus.observability:9090/api/v1"
+logger = logging.getLogger(__name__)
+
+
+async def limits(session):
+    await session.execute(text("SET LOCAL statement_timeout='500ms'"))
+    await session.execute(text("SET LOCAL lock_timeout='50ms'"))
+    await session.execute(text("SET LOCAL idle_in_transaction_session_timeout='1s'"))
+    await session.execute(text("SET LOCAL max_parallel_workers_per_gather=0"))
+    await session.execute(text("SET LOCAL work_mem='4MB'"))
+
+
+async def save(session, key, payload, now):
+    await session.execute(insert(ReportSnapshot).values(key=key, parameters={}, payload=payload, collected_at=now, retry_after=now)
+        .on_conflict_do_update(index_elements=[ReportSnapshot.key], set_={"payload": payload, "collected_at": now}))
+
+
+async def roll_events(session, now):
+    rows = list(await session.scalars(select(AnalyticsEvent).where(AnalyticsEvent.processed_at.is_(None), AnalyticsEvent.at <= now)
+                                     .order_by(AnalyticsEvent.at, AnalyticsEvent.id).limit(500)))
+    if not rows:
+        return 0
+    ids = {r.customer_id for r in rows}
+    people = {r.customer_id: r for r in await session.scalars(select(AnalyticsPerson).where(AnalyticsPerson.customer_id.in_(ids)))}
+    keys = {(r.at.astimezone(MOSCOW).date(), r.customer_id) for r in rows}
+    days = {(r.day, r.customer_id): r for r in await session.scalars(select(AnalyticsDay).where(
+        tuple_(AnalyticsDay.day, AnalyticsDay.customer_id).in_(keys)))}
+    clips = {r.data.get("clip_id") for r in rows if type(r.data.get("clip_id")) is int and r.data["clip_id"] > 0}
+    catalogue = {c.id: (c.author_id, gender) for c, gender in (await session.execute(
+        select(Clip, Author.gender).join(Author).where(Clip.id.in_(clips)))).all()} if clips else {}
+    content_keys = {(r.at.astimezone(MOSCOW).date(), r.is_test, r.data.get("clip_id")) for r in rows
+                    if r.data.get("clip_id") in catalogue}
+    contents = {(r.day, r.is_test, r.clip_id): r for r in await session.scalars(select(AnalyticsContentDay).where(
+        tuple_(AnalyticsContentDay.day, AnalyticsContentDay.is_test, AnalyticsContentDay.clip_id).in_(content_keys)))} if content_keys else {}
+    for row in rows:
+        day = row.at.astimezone(MOSCOW).date()
+        person = people.get(row.customer_id)
+        if person is None:
+            person = AnalyticsPerson(customer_id=row.customer_id, is_test=row.is_test, observed_at=row.at, firsts={})
+            people[row.customer_id] = person
+            session.add(person)
+        if row.kind == "new":
+            person.first_seen = min(person.first_seen, row.at) if person.first_seen else row.at
+        first = parse_time(person.firsts.get(row.kind))
+        if first is None or row.at < first:
+            person.firsts = {**person.firsts, row.kind: row.at.isoformat()}
+        key = (day, row.customer_id)
+        activity = days.get(key)
+        if activity is None:
+            activity = AnalyticsDay(day=day, customer_id=row.customer_id, is_test=row.is_test, counts={})
+            days[key] = activity
+            session.add(activity)
+        counts = Counter(activity.counts)
+        counts[row.kind] += 1
+        if row.kind == "method":
+            counts["method_" + str(row.data.get("method"))] += 1
+        activity.counts = dict(counts)
+        clip_id = row.data.get("clip_id")
+        if clip_id in catalogue:
+            key = (day, row.is_test, clip_id)
+            item = contents.get(key)
+            if item is None:
+                author, category = catalogue[clip_id]
+                item = AnalyticsContentDay(day=day, is_test=row.is_test, clip_id=clip_id,
+                                           author_id=author, category=category, counts={})
+                contents[key] = item
+                session.add(item)
+            item.counts = {**item.counts, row.kind: item.counts.get(row.kind, 0) + 1}
+        row.processed_at = now
+    openings = {}
+    for row in rows:
+        clip_id = row.data.get("clip_id")
+        if row.kind == "view" and clip_id in catalogue:
+            author, category = catalogue[clip_id]
+            day = row.at.astimezone(MOSCOW).date()
+            openings[day, row.customer_id, clip_id] = dict(day=day, customer_id=row.customer_id, clip_id=clip_id,
+                                                        is_test=row.is_test, author_id=author, category=category)
+    if openings:
+        await session.execute(insert(AnalyticsOpenDay).values(list(openings.values())).on_conflict_do_nothing())
+    return len(rows)
+
+
+async def financial_fact(session, kind, source):
+    if kind == "order":
+        row = await session.get(Order, source)
+        if row is None:
+            return
+        values = dict(id="order:" + row.id, customer_id=row.customer_id, is_test=row.is_test,
+            provider=row.provider, kind=row.kind, status=row.status, units=row.units,
+            usd_cents=row.price_cents or 0, stars=row.stars_amount or 0, created_at=row.created_at, paid_at=row.paid_at)
+    else:
+        scope, key = source.split("/", 1)
+        row = await session.get(IdempotencyRecord, (scope, key))
+        if row is None or not row.response:
+            return
+        response = row.response
+        values = dict(id="grant:" + source, customer_id=int(scope.rsplit(":", 1)[1]), is_test=":test:" in scope,
+            provider="manual_sbp", kind="views", status="granted", units=response["units"],
+            usd_cents=0, stars=0, created_at=row.created_at, paid_at=None)
+    previous = await session.get(AnalyticsFinance, values["id"])
+    if values["provider"] != "manual_sbp":
+        total = await session.get(AnalyticsFinanceTotal, (values["is_test"], values["kind"], values["units"]))
+        if total is None:
+            total = AnalyticsFinanceTotal(is_test=values["is_test"], kind=values["kind"], units=values["units"], paid=0, usd_cents=0, stars=0, review=0)
+            session.add(total)
+        for sign, status, usd, stars in ((-1, previous.status, previous.usd_cents, previous.stars) if previous else (0, "", 0, 0),
+                                        (1, values["status"], values["usd_cents"], values["stars"])):
+            if status == "paid":
+                total.paid += sign
+                total.usd_cents += sign * usd
+                total.stars += sign * stars
+            if status in {"review", "invoice_unknown"}:
+                total.review += sign
+    await session.execute(insert(AnalyticsFinance).values(**values).on_conflict_do_update(
+        index_elements=[AnalyticsFinance.id], set_={k: v for k, v in values.items() if k != "id"}))
+    if values["status"] in {"paid", "refunded"} and values["paid_at"]:
+        person = await session.get(AnalyticsPerson, values["customer_id"])
+        if person is None:
+            person = AnalyticsPerson(customer_id=values["customer_id"], is_test=values["is_test"],
+                                     observed_at=values["created_at"], firsts={})
+            session.add(person)
+        first = parse_time(person.firsts.get("paid"))
+        if first is None or values["paid_at"] < first:
+            person.firsts = {**person.firsts, "paid": values["paid_at"].isoformat()}
+
+
+async def roll_finance(session, now):
+    changes = list(await session.scalars(select(AnalyticsFinanceChange).order_by(AnalyticsFinanceChange.id).limit(100)))
+    for kind, source in {(r.kind, r.source) for r in changes}:
+        await financial_fact(session, kind, source)
+    if changes:
+        await session.execute(delete(AnalyticsFinanceChange).where(AnalyticsFinanceChange.id.in_([r.id for r in changes])))
+    state = await session.get(ReportSnapshot, "circles:finance:backfill")
+    cursor = dict(state.payload) if state and state.payload else {}
+    if not cursor.get("orders_done"):
+        orders = list(await session.scalars(select(Order).where(Order.id > cursor.get("order", "")).order_by(Order.id).limit(100)))
+        for row in orders:
+            await financial_fact(session, "order", row.id)
+        if orders:
+            cursor["order"] = orders[-1].id
+        cursor["orders_done"] = len(orders) < 100
+    if not cursor.get("grants_done"):
+        query = select(IdempotencyRecord).where(IdempotencyRecord.scope >= "circles:grant:", IdempotencyRecord.scope < "circles:grant;",
+            tuple_(IdempotencyRecord.scope, IdempotencyRecord.key) > (cursor.get("scope", ""), cursor.get("key", "")))
+        grants = list(await session.scalars(query.order_by(IdempotencyRecord.scope, IdempotencyRecord.key).limit(100)))
+        for row in grants:
+            await financial_fact(session, "grant", row.scope + "/" + row.key)
+        if grants:
+            cursor["scope"], cursor["key"] = grants[-1].scope, grants[-1].key
+        cursor["grants_done"] = len(grants) < 100
+    await save(session, "circles:finance:backfill", cursor, now)
+
+
+async def publish_purchase_summary(session, financial_state, now):
+    totals = list(await session.scalars(select(AnalyticsFinanceTotal).limit(1000)))
+    for realm in (False, True):
+        rows = [r for r in totals if r.is_test == realm]
+        summary = {"paid": sum(r.paid for r in rows), "revenue_usd": usd(sum(r.usd_cents for r in rows)),
+            "revenue_stars": sum(r.stars for r in rows), "review": sum(r.review for r in rows),
+            "summary_state": financial_state if len(totals) < 1000 else "partial",
+            "popular": [{"kind": r.kind, "units": r.units, "orders": r.paid,
+                         "revenue_usd": usd(r.usd_cents), "revenue_stars": r.stars}
+                        for r in sorted(rows, key=lambda r: r.paid, reverse=True)[:30] if r.paid]}
+        await save(session, f"circles:purchase:summary:{int(realm)}", summary, now)
+
+
+def rate(numerator, denominator):
+    return {"numerator": numerator, "denominator": denominator,
+            "percent": round(100 * numerator / denominator, 1) if denominator else None}
+
+
+async def report_rows(session, query, budget):
+    # shortcut: cap report working sets; add global daily rollups if this ceiling is reached.
+    rows = list(await session.scalars(query.limit(50_001)))
+    budget[0] += len(rows)
+    if budget[0] > 50_000:
+        raise ValueError("analytics_report_working_set_limit")
+    return rows
+
+
+async def product_data(session, days, is_test, now):
+    budget = [0]
+    end_day = now.astimezone(MOSCOW).date() + timedelta(days=1)
+    start_day = end_day - timedelta(days=days)
+    previous_day = start_day - timedelta(days=days)
+    start = datetime.combine(start_day, time.min, MOSCOW)
+    previous = datetime.combine(previous_day, time.min, MOSCOW)
+    # The only range scans are bounded analytics tables, never message payloads or live ledgers.
+    activity_query = select(AnalyticsDay).where(AnalyticsDay.is_test == is_test,
+        AnalyticsDay.day >= previous_day, AnalyticsDay.day < end_day)
+    finance_query = select(AnalyticsFinance).where(AnalyticsFinance.is_test == is_test,
+        (AnalyticsFinance.created_at >= previous) | (AnalyticsFinance.paid_at >= previous))
+    activity = await report_rows(session, activity_query, budget)
+    finance = await report_rows(session, finance_query, budget)
+    observed = activity_query.with_only_columns(AnalyticsDay.customer_id).union(finance_query.with_only_columns(AnalyticsFinance.customer_id))
+    people = await report_rows(session, select(AnalyticsPerson).where(AnalyticsPerson.is_test == is_test,
+        (AnalyticsPerson.first_seen >= previous) | AnalyticsPerson.customer_id.in_(observed)), budget)
+    content = await report_rows(session, select(AnalyticsContentDay).where(AnalyticsContentDay.is_test == is_test,
+        AnalyticsContentDay.day >= start_day, AnalyticsContentDay.day < end_day), budget)
+    current = [r for r in activity if r.day >= start_day]
+    active_days = defaultdict(set)
+    for row in activity:
+        if row.counts.get("active"):
+            active_days[row.customer_id].add(row.day)
+    totals = Counter()
+    series = defaultdict(Counter)
+    for row in current:
+        totals.update(row.counts)
+        series[row.day.isoformat()].update(row.counts)
+    paid = [r for r in finance if r.status in {"paid", "refunded"} and r.paid_at and start <= r.paid_at <= now]
+    net = [r for r in paid if r.status == "paid"]
+    grants = [r for r in finance if r.provider == "manual_sbp" and start <= r.created_at <= now]
+    payers = Counter(r.customer_id for r in paid)
+    cohort_people = [p for p in people if p.first_seen and start <= p.first_seen <= now]
+    cohorts = []
+    cohort_members = defaultdict(list)
+    for person in cohort_people:
+        cohort_members[person.first_seen.astimezone(MOSCOW).date()].append(person)
+    for day, members in sorted(cohort_members.items()):
+        row = {"date": day.isoformat(), "users": len(members)}
+        for offset in (1, 7, 30):
+            mature = day + timedelta(days=offset) < now.astimezone(MOSCOW).date()
+            row[f"d{offset}"] = rate(sum(day + timedelta(days=offset) in active_days[p.customer_id] for p in members), len(members)) if mature else None
+        cohorts.append(row)
+    retention = {}
+    for offset in (1, 7, 30):
+        mature = [p for p in cohort_people if p.first_seen.astimezone(MOSCOW).date() + timedelta(days=offset) < now.astimezone(MOSCOW).date()]
+        retention[f"d{offset}"] = rate(sum(p.first_seen.astimezone(MOSCOW).date() + timedelta(days=offset) in active_days[p.customer_id] for p in mature), len(mature))
+    eligible = [p for p in cohort_people if p.first_seen + timedelta(days=1) <= now]
+    def activated(person, kind):
+        at = parse_time(person.firsts.get(kind))
+        return bool(at and person.first_seen <= at < person.first_seen + timedelta(days=1))
+    activation = [{"key": "new", "users": len(eligible)}] + [
+        {"key": kind, "users": sum(activated(p, kind) for p in eligible)} for kind in ("delivery", "trial_exhausted")]
+    shoppers = [p for p in people if (at := parse_time(p.firsts.get("shop"))) and start <= at <= now - timedelta(days=7)]
+    attempts = [r for r in finance if r.provider != "manual_sbp"]
+    by_customer = defaultdict(list)
+    for row in attempts:
+        by_customer[row.customer_id].append(row)
+    def checkout(person, phase):
+        began = parse_time(person.firsts["shop"])
+        if phase == "method":
+            at = parse_time(person.firsts.get("method"))
+            return bool(at and began <= at < began + timedelta(days=7))
+        return any(r.customer_id == person.customer_id and began <= (r.paid_at if phase == "paid" else r.created_at) < began + timedelta(days=7)
+                   for r in by_customer[person.customer_id] if phase != "paid" or r.status in {"paid", "refunded"} and r.paid_at)
+    funnel = [{"key": "shop", "users": len(shoppers)}] + [{"key": phase, "users": sum(checkout(p, phase) for p in shoppers)}
+                                                            for phase in ("method", "invoice", "paid")]
+    first_paid = {p.customer_id: parse_time(p.firsts["paid"]) for p in people if p.firsts.get("paid")}
+    spins = Counter()
+    current_active = defaultdict(set)
+    for row in current:
+        spins[row.customer_id] += row.counts.get("spin", 0)
+        if row.counts.get("active"):
+            current_active[row.customer_id].add(row.day)
+    content_groups = {"clips": defaultdict(Counter), "authors": defaultdict(Counter), "categories": defaultdict(Counter)}
+    for row in content:
+        for dimension, ident in (("clips", row.clip_id), ("authors", row.author_id), ("categories", row.category)):
+            content_groups[dimension][ident].update(row.counts)
+    unique_opens = (await session.execute(select(AnalyticsOpenDay.clip_id, AnalyticsOpenDay.author_id, AnalyticsOpenDay.category,
+        func.count(distinct(AnalyticsOpenDay.customer_id))).where(AnalyticsOpenDay.is_test == is_test,
+            AnalyticsOpenDay.day >= start_day, AnalyticsOpenDay.day < end_day)
+        .group_by(AnalyticsOpenDay.clip_id, AnalyticsOpenDay.author_id, AnalyticsOpenDay.category).limit(50_001))).all()
+    if len(unique_opens) + budget[0] > 50_000:
+        raise ValueError("analytics_report_working_set_limit")
+    for clip, author, category, count in unique_opens:
+        for dimension, ident in (("clips", clip), ("authors", author), ("categories", category)):
+            content_groups[dimension][ident]["open"] += count
+    leaderboard = {k: [{"id": ident, **dict(count)} for ident, count in sorted(v.items(), key=lambda x: x[1]["delivery"], reverse=True)[:20]]
+                   for k, v in content_groups.items()}
+    new_count = len(cohort_people)
+    overview = {"new": new_count, "active": len({r.customer_id for r in current if r.counts.get("active")}),
+        "first_delivery": sum(start <= parse_time(p.firsts["delivery"]) <= now for p in people if "delivery" in p.firsts),
+        "trial_views": totals["trial"], "first_payers": sum(start <= at <= now for at in first_paid.values()),
+        "repeat_payers": sum(any(r.status in {"paid", "refunded"} and r.paid_at and r.paid_at >= start
+                                 and r.paid_at > first_paid.get(user, now) for r in by_customer[user]) for user in payers),
+        "usd_cents": sum(r.usd_cents for r in net),
+        "stars": sum(r.stars for r in net), "refund_usd_cents": sum(r.usd_cents for r in paid if r.status == "refunded"),
+        "refund_stars": sum(r.stars for r in paid if r.status == "refunded"), "manual_grants": len(grants),
+        "manual_views": sum(r.units for r in grants), "retention": retention,
+        "previous": {"new": sum(bool(p.first_seen and previous <= p.first_seen < start) for p in people),
+                     "active": len({r.customer_id for r in activity if r.day < start_day and r.counts.get("active")})},
+        "series": [{"date": key, **dict(value)} for key, value in sorted(series.items())]}
+    return {"overview": overview, "activation": {"activation": activation, "checkout": funnel,
+        "method_shown": {m: totals["method_" + m] for m in ("stars", "crypto", "sbp")},
+        "by_provider": [{"provider": provider, "orders": sum(r.provider == provider for r in paid)} for provider in ("telegram_stars", "crypto_pay")],
+        "by_product": [{"kind": kind, "orders": sum(r.kind == kind for r in paid)} for kind in ("views", "clip", "author")]},
+        "content": {"cohorts": cohorts, "totals": dict(totals), **leaderboard,
+                    "active_days_per_user": round(sum(map(len, current_active.values())) / len(current_active), 2) if current_active else None,
+                    "deliveries_per_user": round(totals["delivery"] / len(current_active), 2) if current_active else None,
+                    "random_users": sum(count > 0 for count in spins.values()),
+                    "repeat_random_users": sum(count > 1 for count in spins.values())}}
+
+
+async def quality_data(client, now):
+    queries = {"callback_p50": 'histogram_quantile(0.50,sum by(le)(rate(partners_circles_response_seconds_bucket{kind="callback",status="sent"}[15m])))',
+        "callback_p95": 'histogram_quantile(0.95,sum by(le)(rate(partners_circles_response_seconds_bucket{kind="callback",status="sent"}[15m])))',
+        "video_p50": 'histogram_quantile(0.50,sum by(le)(rate(partners_circles_response_seconds_bucket{kind="video",status="sent"}[15m])))',
+        "video_p95": 'histogram_quantile(0.95,sum by(le)(rate(partners_circles_response_seconds_bucket{kind="video",status="sent"}[15m])))',
+        "cold_p95": 'histogram_quantile(0.95,sum by(le)(rate(partners_circles_response_seconds_bucket{kind="video",status="sent",path="cold"}[15m])))',
+        "cached_p95": 'histogram_quantile(0.95,sum by(le)(rate(partners_circles_response_seconds_bucket{kind="video",status="sent",path="warm"}[15m])))',
+        "responses": 'sum(increase(partners_circles_response_seconds_count{status="sent"}[15m]))',
+        "errors": 'sum(increase(partners_circles_response_seconds_count{status!="sent"}[15m]))',
+        "cache_hits": 'sum(increase(partners_telegram_media_cache_total{result="hit"}[15m]))',
+        "queue_age": 'max(partners_oldest_pending_age_seconds{namespace="gramly-partners"})'}
+    for kind, path in (("callback", None), ("video", None), ("cold", "cold"), ("cached", "warm")):
+        labels = f'kind="{"callback" if kind == "callback" else "video"}",status="sent"'
+        if path:
+            labels += f',path="{path}"'
+        queries[kind + "_samples"] = 'sum(increase(partners_circles_response_seconds_count{' + labels + '}[15m]))'
+    queries = {name: query if "namespace=" in query else query.replace("{", '{namespace="gramly-partners",') for name, query in queries.items()}
+    expression = " or ".join(f'label_replace(({query}),"analytics_metric","{name}","","")' for name, query in queries.items())
+    response = await client.get(PROM + "/query", params={"query": expression}, timeout=2)
+    response.raise_for_status()
+    raw = response.json()
+    if raw.get("status") != "success":
+        raise ValueError("metrics_unavailable")
+    import math
+    values = {}
+    source_timestamps = {}
+    for item in raw["data"]["result"]:
+        number = float(item["value"][1])
+        values[item["metric"]["analytics_metric"]] = number if math.isfinite(number) else None
+        source_timestamps[item["metric"]["analytics_metric"]] = item["value"][0]
+    return {"values": values, "source_timestamps": source_timestamps, "sample_window_seconds": 900, "source_at": now.isoformat(),
+            "sample_sufficient": values.get("responses", 0) >= 20}
+
+
+async def coverage(session, now, expected_writers=2):
+    writers = list(await session.scalars(select(ReportSnapshot).where(ReportSnapshot.key.like("circles:writer:%"))))
+    active = [r for r in writers if r.collected_at and r.collected_at > now - timedelta(seconds=30)]
+    previous = await session.get(ReportSnapshot, "circles:analytics:coverage")
+    prior = previous.payload if previous and previous.payload else {}
+    holes = list(prior.get("holes", []))
+    boots = sorted(r.key for r in active)
+    dropped = sum(r.payload.get("dropped", 0) for r in writers if r.payload)
+    pending = await session.scalar(select(AnalyticsEvent.at).where(AnalyticsEvent.processed_at.is_(None))
+        .order_by(AnalyticsEvent.at, AnalyticsEvent.id).limit(1))
+    healthy = expected_writers is not None and len(active) == expected_writers and pending is None
+    changed = bool((prior and prior.get("boots") != boots) or dropped > prior.get("dropped", 0))
+    began = min((r.payload.get("started_at", now.isoformat()) for r in active), default=now.isoformat())
+    if not healthy or changed:
+        holes.append({"since": previous.collected_at.isoformat() if previous and previous.collected_at else began,
+                      "until": now.isoformat()})
+    holes = [h for h in holes if parse_time(h["until"]) > now - timedelta(days=180)]
+    old_holes = prior.get("old_holes")
+    if len(holes) > 1000:
+        condensed = holes[:-1000] + ([old_holes] if old_holes else [])
+        old_holes = {"since": min(h["since"] for h in condensed), "until": max(h["until"] for h in condensed)}
+    if old_holes and parse_time(old_holes["until"]) <= now - timedelta(days=180):
+        old_holes = None
+    result = {"tracking_since": prior.get("tracking_since", began), "boots": boots, "dropped": dropped,
+              "holes": holes[-1000:], "old_holes": old_holes, "state": "complete" if healthy and not changed else "partial",
+              "oldest_pending": pending.isoformat() if pending else None, "writers": len(active), "expected_writers": expected_writers}
+    await save(session, "circles:analytics:coverage", result, now)
+    return result
+
+
+async def collect(sessions, client, settings, *, now=None):
+    from .worker import hello_busy
+    now = now or utcnow()
+    if not settings.circles_analytics_enabled or await hello_busy(client, settings.hello_pressure_url):
+        return False
+    # Existing diagnostics asserts one full healthy minute before setting this gauge to zero.
+    response = await client.get(PROM + "/query", params={"query": 'max(partners_hello_paused{namespace="gramly-partners"})'}, timeout=2)
+    result = response.json().get("data", {}).get("result", [])
+    if response.status_code != 200 or not result or float(result[0]["value"][1]) != 0:
+        return False
+    response = await client.get(PROM + "/query", params={"query": 'max(kube_deployment_spec_replicas{namespace="gramly-partners",deployment="gramly-partners-worker"})'}, timeout=2)
+    expected = response.json().get("data", {}).get("result", [])
+    expected_writers = int(float(expected[0]["value"][1])) if response.status_code == 200 and expected else None
+    started = monotonic()
+    # Session-scoped lock survives short batch transactions and releases on connection close.
+    async with sessions() as lock_session:
+        locked = await lock_session.scalar(text("SELECT pg_try_advisory_lock(591720261120)"))
+        await lock_session.commit()
+        if not locked:
+            return False
+        try:
+            # Reuse the same checked-out connection; this collector has exactly one connection.
+            for _ in range(20):
+                if monotonic() - started > 18:
+                    break
+                async with lock_session.begin():
+                    await limits(lock_session)
+                    count = await roll_events(lock_session, now)
+                if count < 500:
+                    break
+            async with lock_session.begin():
+                await limits(lock_session)
+                await roll_finance(lock_session, now)
+                state = await coverage(lock_session, now, expected_writers=expected_writers)
+            financial = await lock_session.get(ReportSnapshot, "circles:finance:backfill")
+            backfill = dict(financial.payload or {})
+            waiting = await lock_session.scalar(select(AnalyticsFinanceChange.id).order_by(AnalyticsFinanceChange.id).limit(1))
+            await lock_session.commit()
+            financial_state = "complete" if backfill.get("orders_done") and backfill.get("grants_done") and waiting is None else "partial"
+            financial_at = utcnow()
+            async with lock_session.begin():
+                await limits(lock_session)
+                await publish_purchase_summary(lock_session, financial_state, financial_at)
+            try:
+                quality = await quality_data(client, now)
+            except (httpx.HTTPError, ValueError, KeyError):
+                quality = {"values": {}, "sample_sufficient": False, "state": "unknown"}
+            for is_test in (False, True):
+                for days in (7, 30, 90):
+                    if monotonic() - started > 27:
+                        return True
+                    async with lock_session.begin():
+                        await limits(lock_session)
+                        data = await product_data(lock_session, days, is_test, now)
+                    begin = now - timedelta(days=days)
+                    selected_holes = [h for h in state["holes"] if parse_time(h["until"]) >= begin]
+                    if state.get("old_holes") and parse_time(state["old_holes"]["until"]) >= begin:
+                        selected_holes.append(state["old_holes"])
+                    meta = {k: v for k, v in state.items() if k not in {"boots", "holes", "old_holes"}}
+                    meta.update(holes=selected_holes, state="partial" if selected_holes else state["state"],
+                                financial_state=financial_state)
+                    for section, values in {**data, "quality": quality if is_test == (settings.payment_environment == "test") else {"values": {}, "sample_sufficient": False}}.items():
+                        async with lock_session.begin():
+                            await limits(lock_session)
+                            await save(lock_session, f"circles:analytics:{int(is_test)}:{days}:{section}",
+                                {"data": values, "coverage": meta, "period_days": days, "source_at": now.isoformat(),
+                                 "financial_source_at": financial_at.isoformat(), "status": "ready", "is_test": is_test}, utcnow())
+            async with lock_session.begin():
+                await limits(lock_session)
+                for model, field, cutoff in ((AnalyticsEvent, AnalyticsEvent.at, now - timedelta(days=30)),
+                    (AnalyticsDay, AnalyticsDay.day, (now - timedelta(days=180)).date()),
+                    (AnalyticsOpenDay, AnalyticsOpenDay.day, (now - timedelta(days=180)).date()),
+                    (AnalyticsContentDay, AnalyticsContentDay.day, (now - timedelta(days=180)).date())):
+                    columns = list(model.__table__.primary_key.columns)
+                    query = select(*columns).where(field < cutoff)
+                    if model is AnalyticsEvent:
+                        query = query.where(AnalyticsEvent.processed_at.is_not(None))
+                    keys = query.order_by(*columns).limit(500)
+                    await lock_session.execute(delete(model).where(tuple_(*columns).in_(keys)))
+            return True
+        finally:
+            await lock_session.rollback()
+            await lock_session.execute(text("SELECT pg_advisory_unlock(591720261120)"))
+            await lock_session.commit()
+
+
+async def main():
+    settings = get_settings()
+    sessions = build_session_factory(settings.model_copy(update={"database_pool_size": 1}))
+    try:
+        async with httpx.AsyncClient() as client, asyncio.timeout(30):
+            await collect(sessions, client, settings)
+    except Exception:
+        logger.warning("circles_analytics_collection_deferred")
+    finally:
+        await sessions.kw["bind"].dispose()
+
+
+if __name__ == "__main__":
+    asyncio.run(main())

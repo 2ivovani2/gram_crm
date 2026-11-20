@@ -392,11 +392,11 @@ async def test_admin_author_upload_publication_and_search(app, monkeypatch):
                                   json={"enabled": True, "interval_hours": 3, "message": "Вернись"})
         assert policy.status_code == 200 and policy.json()["interval_hours"] == 3
         ledger = await client.get(f"{root}/circles/purchases?is_test=true", headers=headers)
-        assert ledger.json()["paid"] == 0
+        assert ledger.json()["paid"] is None and ledger.json()["summary_state"] == "unknown"
     async with sessions() as session:
         row = await session.get(Clip, clip.json()["id"])
         assert row.published_at and row.sort_order == 42
-        assert Decimal(str(ledger.json()["revenue_usd"])) == 0
+        assert ledger.json()["revenue_usd"] is None
 
 
 @pytest.mark.parametrize("existing", [None, 0, 1, 3])
@@ -768,6 +768,12 @@ async def test_admin_purchase_totals_include_groups_beyond_popular_limit(app):
         session.add(Order(customer_id=customer.id, pack_id=pack.id, kind="views", units=1, price_cents=100,
                           status="review", is_test=True, expires_at=utcnow()))
         await session.commit()
+
+    from gramly_partners.circles_analytics_collect import publish_purchase_summary, roll_finance
+    async with sessions() as session, session.begin():
+        await roll_finance(session, utcnow())
+    async with sessions() as session, session.begin():
+        await publish_purchase_summary(session, "complete", utcnow())
 
     headers = {"X-Gramly-Partners-Admin-Secret": settings.admin_proxy_secret,
                "X-Authentik-Username": "operator", "X-Authentik-Groups": "gramly-owners"}

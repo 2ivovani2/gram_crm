@@ -28,7 +28,7 @@ from .circles_ui import EMOJI, markup
 from .crypto import TokenKeyring
 from .models import IdempotencyRecord, Media, Outbox, PayoutRequest, utcnow
 from .payment_models import PaymentOrder
-from .services import mutate, usd
+from .services import mutate
 from .telegram import Telegram, TelegramError
 
 router = APIRouter(prefix="/api/admin/v1/partners/circles", tags=["circles-admin"])
@@ -109,6 +109,14 @@ def list_result(items, page, convert):
 
 async def page_rows(session, query, page):
     return list(await session.scalars(query.offset((page - 1) * PAGE).limit(PAGE + 1)))
+
+
+@router.get("/analytics/{section}")
+async def analytics(section: Literal["overview", "activation", "content", "quality"], admin: AdminDep,
+                    session: SessionDep, days: Literal["7", "30", "90"] = "7", is_test: bool = False):
+    from .circles_analytics import snapshot
+    await session.execute(text("SET LOCAL statement_timeout='500ms'"))
+    return await snapshot(session, section, int(days), is_test)
 
 
 @router.get("/customers")
@@ -223,26 +231,17 @@ def order_json(row):
 
 @router.get("/purchases")
 async def purchases(admin: AdminDep, session: SessionDep, is_test: bool = False, page: Page = 1):
-    # Bound reporting independently of payment reconciliation.
+    from .maintenance import ReportSnapshot
+    # Lists read authoritative rows; totals come only from the bounded background collector.
     await session.execute(text("SET LOCAL statement_timeout = '2s'"))
-    orders, revenue_usd, revenue_stars = func.count(), func.sum(Order.price_cents), func.sum(Order.stars_amount)
-    by_pack = (await session.execute(select(
-        Order.kind, Order.units, orders,
-        func.coalesce(revenue_usd, 0), func.coalesce(revenue_stars, 0),
-        func.sum(orders).over().label("paid_total"),
-        func.coalesce(func.sum(revenue_usd).over(), 0).label("usd_total"),
-        func.coalesce(func.sum(revenue_stars).over(), 0).label("stars_total"),
-    ).where(Order.is_test == is_test, Order.status == "paid").group_by(Order.kind, Order.units)
-        .order_by(orders.desc()).limit(30))).all()
-    paid, revenue, stars = by_pack[0][5:] if by_pack else (0, 0, 0)
-    queue = await session.scalar(select(func.count()).select_from(Order).where(
-        Order.is_test == is_test, Order.status.in_(("invoice_unknown", "review"))))
+    cached = await session.get(ReportSnapshot, f"circles:purchase:summary:{int(is_test)}")
+    summary = dict(cached.payload) if cached and cached.payload else {
+        "paid": None, "revenue_usd": None, "revenue_stars": None, "review": None, "popular": [], "summary_state": "unknown"}
+    summary["collected_at"] = cached.collected_at.isoformat() if cached and cached.collected_at else None
+    summary["stale"] = bool(cached and cached.collected_at and (utcnow() - cached.collected_at).total_seconds() > 1200)
     rows = await page_rows(session, select(Order).where(Order.is_test == is_test)
                            .order_by(Order.created_at.desc(), Order.id), page)
-    return {**list_result(rows, page, order_json), "paid": int(paid), "revenue_usd": usd(int(revenue)), "revenue_stars": int(stars), "review": queue,
-            "popular": [{"kind": kind, "units": units, "orders": count,
-                         "revenue_usd": usd(int(total)), "revenue_stars": int(stars)}
-                        for kind, units, count, total, stars, *_ in by_pack]}
+    return {**list_result(rows, page, order_json), **summary}
 
 
 @router.get("/legacy")

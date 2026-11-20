@@ -56,6 +56,8 @@ Gramly helps a channel owner welcome a new Telegram participant. Every screen sh
 
 ## Accessibility
 
+Circles analytics (20 November 2026) retains paper/ink/lime/cyan and Manrope/Onest. Compact section tabs, grouped actions and divided rows adapt the retrieved 21st Financial Dashboard composition to existing Lumen/Gramly owners. The retrieved 21st Chart Component supplies the responsive Recharts container; charts load only on analytics navigation. Coverage is visible status, never a decorative score. Chart primary aliases `--control-acid`; secondary aliases `--cyan`. Financial totals are not animated. Provenance and license boundaries: docs/implementation/circles-analytics-20261120.md.
+
 - Interactive controls have visible focus, a 44 px minimum touch target and a textual accessible name.
 - Status is expressed by text as well as colour. Dialogs trap focus and return it to their trigger.
 - Layouts must work at 390, 430 and 1440 px and with long Russian copy.
