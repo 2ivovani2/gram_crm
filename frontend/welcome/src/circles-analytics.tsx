@@ -12,7 +12,11 @@ type Cohort = {date:string; users:number; d1:Ratio|null; d7:Ratio|null; d30:Rati
 type Rank = {id:string|number; delivery?:number; open?:number; like?:number; dislike?:number};
 type Point = {date:string; active?:number; delivery?:number; trial?:number};
 type Funnel = {key:string;users:number};
+type Catalogue = {authors:{total:number;active:number;inactive:number};
+  clips:{total:number;active:number;inactive:number;draft:number;archived:number;hidden_author:number};categories:number};
+type Reactions = {likes:number;dislikes:number;rated_clips:number;clips:{id:number;title:string;author:string;likes:number;dislikes:number}[]};
 type Data = {
+  catalogue?:Catalogue|null; reactions?:Reactions|null;
   new?:number; active?:number; first_delivery?:number; trial_views?:number; first_payers?:number; repeat_payers?:number;
   usd_cents?:number; stars?:number; refund_usd_cents?:number; refund_stars?:number; manual_grants?:number; manual_views?:number;
   retention?:Record<string,Ratio>; previous?:{new:number;active:number}; series?:Point[];
@@ -76,10 +80,36 @@ function FunnelCard({title,rows,reliable,detail}:{title:string;rows:Funnel[];rel
 function Ranking({title,rows,label}:{title:string;rows:Rank[];label:string}) {
   return <AdminSectionPanel title={title} description="Уникальные пары пользователь–кружок за период. Запрос показа и доставка считаются раздельно; реакции — нажатия.">
     {!rows.length ? <Empty>Данных по контенту пока нет.</Empty> : <div className="circles-table-scroll" tabIndex={0} role="region" aria-label={title}>
-      <table><thead><tr><th>{label}</th><th>Доставлено</th><th>Уникальных открытий</th><th>Нравится</th><th>Не нравится</th></tr></thead>
+      <table><thead><tr><th>{label}</th><th>Доставлено</th><th>Уникальных открытий</th><th>Нажатия 👍</th><th>Нажатия 👎</th></tr></thead>
         <tbody>{rows.map(row=><tr key={row.id}><th scope="row">{label} {row.id}</th><td>{number(row.delivery||0)}</td><td>{number(row.open||0)}</td>
           <td>{number(row.like||0)}</td><td>{number(row.dislike||0)}</td></tr>)}</tbody></table>
     </div>}
+  </AdminSectionPanel>;
+}
+
+function CatalogueSummary({data}:{data:Catalogue|null|undefined}) {
+  return <AdminSectionPanel title="Каталог сейчас" description="Общий каталог для реального и тестового учёта. Количество на момент сбора, независимо от выбранного периода.">
+    <div className="circles-kpi-grid">
+      <AdminMetricCard label="Всего кружков" value={number(data?.clips.total)} detail={`Активные: ${number(data?.clips.active)} · Неактивные: ${number(data?.clips.inactive)}`}/>
+      <AdminMetricCard label="Всего анкет" value={number(data?.authors.total)} detail={`Активные: ${number(data?.authors.active)} · Неактивные: ${number(data?.authors.inactive)}`}/>
+      <AdminMetricCard label="Категории" value={number(data?.categories)} detail="Все категории каталога"/>
+    </div>
+    <p>Активные анкеты опубликованы. Активные кружки опубликованы, не архивированы и относятся к опубликованной анкете.</p>
+    <ul className="circles-breakdown">{([["Черновики кружков",data?.clips.draft],["В архиве",data?.clips.archived],
+      ["Скрыты вместе с анкетой",data?.clips.hidden_author]] as const).map(([label,value])=><li key={label}><span>{label}</span><strong>{number(value)}</strong></li>)}</ul>
+    {!data&&<p>Состояние каталога пока неизвестно. Нужен готовый снимок.</p>}
+  </AdminSectionPanel>;
+}
+
+function CurrentReactions({data}:{data:Reactions|null|undefined}) {
+  return <AdminSectionPanel title="Оценки кружков сейчас" description="Текущие оценки пользователей выбранного учёта за всё время, включая оценки до запуска аналитики. Смена реакции заменяет предыдущую; выбранный период не влияет.">
+    <div className="circles-kpi-grid"><AdminMetricCard label="Лайки" value={number(data?.likes)}/>
+      <AdminMetricCard label="Дизлайки" value={number(data?.dislikes)}/><AdminMetricCard label="Кружков с оценками" value={number(data?.rated_clips)}/></div>
+    {!data ? <Empty>Текущие оценки пока неизвестны. Нужен готовый снимок.</Empty> : !data.clips.length ? <Empty>Оценок пока нет.</Empty> :
+      <div className="circles-table-scroll" tabIndex={0} role="region" aria-label="Кружки по текущим лайкам">
+        <table><caption>До 20 кружков по количеству текущих лайков, включая архивные</caption><thead><tr><th>Кружок</th><th>Анкета</th><th>Лайки</th><th>Дизлайки</th></tr></thead>
+          <tbody>{data.clips.map(row=><tr key={row.id}><th scope="row">№{row.id}{row.title?` · ${row.title}`:""}</th><td>{row.author||"—"}</td><td>{number(row.likes)}</td><td>{number(row.dislikes)}</td></tr>)}</tbody></table>
+      </div>}
   </AdminSectionPanel>;
 }
 
@@ -119,6 +149,7 @@ export default function CirclesAnalytics({isTest}:{isTest:boolean}) {
     {resource.busy&&!snapshot&&<Loading/>}
     {!resource.busy&&!data&&!resource.error&&<Empty>Сбор работает отдельно от бота. Здесь появится первый готовый снимок.</Empty>}
     {data&&section==="overview"&&<>
+      <CatalogueSummary data={data.catalogue}/>
       <div className="circles-kpi-grid">
         <AdminMetricCard label="Новые пользователи" value={number(data.new)} detail={difference(data.new,data.previous?.new)} tone="brand"/>
         <AdminMetricCard label="Активные пользователи" value={number(data.active)} detail={difference(data.active,data.previous?.active)}/>
@@ -146,6 +177,7 @@ export default function CirclesAnalytics({isTest}:{isTest:boolean}) {
       </AdminSectionPanel>
     </>}
     {data&&section==="content"&&<>
+      <CurrentReactions data={data.reactions}/>
       <div className="circles-kpi-grid"><AdminMetricCard label="Активных дней на пользователя" value={number(data.active_days_per_user)}/>
         <AdminMetricCard label="Доставок на активного пользователя" value={number(data.deliveries_per_user)}/>
         <AdminMetricCard label="Каталог закончился" value={number(data.totals?.empty||0)} detail="Нет нового контента в выбранном сценарии"/>
