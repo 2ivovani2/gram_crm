@@ -244,6 +244,10 @@ async def test_collection_drains_batches_and_produces_only_sanitized_snapshots(a
         assert result["coverage"]["state"] == "partial"
         assert result["coverage"]["expected_writers"] == (replicas or None)
         assert "username" not in json.dumps(result) and "telegram_id" not in json.dumps(result)
+        inactive = await analytics.snapshot(session, "overview", 7, False)
+        assert inactive["status"] == "unknown" and inactive["data"] is None
+        assert inactive["coverage"]["reason"] == "inactive_realm"
+        assert not inactive["coverage"]["period_complete"] and not inactive["coverage"]["comparison_complete"]
 
 
 @pytest.mark.parametrize("action", ["start", "video", "reaction", "random"])
