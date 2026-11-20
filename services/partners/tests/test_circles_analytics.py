@@ -220,7 +220,8 @@ async def test_partial_coverage_never_claims_a_complete_period(app):
         assert result["state"] == "partial" and result["writers"] == 0 and result["holes"]
 
 
-async def test_collection_drains_batches_and_produces_only_sanitized_snapshots(app, monkeypatch):
+@pytest.mark.parametrize("replicas", [None, 0, 2])
+async def test_collection_drains_batches_and_produces_only_sanitized_snapshots(app, monkeypatch, replicas):
     sessions, settings, keys = context(app)
     settings.circles_analytics_enabled = True
     await tap(sessions, settings, keys, 301)
@@ -232,6 +233,8 @@ async def test_collection_drains_batches_and_produces_only_sanitized_snapshots(a
     def response(request):
         if "partners_hello_paused" in request.url.params["query"]:
             return httpx.Response(200, json={"status": "success", "data": {"result": [{"value": [1,"0"]}]}})
+        if "kube_deployment_spec_replicas" in request.url.params["query"]:
+            return httpx.Response(200, json={"status":"success","data":{"result":[] if replicas is None else [{"value":[1,str(replicas)]}]}})
         return httpx.Response(200, json={"status": "success", "data": {"result": []}})
     async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as client:
         assert await collector.collect(sessions, client, settings)
@@ -239,6 +242,7 @@ async def test_collection_drains_batches_and_produces_only_sanitized_snapshots(a
         result = await analytics.snapshot(session, "overview", 7, True)
         assert result["data"]["new"] == 1
         assert result["coverage"]["state"] == "partial"
+        assert result["coverage"]["expected_writers"] == (replicas or None)
         assert "username" not in json.dumps(result) and "telegram_id" not in json.dumps(result)
 
 
