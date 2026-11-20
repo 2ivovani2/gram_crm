@@ -9,6 +9,7 @@ from zoneinfo import ZoneInfo
 import httpx
 from sqlalchemy import delete, distinct, func, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
+from sqlalchemy.exc import DBAPIError
 
 from .circles_analytics import parse_time
 from .circles_analytics_models import (
@@ -21,7 +22,7 @@ from .circles_analytics_models import (
     AnalyticsOpenDay,
     AnalyticsPerson,
 )
-from .circles_models import Author, Clip, Order
+from .circles_models import Author, Category, Clip, ClipAccess, Customer, Order
 from .config import get_settings
 from .db import build_session_factory
 from .maintenance import ReportSnapshot
@@ -43,6 +44,35 @@ async def limits(session):
 async def save(session, key, payload, now):
     await session.execute(insert(ReportSnapshot).values(key=key, parameters={}, payload=payload, collected_at=now, retry_after=now)
         .on_conflict_do_update(index_elements=[ReportSnapshot.key], set_={"payload": payload, "collected_at": now}))
+
+
+async def catalogue_data(session):
+    authors = (await session.execute(select(func.count(), func.count().filter(Author.published)).select_from(Author))).one()
+    live = Clip.published_at.is_not(None) & Clip.archived_at.is_(None)
+    clips = (await session.execute(select(func.count(), func.count().filter(live & Author.published),
+        func.count().filter(Clip.archived_at.is_not(None)),
+        func.count().filter(Clip.published_at.is_(None) & Clip.archived_at.is_(None)),
+        func.count().filter(live & ~Author.published)).select_from(Clip).join(Author))).one()
+    return {"authors": {"total": authors[0], "active": authors[1], "inactive": authors[0] - authors[1]},
+        "clips": {"total": clips[0], "active": clips[1], "inactive": clips[0] - clips[1],
+                  "archived": clips[2], "draft": clips[3], "hidden_author": clips[4]},
+        "categories": await session.scalar(select(func.count()).select_from(Category))}
+
+
+async def reaction_data(session, is_test):
+    rows = (await session.execute(select(ClipAccess.clip_id, ClipAccess.reaction).join(Customer)
+        .where(Customer.is_test == is_test, ClipAccess.reaction != 0).limit(50_001))).all()
+    if len(rows) > 50_000:
+        raise ValueError("analytics_reaction_working_set_limit")
+    counts = defaultdict(Counter)
+    for clip, reaction in rows:
+        counts[clip]["likes" if reaction == 1 else "dislikes"] += 1
+    top = sorted(counts, key=lambda clip: (-counts[clip]["likes"], -sum(counts[clip].values()), clip))[:20]
+    labels = {clip: (title, author) for clip, title, author in (await session.execute(
+        select(Clip.id, Clip.title, Author.name).join(Author).where(Clip.id.in_(top)))).all()} if top else {}
+    return {"likes": sum(c["likes"] for c in counts.values()), "dislikes": sum(c["dislikes"] for c in counts.values()),
+        "rated_clips": len(counts), "clips": [{"id": clip, "title": labels.get(clip, ("", ""))[0], "author": labels.get(clip, ("", ""))[1],
+            "likes": counts[clip]["likes"], "dislikes": counts[clip]["dislikes"]} for clip in top]}
 
 
 async def roll_events(session, now):
@@ -454,6 +484,19 @@ async def collect(sessions, client, settings, *, now=None):
                 quality = await quality_data(client, now)
             except (httpx.HTTPError, ValueError, KeyError):
                 quality = {"values": {}, "sample_sufficient": False, "state": "unknown"}
+            catalogue = reactions = None
+            try:
+                async with lock_session.begin():
+                    await limits(lock_session)
+                    catalogue = await catalogue_data(lock_session)
+            except DBAPIError:
+                logger.warning("circles_analytics_catalogue_unavailable")
+            try:
+                async with lock_session.begin():
+                    await limits(lock_session)
+                    reactions = await reaction_data(lock_session, settings.payment_environment == "test")
+            except (DBAPIError, ValueError):
+                logger.warning("circles_analytics_reactions_unavailable")
             for is_test in (False, True):
                 for days in (7, 30, 90):
                     if monotonic() - started > 27:
@@ -464,6 +507,8 @@ async def collect(sessions, client, settings, *, now=None):
                         async with lock_session.begin():
                             await limits(lock_session)
                             data = await product_data(lock_session, days, is_test, now)
+                        for section in ("overview", "content"):
+                            data[section].update(catalogue=catalogue, reactions=reactions)
                     meta = {**period_coverage(state, now, days), "financial_state": financial_state}
                     if not active_realm:
                         meta.update(state="unknown", period_complete=False, comparison_complete=False,

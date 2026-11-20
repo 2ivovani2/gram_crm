@@ -27,9 +27,9 @@ from gramly_partners.circles_analytics_models import (
     AnalyticsOpenDay,
     AnalyticsPerson,
 )
-from gramly_partners.circles_models import ClipAccess, Customer, Order
+from gramly_partners.circles_models import Author, Clip, ClipAccess, Customer, Order
 from gramly_partners.maintenance import ReportSnapshot
-from gramly_partners.models import IdempotencyRecord, utcnow
+from gramly_partners.models import IdempotencyRecord, Media, utcnow
 
 pytestmark = pytest.mark.asyncio
 
@@ -214,6 +214,85 @@ async def test_collector_limits_are_local_and_business_commits_keep_their_durabi
             await collector.limits(session)
             assert tuple((await session.execute(query)).one()) == ("off", "500ms", "50ms", "1s", "0", "4MB")
         assert tuple((await session.execute(query)).one()) == original
+
+
+async def test_catalogue_counts_match_bot_visibility_and_partition_inactive_clips(app):
+    sessions = app.state.sessions
+    _, author_id, _, _ = await catalog(sessions)
+    now = utcnow()
+    async with sessions() as session, session.begin():
+        hidden = Author(name="Hidden", gender="female", teaser="", profile="", published=False)
+        session.add(hidden)
+        await session.flush()
+        for name, owner, published, archived in (("draft", author_id, None, None),
+            ("archive", hidden.id, now, now), ("hidden", hidden.id, now, None),
+            ("future", author_id, now + timedelta(days=1), None)):
+            session.add(Media(id=name, storage_key=name, content_type="video/mp4", size_bytes=1, uploaded_by="test"))
+            await session.flush()
+            session.add(Clip(author_id=owner, media_id=name, title=name, published_at=published, archived_at=archived))
+    async with sessions() as session:
+        data = await collector.catalogue_data(session)
+        from gramly_partners.circles_bot import visible
+        visible_count = await session.scalar(select(func.count()).select_from(Clip).join(Author).where(*visible()))
+        assert data["clips"] == {"total": 5, "active": visible_count, "inactive": 3,
+                                 "draft": 1, "archived": 1, "hidden_author": 1}
+        assert visible_count == 2
+        assert data["authors"] == {"total": 2, "active": 1, "inactive": 1}
+        assert data["categories"] == 3
+
+
+async def test_current_reactions_include_old_ratings_and_replace_changes_without_mixing_realms(app):
+    sessions = app.state.sessions
+    clip, _, _, _ = await catalog(sessions)
+    async with sessions() as session, session.begin():
+        session.add_all([Customer(id=1, telegram_id=1, is_test=False), Customer(id=2, telegram_id=2, is_test=False),
+                         Customer(id=3, telegram_id=3, is_test=True), Customer(id=4, telegram_id=4, is_test=False)])
+        await session.flush()
+        session.add_all([ClipAccess(customer_id=ident, clip_id=clip, reaction=reaction,
+                                    accessed_at=utcnow() - timedelta(days=180))
+                         for ident, reaction in ((1, 1), (2, -1), (3, 1), (4, 0))])
+    async with sessions() as session, session.begin():
+        real = await collector.reaction_data(session, False)
+        assert (real["likes"], real["dislikes"], real["rated_clips"]) == (1, 1, 1)
+        assert real["clips"][0] == {"id": clip, "title": "Clip", "author": "Author", "likes": 1, "dislikes": 1}
+        assert (await collector.reaction_data(session, True))["likes"] == 1
+        access = await session.get(ClipAccess, (1, clip))
+        access.reaction = -1
+    async with sessions() as session, session.begin():
+        changed = await collector.reaction_data(session, False)
+        assert (changed["likes"], changed["dislikes"]) == (0, 2)
+        (await session.get(ClipAccess, (1, clip))).reaction = 0
+    async with sessions() as session:
+        removed = await collector.reaction_data(session, False)
+        assert (removed["likes"], removed["dislikes"]) == (0, 1)
+        assert await session.scalar(select(func.count()).select_from(AnalyticsEvent)) == 0
+
+
+async def test_optional_catalogue_timeout_and_reaction_cap_preserve_other_fresh_reports(app, monkeypatch):
+    settings = app.state.settings
+    settings.circles_analytics_enabled = True
+    from gramly_partners import worker
+    async def healthy(*_):
+        return False
+    async def slow_catalogue(session):
+        await session.execute(text("SELECT pg_sleep(0.7)"))
+    async def capped(*_):
+        raise ValueError("analytics_reaction_working_set_limit")
+    monkeypatch.setattr(worker, "hello_busy", healthy)
+    monkeypatch.setattr(collector, "catalogue_data", slow_catalogue)
+    monkeypatch.setattr(collector, "reaction_data", capped)
+    def response(request):
+        query = request.url.params.get("query", "")
+        return httpx.Response(200, json={"status": "success", "data": {"result":
+            [{"value": [1, "2" if "kube_deployment_spec_replicas" in query else "0"]}]
+            if "partners_hello_paused" in query or "kube_deployment_spec_replicas" in query else []}})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as client:
+        assert await collector.collect(app.state.sessions, client, settings)
+    async with app.state.sessions() as session:
+        for section in ("overview", "content"):
+            result = await analytics.snapshot(session, section, 7, True)
+            assert result["status"] == "ready" and result["data"]
+            assert result["data"]["catalogue"] is result["data"]["reactions"] is None
 
 
 async def test_quality_missing_series_and_per_type_sample_counts():

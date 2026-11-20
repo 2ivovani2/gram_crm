@@ -2,14 +2,16 @@ import {test,expect} from "@playwright/test";
 const origin=process.env.WELCOME_CATALOG_TEST_URL;
 test.skip(!origin,"Local Welcome server required");
 const now=new Date().toISOString();
+const catalogue={authors:{total:4,active:3,inactive:1},clips:{total:11,active:7,inactive:4,draft:1,archived:2,hidden_author:1},categories:3};
+const reactions={likes:9,dislikes:2,rated_clips:3,clips:[{id:7,title:"Кружок для проверки",author:"Тестовая анкета",likes:9,dislikes:2}]};
 const snapshot=(section)=>({status:"ready",collected_at:now,source_at:now,coverage:{state:"complete",financial_state:"complete",
-  tracking_since:"2026-01-01T00:00:00Z",period_complete:true,comparison_complete:true,holes:[]},data:section==="overview"?{new:120,active:210,first_delivery:90,trial_views:180,
+  tracking_since:"2026-01-01T00:00:00Z",period_complete:true,comparison_complete:true,holes:[]},data:section==="overview"?{catalogue,new:120,active:210,first_delivery:90,trial_views:180,
     first_payers:24,repeat_payers:6,usd_cents:7500,stars:700,manual_grants:2,manual_views:30,
     previous:{new:100,active:180},retention:{d1:{numerator:50,denominator:100,percent:50}},
     series:[{date:"2026-11-19",delivery:50,trial:20},{date:"2026-11-20",delivery:70,trial:30}]}:
   section==="activation"?{activation:[{key:"new",users:100},{key:"delivery",users:70},{key:"trial_exhausted",users:50}],
     checkout:[{key:"shop",users:50},{key:"method",users:40},{key:"invoice",users:30},{key:"paid",users:20}],method_shown:{stars:30,crypto:20,sbp:10},by_provider:[],by_product:[]}:
-  section==="content"?{cohorts:[{date:"2026-11-10",users:10,d1:{numerator:5,denominator:10,percent:50},d7:null,d30:null}],
+  section==="content"?{catalogue,reactions,cohorts:[{date:"2026-11-10",users:10,d1:{numerator:5,denominator:10,percent:50},d7:null,d30:null}],
     totals:{spin:4,random_confirm:8,random_delivery:4,empty:2},clips:[{id:7,delivery:8,open:4,like:2}],authors:[],categories:[],random_users:3,repeat_random_users:1}:
     {values:{callback_p95:0.3,callback_samples:50,video_p95:2,video_samples:2,responses:52,errors:0,cache_hits:20,queue_age:0}}});
 
@@ -42,7 +44,11 @@ for(const width of [390,430,1440])test(`analytics filters, truthful metrics and 
   await expect(page.getByRole("heading",{name:"От первого кружка до возвращения"})).toBeVisible();
   await expect(page.getByText("Покрытие периода подтверждено")).toBeVisible();
   await expect(page.getByText("120",{exact:true})).toBeVisible();
-  await page.screenshot({path:`output/circles-analytics-admin-20261120/overview-${width}.png`,fullPage:true});
+  const inventory=page.locator(".studio-panel").filter({has:page.getByRole("heading",{name:"Каталог сейчас",exact:true})});
+  await expect(inventory.locator(".studio-metric").filter({hasText:"Всего кружков"}).locator("strong")).toHaveText("11");
+  await expect(inventory.getByText("Активные: 7 · Неактивные: 4",{exact:true})).toBeVisible();
+  await expect(inventory.getByText("Активные: 3 · Неактивные: 1",{exact:true})).toBeVisible();
+  await page.screenshot({path:`output/circles-catalogue-metrics-20261120/overview-${width}.png`,fullPage:true});
   await page.getByRole("radiogroup",{name:"Период аналитики"}).getByRole("radio",{name:"7 дней"}).focus();
   await page.keyboard.press("ArrowRight");
   await expect(page.getByRole("radio",{name:"30 дней"})).toBeFocused();
@@ -52,6 +58,12 @@ for(const width of [390,430,1440])test(`analytics filters, truthful metrics and 
   await expect(page.getByRole("heading",{name:"Первые 24 часа",exact:true})).toBeVisible();
   await tabs.getByRole("button",{name:"Удержание и контент",exact:true}).click();
   await expect(page.getByRole("heading",{name:"Возвращаемость по когортам"})).toBeVisible();
+  const ratings=page.locator(".studio-panel").filter({has:page.getByRole("heading",{name:"Оценки кружков сейчас",exact:true})});
+  await expect(ratings.locator(".studio-metric").filter({has:page.getByText("Лайки",{exact:true})}).locator("strong")).toHaveText("9");
+  await expect(ratings.getByRole("cell",{name:"Тестовая анкета",exact:true})).toBeVisible();
+  await expect(page.getByRole("columnheader",{name:"Нажатия 👍",exact:true}).first()).toBeVisible();
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  await page.screenshot({path:`output/circles-catalogue-metrics-20261120/content-${width}.png`,fullPage:true});
   await tabs.getByRole("button",{name:"Качество работы",exact:true}).click();
   const video=page.locator(".studio-metric").filter({hasText:"Видео · p95"});
   await expect(video.locator("strong")).toHaveText("—");
@@ -59,7 +71,7 @@ for(const width of [390,430,1440])test(`analytics filters, truthful metrics and 
   await page.getByRole("combobox",{name:"Учёт",exact:true}).selectOption("true");
   await expect.poll(()=>reads.at(-1)).toContain("is_test=true");
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
-  await page.screenshot({path:`output/circles-analytics-admin-20261120/analytics-${width}.png`,fullPage:true});
+  await page.screenshot({path:`output/circles-catalogue-metrics-20261120/analytics-${width}.png`,fullPage:true});
 });
 
 test("snapshot failures retry in place and partial coverage hides conversion claims",async({page})=>{
@@ -115,4 +127,20 @@ test("previous-period comparison requires its own complete coverage",async({page
   await expect(page.getByText("Покрытие периода подтверждено")).toBeVisible();
   await expect(page.getByText("Сравнение появится после покрытия обоих периодов")).toHaveCount(2);
   await expect(page.getByText(/Предыдущий период:/)).toHaveCount(0);
+});
+
+
+test("unavailable catalogue and current ratings remain unknown",async({page})=>{
+  await setup(page);
+  await page.route("**/api/admin/v1/partners/circles/analytics/**",route=>{
+    const section=new URL(route.request().url()).pathname.split("/").at(-1);
+    const data=snapshot(section);data.data.catalogue=null;data.data.reactions=null;
+    return route.fulfill({json:data});
+  });
+  await page.goto(`${origin}/admin.html?section=GramlyPartners&circles_tab=${encodeURIComponent("Аналитика")}`);
+  const inventory=page.locator(".studio-panel").filter({has:page.getByRole("heading",{name:"Каталог сейчас",exact:true})});
+  await expect(inventory.locator(".studio-metric strong")).toHaveText(["—","—","—"]);
+  await page.getByRole("group",{name:"Экран аналитики"}).getByRole("button",{name:"Удержание и контент",exact:true}).click();
+  await expect(page.getByText("Текущие оценки пока неизвестны. Нужен готовый снимок.")).toBeVisible();
+  await expect(page.getByText("Оценок пока нет.",{exact:true})).toHaveCount(0);
 });
