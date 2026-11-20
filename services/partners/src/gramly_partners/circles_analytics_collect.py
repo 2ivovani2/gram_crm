@@ -458,16 +458,22 @@ async def collect(sessions, client, settings, *, now=None):
                 for days in (7, 30, 90):
                     if monotonic() - started > 27:
                         return True
-                    async with lock_session.begin():
-                        await limits(lock_session)
-                        data = await product_data(lock_session, days, is_test, now)
+                    active_realm = is_test == (settings.payment_environment == "test")
+                    data = dict.fromkeys(("overview", "activation", "content"))
+                    if active_realm:
+                        async with lock_session.begin():
+                            await limits(lock_session)
+                            data = await product_data(lock_session, days, is_test, now)
                     meta = {**period_coverage(state, now, days), "financial_state": financial_state}
-                    for section, values in {**data, "quality": quality if is_test == (settings.payment_environment == "test") else {"values": {}, "sample_sufficient": False}}.items():
+                    if not active_realm:
+                        meta.update(state="unknown", period_complete=False, comparison_complete=False,
+                                    tracking_since=None, reason="inactive_realm", writers=0, expected_writers=None)
+                    for section, values in {**data, "quality": quality if active_realm else None}.items():
                         async with lock_session.begin():
                             await limits(lock_session)
                             await save(lock_session, f"circles:analytics:{int(is_test)}:{days}:{section}",
                                 {"data": values, "coverage": meta, "period_days": days, "source_at": now.isoformat(),
-                                 "financial_source_at": financial_at.isoformat(), "status": "ready", "is_test": is_test}, utcnow())
+                                 "financial_source_at": financial_at.isoformat(), "status": "ready" if active_realm else "unknown", "is_test": is_test}, utcnow())
             async with lock_session.begin():
                 await limits(lock_session)
                 for model, field, cutoff in ((AnalyticsEvent, AnalyticsEvent.at, now - timedelta(days=30)),
