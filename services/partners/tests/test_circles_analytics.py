@@ -203,6 +203,19 @@ async def test_collector_sql_deadline_cancels_work_and_preserves_previous_snapsh
         assert (await session.get(ReportSnapshot, "previous")).payload == {"data": 42}
 
 
+async def test_collector_limits_are_local_and_business_commits_keep_their_durability(app):
+    query = text("""SELECT current_setting('synchronous_commit'), current_setting('statement_timeout'),
+        current_setting('lock_timeout'), current_setting('idle_in_transaction_session_timeout'),
+        current_setting('max_parallel_workers_per_gather'), current_setting('work_mem')""")
+    async with app.state.sessions() as session:
+        original = tuple((await session.execute(query)).one())
+        await session.commit()
+        async with session.begin():
+            await collector.limits(session)
+            assert tuple((await session.execute(query)).one()) == ("off", "500ms", "50ms", "1s", "0", "4MB")
+        assert tuple((await session.execute(query)).one()) == original
+
+
 async def test_quality_missing_series_and_per_type_sample_counts():
     def response(request):
         query = request.url.params["query"]
@@ -248,6 +261,9 @@ async def test_collection_drains_batches_and_produces_only_sanitized_snapshots(a
         assert inactive["status"] == "unknown" and inactive["data"] is None
         assert inactive["coverage"]["reason"] == "inactive_realm"
         assert not inactive["coverage"]["period_complete"] and not inactive["coverage"]["comparison_complete"]
+        snapshots = [await analytics.snapshot(session, section, 7, True)
+                     for section in ("overview", "activation", "content", "quality")]
+        assert len({item["collected_at"] for item in snapshots}) == 1
 
 
 @pytest.mark.parametrize("action", ["start", "video", "reaction", "random"])

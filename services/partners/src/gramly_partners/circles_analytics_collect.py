@@ -7,7 +7,7 @@ from time import monotonic
 from zoneinfo import ZoneInfo
 
 import httpx
-from sqlalchemy import delete, distinct, func, select, text, tuple_
+from sqlalchemy import delete, distinct, func, select, text, tuple_, update
 from sqlalchemy.dialects.postgresql import insert
 
 from .circles_analytics import parse_time
@@ -34,11 +34,10 @@ logger = logging.getLogger(__name__)
 
 
 async def limits(session):
-    await session.execute(text("SET LOCAL statement_timeout='500ms'"))
-    await session.execute(text("SET LOCAL lock_timeout='50ms'"))
-    await session.execute(text("SET LOCAL idle_in_transaction_session_timeout='1s'"))
-    await session.execute(text("SET LOCAL max_parallel_workers_per_gather=0"))
-    await session.execute(text("SET LOCAL work_mem='4MB'"))
+    # Derived aggregates and their cursor commit atomically; source operations stay durable.
+    await session.execute(text("""SELECT set_config('synchronous_commit', 'off', true), set_config('statement_timeout', '500ms', true),
+        set_config('lock_timeout', '50ms', true), set_config('idle_in_transaction_session_timeout', '1s', true),
+        set_config('max_parallel_workers_per_gather', '0', true), set_config('work_mem', '4MB', true)"""))
 
 
 async def save(session, key, payload, now):
@@ -97,7 +96,6 @@ async def roll_events(session, now):
                 contents[key] = item
                 session.add(item)
             item.counts = {**item.counts, row.kind: item.counts.get(row.kind, 0) + 1}
-        row.processed_at = now
     openings = {}
     for row in rows:
         clip_id = row.data.get("clip_id")
@@ -108,6 +106,8 @@ async def roll_events(session, now):
                                                         is_test=row.is_test, author_id=author, category=category)
     if openings:
         await session.execute(insert(AnalyticsOpenDay).values(list(openings.values())).on_conflict_do_nothing())
+    await session.execute(update(AnalyticsEvent).where(AnalyticsEvent.id.in_([row.id for row in rows]))
+        .values(processed_at=now), execution_options={"synchronize_session": "fetch"})
     return len(rows)
 
 
@@ -468,12 +468,17 @@ async def collect(sessions, client, settings, *, now=None):
                     if not active_realm:
                         meta.update(state="unknown", period_complete=False, comparison_complete=False,
                                     tracking_since=None, reason="inactive_realm", writers=0, expected_writers=None)
-                    for section, values in {**data, "quality": quality if active_realm else None}.items():
-                        async with lock_session.begin():
-                            await limits(lock_session)
-                            await save(lock_session, f"circles:analytics:{int(is_test)}:{days}:{section}",
-                                {"data": values, "coverage": meta, "period_days": days, "source_at": now.isoformat(),
-                                 "financial_source_at": financial_at.isoformat(), "status": "ready" if active_realm else "unknown", "is_test": is_test}, utcnow())
+                    collected_at = utcnow()
+                    reports = [{"key": f"circles:analytics:{int(is_test)}:{days}:{section}", "parameters": {},
+                        "payload": {"data": values, "coverage": meta, "period_days": days, "source_at": now.isoformat(),
+                            "financial_source_at": financial_at.isoformat(), "status": "ready" if active_realm else "unknown", "is_test": is_test},
+                        "collected_at": collected_at, "retry_after": collected_at}
+                        for section, values in {**data, "quality": quality if active_realm else None}.items()]
+                    async with lock_session.begin():
+                        await limits(lock_session)
+                        statement = insert(ReportSnapshot).values(reports)
+                        await lock_session.execute(statement.on_conflict_do_update(index_elements=[ReportSnapshot.key],
+                            set_={"payload": statement.excluded.payload, "collected_at": statement.excluded.collected_at}))
             async with lock_session.begin():
                 await limits(lock_session)
                 for model, field, cutoff in ((AnalyticsEvent, AnalyticsEvent.at, now - timedelta(days=30)),
