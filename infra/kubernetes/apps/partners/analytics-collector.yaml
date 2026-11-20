@@ -17,7 +17,7 @@ spec:
           labels: {app.kubernetes.io/name: gramly-circles-analytics, app.kubernetes.io/part-of: gramly-partners}
         spec:
           restartPolicy: Never
-          preemptionPolicy: Never
+          priorityClassName: gramly-partners-background
           nodeSelector: {gramly.tech/partners-capacity: approved}
           automountServiceAccountToken: false
           imagePullSecrets: [{name: gramly-partners-dockerhub}]
