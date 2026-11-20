@@ -1,0 +1,365 @@
+import json
+import statistics
+from collections import deque
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from time import perf_counter
+from types import SimpleNamespace
+
+import httpx
+import pytest
+from sqlalchemy import event, func, select, text
+from sqlalchemy.exc import DBAPIError
+from sqlalchemy.ext.asyncio import AsyncSession
+from test_circles import catalog, context, tap
+from test_team import admin_headers
+
+from gramly_partners import circles_analytics as analytics
+from gramly_partners import circles_analytics_collect as collector
+from gramly_partners.auth import resource_permission
+from gramly_partners.circles_admin import router
+from gramly_partners.circles_analytics_models import (
+    AnalyticsDay,
+    AnalyticsEvent,
+    AnalyticsFinance,
+    AnalyticsFinanceChange,
+    AnalyticsFinanceTotal,
+    AnalyticsOpenDay,
+    AnalyticsPerson,
+)
+from gramly_partners.circles_models import ClipAccess, Customer, Order
+from gramly_partners.maintenance import ReportSnapshot
+from gramly_partners.models import IdempotencyRecord, utcnow
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture(autouse=True)
+def empty_buffer(monkeypatch):
+    monkeypatch.setattr(analytics, "queue", deque())
+    monkeypatch.setattr(analytics, "size", 0)
+    monkeypatch.setattr(analytics, "omitted", 0)
+
+
+async def test_events_are_post_commit_and_rollback_never_records_activity(app):
+    sessions, settings, keys = context(app)
+    settings.circles_analytics_enabled = settings.circles_direct_sales = True
+    async with sessions() as session:
+        await session.begin()
+        from gramly_partners.circles_bot import handle
+        payload = {"message": {"message_id": 1, "chat": {"id": 301, "type": "private"},
+                               "from": {"id": 301}, "text": "/start"}}
+        await handle(session, settings, keys, SimpleNamespace(created_at=utcnow(), id=71), payload)
+        assert not analytics.queue
+        await session.rollback()
+    assert not analytics.queue
+    await tap(sessions, settings, keys, 301)
+    assert {row[0]["kind"] for row in analytics.queue} == {"new", "active"}
+    async with sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(AnalyticsEvent)) == 0
+    await analytics.flush(sessions)
+    async with sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(AnalyticsEvent)) == 2
+
+
+async def test_deduplication_repeated_rollup_and_trial_source(app):
+    sessions, settings, keys = context(app)
+    settings.circles_analytics_enabled = settings.circles_direct_sales = True
+    clip, _, _, _ = await catalog(sessions)
+    await tap(sessions, settings, keys, 301)
+    await tap(sessions, settings, keys, 301, f"clip:{clip}")
+    await tap(sessions, settings, keys, 301, f"clip:{clip}")
+    original = list(analytics.queue)
+    analytics.queue.extend(original)
+    analytics.size *= 2
+    await analytics.flush(sessions)
+    async with sessions() as session, session.begin():
+        assert await collector.roll_events(session, utcnow()) == len(original)
+    async with sessions() as session, session.begin():
+        assert await collector.roll_events(session, utcnow()) == 0
+        person = await session.scalar(select(AnalyticsPerson))
+        days = list(await session.scalars(select(AnalyticsDay)))
+        assert person.first_seen is not None
+        assert sum(r.counts.get("trial", 0) for r in days) == 1
+        assert await session.scalar(select(func.count()).select_from(AnalyticsOpenDay)) == 1
+        assert sum(r.counts.get("view", 0) for r in days) == 2
+        assert await session.scalar(select(Customer.trial_remaining)) == 1
+
+
+async def test_buffer_is_bounded_without_any_database_or_network_work():
+    session = SimpleNamespace(info={"circles_analytics_enabled": True})
+    user = SimpleNamespace(id=1, is_test=False)
+    for i in range(5002):
+        analytics.stage(session, user, "active", key=str(i), secret="never persisted")
+    analytics.committed(SimpleNamespace(info=session.info, in_nested_transaction=lambda: False))
+    assert len(analytics.queue) == 5000
+    assert analytics.omitted == 2 and analytics.size < 4 * 1024 * 1024
+    assert all(row["data"] == {} for row, _ in analytics.queue)
+
+
+async def test_financial_journal_tracks_late_payment_refund_and_manual_grant_exactly_once(app):
+    sessions, settings, keys = context(app)
+    _, _, pack, _ = await catalog(sessions)
+    await tap(sessions, settings, keys, 301)
+    now = utcnow()
+    async with sessions() as session, session.begin():
+        user = await session.scalar(select(Customer))
+        order = Order(id="analytics-order", customer_id=user.id, pack_id=pack, kind="views", units=10,
+                      provider="crypto_pay", price_cents=750, is_test=True, status="queued", expires_at=now+timedelta(hours=1))
+        session.add(order)
+        user_id = user.id
+    async with sessions() as session, session.begin():
+        order = await session.get(Order, "analytics-order")
+        order.status, order.paid_at = "paid", now
+    async with sessions() as session, session.begin():
+        session.add(IdempotencyRecord(scope=f"circles:grant:test:{user_id}", key="opaque-key", request_hash="x",
+                                     response={"units": 17, "reason": "not copied", "actor": "not copied"}))
+    for _ in range(2):
+        async with sessions() as session, session.begin():
+            await collector.roll_finance(session, now)
+    async with sessions() as session, session.begin():
+        facts = list(await session.scalars(select(AnalyticsFinance)))
+        assert len(facts) == 2
+        assert sum(r.usd_cents for r in facts) == 750
+        assert next(r for r in facts if r.provider == "manual_sbp").units == 17
+        assert await session.scalar(select(func.count()).select_from(AnalyticsFinanceChange)) == 0
+        (await session.get(Order, "analytics-order")).status = "refunded"
+    async with sessions() as session, session.begin():
+        await collector.roll_finance(session, now)
+    async with sessions() as session:
+        data = await collector.product_data(session, 7, True, utcnow())
+        assert data["overview"]["usd_cents"] == 0
+        assert data["overview"]["refund_usd_cents"] == 750
+        assert data["overview"]["manual_views"] == 17
+        total = await session.scalar(select(AnalyticsFinanceTotal))
+        assert total.paid == total.usd_cents == total.stars == total.review == 0
+
+
+async def test_moscow_cohorts_maturity_and_live_test_separation(app):
+    sessions = app.state.sessions
+    now = datetime(2026, 11, 20, 10, tzinfo=UTC)
+    # 22:30 UTC is already the next calendar day in Moscow.
+    joined = datetime(2026, 11, 11, 22, 30, tzinfo=UTC)
+    async with sessions() as session, session.begin():
+        session.add_all([AnalyticsEvent(id="new", at=joined, customer_id=11, is_test=False, kind="new", data={}),
+            AnalyticsEvent(id="return", at=joined+timedelta(days=1), customer_id=11, is_test=False, kind="active", data={}),
+            AnalyticsEvent(id="test", at=joined, customer_id=12, is_test=True, kind="new", data={})])
+    async with sessions() as session, session.begin():
+        await collector.roll_events(session, now)
+    async with sessions() as session:
+        data = await collector.product_data(session, 30, False, now)
+        cohort = data["content"]["cohorts"][0]
+        assert cohort["date"] == "2026-11-12" and cohort["users"] == 1
+        assert cohort["d1"]["percent"] == 100 and cohort["d7"]["percent"] == 0
+        assert cohort["d30"] is None
+        assert data["overview"]["new"] == 1
+
+
+async def test_snapshot_http_is_permissioned_and_never_collects(app, client):
+    app.include_router(router)
+    assert resource_permission("circles/analytics/overview", "GET") == "analytics.view"
+    assert (await client.get("/api/admin/v1/partners/circles/analytics/overview")).status_code == 403
+    sessions = app.state.sessions
+    now = utcnow()
+    async with sessions() as session, session.begin():
+        await collector.save(session, "circles:analytics:0:7:overview", {"data": {"active": 3}, "coverage": {"state": "partial"}}, now)
+    statements = []
+    engine = sessions.kw["bind"].sync_engine
+    def track(_c, _cursor, statement, _params, _context, _many):
+        statements.append(statement.lower())
+    event.listen(engine, "before_cursor_execute", track)
+    try:
+        response = await client.get("/api/admin/v1/partners/circles/analytics/overview?days=7", headers=admin_headers())
+        assert response.status_code == 200 and response.json()["data"] == {"active": 3}
+        assert not any("circles_order" in sql or "circles_analytics_event" in sql for sql in statements)
+        assert (await client.get("/api/admin/v1/partners/circles/analytics/overview?days=999", headers=admin_headers())).status_code == 422
+    finally:
+        event.remove(engine, "before_cursor_execute", track)
+
+
+async def test_pressure_failure_skips_collection_without_opening_database(app, monkeypatch):
+    settings = app.state.settings
+    settings.circles_analytics_enabled = True
+    async def busy(*_):
+        return True
+    from gramly_partners import worker
+    monkeypatch.setattr(worker, "hello_busy", busy)
+    def forbidden():
+        raise AssertionError("A pressure failure must not contact PostgreSQL")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda r: httpx.Response(503))) as client:
+        assert not await collector.collect(forbidden, client, settings)
+
+
+async def test_collector_sql_deadline_cancels_work_and_preserves_previous_snapshot(app):
+    sessions = app.state.sessions
+    now = utcnow()
+    async with sessions() as session, session.begin():
+        await collector.save(session, "previous", {"data": 42}, now)
+    with pytest.raises(DBAPIError):
+        async with sessions() as session, session.begin():
+            await collector.limits(session)
+            await session.execute(text("SELECT pg_sleep(0.7)"))
+    async with sessions() as session:
+        assert (await session.get(ReportSnapshot, "previous")).payload == {"data": 42}
+
+
+async def test_quality_missing_series_and_per_type_sample_counts():
+    def response(request):
+        query = request.url.params["query"]
+        assert 'path="warm"' in query and 'path="cold"' in query
+        return httpx.Response(200, json={"status": "success", "data": {"result": [
+            {"metric": {"analytics_metric": "video_p95"}, "value": [1, "NaN"]}]}})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as client:
+        result = await collector.quality_data(client, utcnow())
+    assert result["values"]["video_p95"] is None and not result["sample_sufficient"]
+
+
+async def test_partial_coverage_never_claims_a_complete_period(app):
+    async with app.state.sessions() as session, session.begin():
+        result = await collector.coverage(session, utcnow())
+        assert result["state"] == "partial" and result["writers"] == 0 and result["holes"]
+
+
+async def test_collection_drains_batches_and_produces_only_sanitized_snapshots(app, monkeypatch):
+    sessions, settings, keys = context(app)
+    settings.circles_analytics_enabled = True
+    await tap(sessions, settings, keys, 301)
+    await analytics.flush(sessions)
+    from gramly_partners import worker
+    async def healthy(*_):
+        return False
+    monkeypatch.setattr(worker, "hello_busy", healthy)
+    def response(request):
+        if "partners_hello_paused" in request.url.params["query"]:
+            return httpx.Response(200, json={"status": "success", "data": {"result": [{"value": [1,"0"]}]}})
+        return httpx.Response(200, json={"status": "success", "data": {"result": []}})
+    async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as client:
+        assert await collector.collect(sessions, client, settings)
+    async with sessions() as session:
+        result = await analytics.snapshot(session, "overview", 7, True)
+        assert result["data"]["new"] == 1
+        assert result["coverage"]["state"] == "partial"
+        assert "username" not in json.dumps(result) and "telegram_id" not in json.dumps(result)
+
+
+@pytest.mark.parametrize("action", ["start", "video", "reaction", "random"])
+async def test_same_action_load_with_analytics_on_and_off(app, action):
+    sessions, settings, keys = context(app)
+    settings.circles_direct_sales = True
+    settings.circles_random_enabled = True
+    clip, _, _, _ = await catalog(sessions)
+    await tap(sessions, settings, keys, 301)
+    if action == "reaction":
+        await tap(sessions, settings, keys, 301, f"clip:{clip}")
+    if action == "random":
+        async with sessions() as session, session.begin():
+            (await session.scalar(select(Customer))).views = 1000
+    route = {"start": None, "video": f"clip:{clip}", "reaction": f"like:{clip}", "random": "random"}[action]
+    timings = {False: [], True: []}
+    for i in range(1040):
+        enabled = bool(i % 2)
+        settings.circles_analytics_enabled = enabled
+        started = perf_counter()
+        await tap(sessions, settings, keys, 301, route)
+        if i >= 40:
+            timings[enabled].append((perf_counter() - started) * 1000)
+    summary = {str(key): {"samples": len(values), "p50_ms": statistics.median(values),
+                         "p95_ms": statistics.quantiles(values, n=100)[94]} for key, values in timings.items()}
+    summary["p95_ratio"] = summary["True"]["p95_ms"] / summary["False"]["p95_ms"]
+    summary["main_pool_size"] = sessions.kw["bind"].pool.size()
+    summary["overflow"] = max(0, sessions.kw["bind"].pool.overflow())
+    report = Path(__file__).resolve().parents[3] / f"output/circles-analytics-admin-20261120/load-{action}.json"
+    report.parent.mkdir(parents=True, exist_ok=True)
+    report.write_text(json.dumps(summary, indent=2))
+    assert summary["p95_ratio"] <= 1.10, summary
+    await analytics.flush(sessions)
+    async with sessions() as session, session.begin():
+        assert await collector.roll_events(session, utcnow()) == 500
+    async with sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(AnalyticsEvent).where(AnalyticsEvent.processed_at.is_(None))) == 0
+
+
+async def test_storage_limit_drops_only_behavior_and_keeps_the_bot_balance(app, monkeypatch):
+    sessions, settings, keys = context(app)
+    settings.circles_analytics_enabled = True
+    await tap(sessions, settings, keys, 301)
+    previous = AsyncSession.scalar
+    async def capacity(session, statement, *args, **kwargs):
+        if "n_live_tup" in str(statement):
+            return 1_000_000
+        return await previous(session, statement, *args, **kwargs)
+    monkeypatch.setattr(AsyncSession, "scalar", capacity)
+    await analytics.flush(sessions)
+    assert not analytics.queue and analytics.omitted == 2
+    async with sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(AnalyticsEvent)) == 0
+        assert await session.scalar(select(Customer.views)) == 0
+        writer = await session.get(ReportSnapshot, "circles:writer:"+analytics.BOOT)
+        assert writer.payload["storage_limited"] and writer.payload["dropped"] == 2
+
+
+async def test_nested_savepoint_does_not_publish_an_uncommitted_action(app):
+    sessions = app.state.sessions
+    async with sessions() as session:
+        await session.begin()
+        session.info["circles_analytics_enabled"] = True
+        analytics.stage(session, SimpleNamespace(id=7, is_test=False), "active")
+        async with session.begin_nested():
+            await session.execute(text("SELECT 1"))
+        assert not analytics.queue
+        await session.rollback()
+    assert not analytics.queue
+
+
+async def test_stale_callbacks_do_not_record_activity(app):
+    sessions, settings, keys = context(app)
+    settings.circles_analytics_enabled = True
+    await tap(sessions, settings, keys, 301)
+    async with sessions() as session, session.begin():
+        user = await session.scalar(select(Customer))
+        user.screen = {"message_id": 77,"version":"current","pending":{}}
+    count = len(analytics.queue)
+    await tap(sessions, settings, keys, 301, "shop:views:0~old", message_id=77)
+    assert len(analytics.queue) == count
+
+
+async def test_report_budget_never_returns_a_silently_truncated_result(app):
+    async with app.state.sessions() as session:
+        with pytest.raises(ValueError, match="working_set_limit"):
+            await collector.report_rows(session, select(AnalyticsPerson), [50_001])
+
+
+async def test_prepaid_access_and_repeated_days_have_one_unique_open_per_period(app):
+    sessions, settings, keys = context(app)
+    settings.circles_analytics_enabled = settings.circles_direct_sales = True
+    clip, _, _, _ = await catalog(sessions)
+    await tap(sessions, settings, keys, 301)
+    async with sessions() as session, session.begin():
+        user = await session.scalar(select(Customer))
+        user_id = user.id
+        session.add(ClipAccess(customer_id=user.id, clip_id=clip))
+    for _ in range(2):
+        await tap(sessions, settings, keys, 301, f"clip:{clip}")
+    await analytics.flush(sessions)
+    async with sessions() as session, session.begin():
+        await collector.roll_events(session, utcnow())
+        session.add(AnalyticsEvent(id="earlier-day", at=utcnow()-timedelta(days=1), customer_id=user_id,
+                                   is_test=True, kind="view", data={"clip_id":clip}))
+    async with sessions() as session, session.begin():
+        await collector.roll_events(session, utcnow())
+    async with sessions() as session:
+        data = await collector.product_data(session, 7, True, utcnow())
+        assert data["content"]["clips"][0]["open"] == 1
+        assert await session.scalar(select(func.count()).select_from(AnalyticsOpenDay)) == 2
+        assert await session.scalar(select(Customer.trial_remaining)) == 2
+
+
+async def test_first_report_with_dropped_events_is_never_complete(app):
+    now = utcnow()
+    async with app.state.sessions() as session, session.begin():
+        for boot, dropped in (("a",3),("b",0)):
+            session.add(ReportSnapshot(key="circles:writer:"+boot, parameters={}, collected_at=now,
+                payload={"started_at":(now-timedelta(hours=1)).isoformat(),"dropped":dropped}))
+    async with app.state.sessions() as session, session.begin():
+        state = await collector.coverage(session, now)
+        assert state["writers"] == 2 and state["state"] == "partial" and state["holes"]

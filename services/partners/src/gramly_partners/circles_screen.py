@@ -31,6 +31,8 @@ def enqueue_screen(session, keyring, chat_id, method, payload):
     metadata = {"customer_id": request["customer"].id, "version": version, "send_method": method,
                 "force_send": request["force_send"], "inline_only": True,
                 "started_at": session.info.get("owner_operation_started_at")}
+    if request.get("random_operation"):
+        metadata["random_operation"] = request["random_operation"]
     row = Outbox(chat_id=chat_id, method=method,
                  payload_ciphertext=keyring.encrypt(json.dumps({**payload, "_circles_screen": metadata})))
     session.add(row)

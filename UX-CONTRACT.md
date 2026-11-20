@@ -228,3 +228,10 @@ Staging is not an active product contour. Its workloads default to zero, schedul
 - Every checkout starts with a payment-method choice, then shows only that method's available prices. Stars and Crypto Pay are independent gates; missing prices are hidden. SBP opens support with the selected product and configured ruble price without creating an order or granting access.
 - Existing invoices retain their original currency, price and purchase snapshot. Changing the method never cancels or reprices an active invoice. Replayed payment events and clicks cannot grant twice.
 - Transactional receipt buttons open a fresh interactive screen below the receipt when the previous control message is elsewhere. Receipts remain separate from navigation.
+
+## Circles analytics
+
+- Analytics is a staff-only `analytics.view` capability with independent live/test snapshots and Moscow calendar periods. HTTP reads never start aggregation. Period and analytics screen stay in the URL; hidden tabs do not poll.
+- Behavior events are best effort after business commit. Explicit gaps, source clocks, collection clocks and cohort maturity remain visible. Missing observations are unknown; incomplete windows never confirm conversion or retention. A full comparison period is required for previous-period deltas.
+- Accepted display requests, unique user/clip pairs, delivered Telegram messages, prepaid access and device playback are different concepts. Random-result delivery is tied to its operation, not later history replays. No client playback claim is made.
+- Payment summaries are cached incremental facts from authoritative orders and manual-grant receipts, with immutable currencies and idempotent corrections. Partial reconciliation hides monetary totals; cached old totals are dated. Purchase rows remain current. Sources: circles_analytics_collect.py, circles_admin.py and docs/implementation/circles-analytics-20261120.md.

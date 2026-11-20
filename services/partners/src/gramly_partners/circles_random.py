@@ -53,12 +53,16 @@ async def open_random(session, settings, keyring, user, ticket=None):
                    note="Для случайного кружка нужен 1 просмотр с баланса. После пополнения вернитесь к подтверждению.")
         return
     if not ticket:
+        from .circles_analytics import stage
+        stage(session, user, "random_confirm")
         nonce = uuid4().hex
         user.screen = {**user.screen, "random_confirm": nonce, "random_return": False}
         send(session, keyring, user.telegram_id, "Открыть случайный кружок за 1 просмотр?",
              [[("Крутить за 1 просмотр", f"spin:{nonce}", "random", "success")], [("Отмена", "randomcancel")]])
         return
     user.views -= 1
+    from .circles_analytics import stage
+    stage(session, user, "spin", key="spin:" + ticket, clip_id=clip.id, author_id=clip.author_id)
     user.qualified_at = user.qualified_at or utcnow()
     user.screen = {**user.screen, "random_confirm": None, "random_return": False, "random_clip": clip.id}
     session.add(ClipAccess(customer_id=user.id, clip_id=clip.id))
@@ -105,7 +109,8 @@ async def tick(sessions, settings, keyring):
                 spin.text_outbox_id, spin.stage = text.id, "text"
             elif spin.stage == "text":
                 from .circles_bot import view
-                request = {"customer": user, "settings": settings, "force_send": True}
+                request = {"customer": user, "settings": settings, "force_send": True, "random_operation": spin.id}
+                session.info["circles_analytics_enabled"] = settings.circles_analytics_enabled
                 session.info["circles_screen"] = request
                 try:
                     await view(session, keyring, user, spin.clip_id, direct=settings.circles_direct_sales,

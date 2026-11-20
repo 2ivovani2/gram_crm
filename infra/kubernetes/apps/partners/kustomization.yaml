@@ -8,6 +8,7 @@ resources:
   - network-policy.yaml
   - routes.yaml
   - monitoring.yaml
+  - analytics-collector.yaml
   - s3-tls.yaml
   - s3-workloads.yaml
   - s3-network-policy.yaml

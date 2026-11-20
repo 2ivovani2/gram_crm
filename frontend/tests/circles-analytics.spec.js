@@ -1,0 +1,105 @@
+import {test,expect} from "@playwright/test";
+const origin=process.env.WELCOME_CATALOG_TEST_URL;
+test.skip(!origin,"Local Welcome server required");
+const now=new Date().toISOString();
+const snapshot=(section)=>({status:"ready",collected_at:now,source_at:now,coverage:{state:"complete",financial_state:"complete",
+  tracking_since:"2026-01-01T00:00:00Z",holes:[]},data:section==="overview"?{new:120,active:210,first_delivery:90,trial_views:180,
+    first_payers:24,repeat_payers:6,usd_cents:7500,stars:700,manual_grants:2,manual_views:30,
+    previous:{new:100,active:180},retention:{d1:{numerator:50,denominator:100,percent:50}},
+    series:[{date:"2026-11-19",delivery:50,trial:20},{date:"2026-11-20",delivery:70,trial:30}]}:
+  section==="activation"?{activation:[{key:"new",users:100},{key:"delivery",users:70},{key:"trial_exhausted",users:50}],
+    checkout:[{key:"shop",users:50},{key:"method",users:40},{key:"invoice",users:30},{key:"paid",users:20}],method_shown:{stars:30,crypto:20,sbp:10},by_provider:[],by_product:[]}:
+  section==="content"?{cohorts:[{date:"2026-11-10",users:10,d1:{numerator:5,denominator:10,percent:50},d7:null,d30:null}],
+    totals:{spin:4,random_confirm:8,random_delivery:4,empty:2},clips:[{id:7,delivery:8,open:4,like:2}],authors:[],categories:[],random_users:3,repeat_random_users:1}:
+    {values:{callback_p95:0.3,callback_samples:50,video_p95:2,video_samples:2,responses:52,errors:0,cache_hits:20,queue_age:0}}});
+
+async function setup(page,{failure=false,partial=false,permissions=["analytics.view","content.view","content.edit","pricing.manage"]}={}) {
+  await page.emulateMedia({reducedMotion:"reduce"});
+  const reads=[];
+  let failed=failure;
+  await page.route("https://fonts.googleapis.com/**",r=>r.fulfill({contentType:"text/css",body:""}));
+  await page.route("**/api/admin/v1/**",async route=>{
+    const url=new URL(route.request().url());
+    const path=url.pathname.replace("/api/admin/v1/partners","");
+    if(path==="/session")return route.fulfill({json:{username:"operator",permissions,is_super_admin:false,ledger_mode:"live",circles_enabled:true}});
+    if(path.startsWith("/circles/analytics/")){
+      reads.push(url.search);
+      if(failed)return route.fulfill({status:503,json:{detail:"Снимок временно недоступен"}});
+      const data=snapshot(path.split("/").at(-1));
+      if(partial)data.coverage={state:"partial",financial_state:"partial",tracking_since:now,holes:[{since:now,until:now}]};
+      return route.fulfill({json:data});
+    }
+    if(path==="/circles/categories")return route.fulfill({json:{items:[{id:"female",name:"Женская"}]}});
+    return route.fulfill({json:{items:[],page:1,has_more:false}});
+  });
+  return {reads,recover:()=>{failed=false;}};
+}
+
+for(const width of [390,430,1440])test(`analytics filters, truthful metrics and layout ${width}`,async({page})=>{
+  await page.setViewportSize({width,height:1000});
+  const {reads}=await setup(page);
+  await page.goto(`${origin}/admin.html?section=GramlyPartners&circles_tab=${encodeURIComponent("Аналитика")}`);
+  await expect(page.getByRole("heading",{name:"От первого кружка до возвращения"})).toBeVisible();
+  await expect(page.getByText("Покрытие периода подтверждено")).toBeVisible();
+  await expect(page.getByText("120",{exact:true})).toBeVisible();
+  await page.screenshot({path:`output/circles-analytics-admin-20261120/overview-${width}.png`,fullPage:true});
+  await page.getByRole("radiogroup",{name:"Период аналитики"}).getByRole("radio",{name:"7 дней"}).focus();
+  await page.keyboard.press("ArrowRight");
+  await expect(page.getByRole("radio",{name:"30 дней"})).toBeFocused();
+  await expect(page).toHaveURL(/circles_period=30/);
+  const tabs=page.getByRole("group",{name:"Экран аналитики"});
+  await tabs.getByRole("button",{name:"Активация и оплата",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"Первые 24 часа",exact:true})).toBeVisible();
+  await tabs.getByRole("button",{name:"Удержание и контент",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"Возвращаемость по когортам"})).toBeVisible();
+  await tabs.getByRole("button",{name:"Качество работы",exact:true}).click();
+  const video=page.locator(".studio-metric").filter({hasText:"Видео · p95"});
+  await expect(video.locator("strong")).toHaveText("—");
+  await expect(page.locator(".studio-metric").filter({hasText:"Кнопки · p95"}).locator("strong")).toHaveText("300 мс");
+  await page.getByRole("combobox",{name:"Учёт",exact:true}).selectOption("true");
+  await expect.poll(()=>reads.at(-1)).toContain("is_test=true");
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  await page.screenshot({path:`output/circles-analytics-admin-20261120/analytics-${width}.png`,fullPage:true});
+});
+
+test("snapshot failures retry in place and partial coverage hides conversion claims",async({page})=>{
+  const {recover}=await setup(page,{failure:true,partial:true});
+  await page.goto(`${origin}/admin.html?section=GramlyPartners&circles_tab=${encodeURIComponent("Аналитика")}&circles_analytics=activation`);
+  await expect(page.getByText("Снимок временно недоступен")).toBeVisible();
+  recover();
+  await page.getByRole("button",{name:"Повторить загрузку",exact:true}).click();
+  await expect(page.getByRole("heading",{name:"Первые 24 часа",exact:true})).toBeVisible();
+  await expect(page.getByText("В периоде есть пропуски; конверсии не подтверждены.",{exact:false})).toBeVisible();
+  await expect(page.getByText("Конверсия пока не подтверждена").first()).toBeVisible();
+  await expect(page.getByText(/% от первой ступени/)).toHaveCount(0);
+});
+
+test("analytics permission gates navigation without requesting snapshots",async({page})=>{
+  const {reads}=await setup(page,{permissions:["content.view"]});
+  await page.goto(`${origin}/admin.html?section=GramlyPartners`);
+  await expect(page.getByRole("navigation",{name:"Разделы магазина"})).toBeVisible();
+  await expect(page.getByRole("navigation",{name:"Разделы магазина"}).getByRole("button",{name:"Аналитика",exact:true})).toHaveCount(0);
+  expect(reads).toHaveLength(0);
+});
+
+test("background tabs do not poll snapshots",async({page})=>{
+  await page.clock.install();
+  const {reads}=await setup(page);
+  await page.goto(`${origin}/admin.html?section=GramlyPartners&circles_tab=${encodeURIComponent("Аналитика")}`);
+  await expect(page.getByText("Покрытие периода подтверждено")).toBeVisible();
+  await page.evaluate(()=>Object.defineProperty(document,"hidden",{configurable:true,get:()=>true}));
+  const before=reads.length;
+  await page.clock.fastForward(900001);
+  expect(reads).toHaveLength(before);
+  await page.evaluate(()=>{Object.defineProperty(document,"hidden",{configurable:true,get:()=>false});document.dispatchEvent(new Event("visibilitychange"));});
+  await expect.poll(()=>reads.length).toBe(before+1);
+});
+
+test("missing first snapshot is unknown and never a zero-filled dashboard",async({page})=>{
+  await setup(page);
+  await page.route("**/api/admin/v1/partners/circles/analytics/**",route=>route.fulfill({json:{status:"unknown",data:null,collected_at:null,coverage:{state:"unknown"}}}));
+  await page.goto(`${origin}/admin.html?section=GramlyPartners&circles_tab=${encodeURIComponent("Аналитика")}`);
+  await expect(page.getByText("Сбор работает отдельно от бота. Здесь появится первый готовый снимок.")).toBeVisible();
+  await expect(page.locator(".circles-kpi-grid .studio-metric")).toHaveCount(0);
+  await expect(page.getByText("Покрытие периода подтверждено")).toHaveCount(0);
+});

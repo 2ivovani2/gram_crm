@@ -5,11 +5,13 @@ import { useUrlState } from "./url-state";
 import { Confirm, Empty, ErrorNotice, Loading, useMutation, useResource } from "./partners/shared";
 import { CircleEmoji, CircleSpan, CirclesRichField, richForm } from "./circles-rich-field";
 import "./admin-circles.css";
+const CirclesAnalytics = React.lazy(() => import("./circles-analytics"));
 
 type RecordRow = Record<string, unknown> & { id: number | string };
 type PageData = { items: RecordRow[]; page: number; has_more: boolean };
 type PurchaseData = PageData & {
-  paid: number; revenue_usd: string; revenue_stars?: number; review: number;
+  paid: number|null; revenue_usd: string|null; revenue_stars?: number|null; review: number|null;
+  summary_state?:string; collected_at?:string|null; stale?:boolean;
   popular: { kind: string; units: number; orders: number; revenue_usd: string }[];
 };
 type Guard = (go: () => void) => void;
@@ -18,7 +20,7 @@ const ledgerReads = { refresh: "focus" } as const;
 type ItemType = "clips" | "authors" | "packs" | "tasks";
 const tabs = [
   ["Пользователи", "analytics.view"], ["Покупки", "analytics.view"],
-  ["Кружки", "content.view"], ["Тарифы", "pricing.manage"], ["Уведомления", "content.view"],
+  ["Кружки", "content.view"], ["Тарифы", "pricing.manage"], ["Уведомления", "content.view"], ["Аналитика", "analytics.view"],
 ] as const;
 const labels = {
   clips: ["Кружки", "кружок"], authors: ["Анкеты авторов", "анкету"],
@@ -204,10 +206,12 @@ function Purchases({ isTest }: { isTest: boolean }) {
   const data = res.data;
   return <section>
     {data && <>
+      {data.summary_state && <p role="status">{data.summary_state!=="complete"?"Финансовая сводка ещё сверяется. ":data.stale?"Показан предыдущий снимок. ":""}
+        {data.collected_at?`Сводка на ${date(data.collected_at)} (Москва). `:"Первый снимок ещё не готов. "}Список операций актуальный.</p>}
       <dl className="partners-stats">
-        <div><dt>Успешные оплаты</dt><dd>{data.paid}</dd></div>
-        <div><dt>Выручка</dt><dd>{data.revenue_usd} USD{Boolean(data.revenue_stars) && ` · ${data.revenue_stars} Stars`}</dd></div>
-        <div><dt>На сверке</dt><dd>{data.review}</dd></div>
+        <div><dt>Успешные оплаты</dt><dd>{data.summary_state&&data.summary_state!=="complete"?"—":data.paid??"—"}</dd></div>
+        <div><dt>Выручка</dt><dd>{data.summary_state&&data.summary_state!=="complete"?"—":data.revenue_usd??"—"} USD{Boolean(data.revenue_stars) && ` · ${data.revenue_stars} Stars`}</dd></div>
+        <div><dt>На сверке</dt><dd>{data.summary_state&&data.summary_state!=="complete"?"—":data.review??"—"}</dd></div>
       </dl>
       {!!data.popular.length && <details><summary>Популярные пакеты</summary><ul>
         {data.popular.map(pack => <li key={`${pack.kind}-${pack.units}`}>
@@ -764,11 +768,11 @@ export default function AdminCircles({ access, onLeaveGuard }: {
   const tab = available.find(([name]) => name === selected)?.[0] ?? available[0]?.[0];
   if (!tab) return <Empty>У вашей учётной записи нет доступа к разделам магазина.</Empty>;
   return <section className="partners-admin circles-admin" data-product="partners" aria-label="Кружочки">
-    <h2>Кружочки</h2>
+    <header className="circles-product-header"><p>Контент, пользователи и рост</p><span className="circles-product-badge">{isTest?"Тестовый учёт":"Реальный учёт"}</span></header>
     <nav className="partners-admin-nav" aria-label="Разделы магазина">{available.map(([name]) =>
       <Button key={name} variant="ghost" aria-current={tab === name ? "page" : undefined}
         onClick={() => guard(() => select(name))}>{name}</Button>)}</nav>
-    {(tab === "Пользователи" || tab === "Покупки") && <label>Учёт
+    {(tab === "Пользователи" || tab === "Покупки" || tab === "Аналитика") && <label>Учёт
       <select value={String(isTest)} onChange={event => {
         const next = event.target.value === "true"; guard(() => setTest(next));
       }}>
@@ -776,6 +780,7 @@ export default function AdminCircles({ access, onLeaveGuard }: {
       </select></label>}
     {tab === "Пользователи" && <Customers key={String(isTest)} isTest={isTest} canGrant={allowed(access, "access.manage")} guard={guard} changed={setDirty} />}
     {tab === "Покупки" && <Purchases key={String(isTest)} isTest={isTest} />}
+    {tab === "Аналитика" && <React.Suspense fallback={<Loading/>}><CirclesAnalytics key={String(isTest)} isTest={isTest}/></React.Suspense>}
     {tab === "Кружки" && <>
       <nav className="partners-actions" aria-label="Управление каталогом">
         {(["clips", "authors"] as const).map(value =>

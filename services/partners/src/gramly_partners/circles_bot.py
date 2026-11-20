@@ -86,12 +86,15 @@ async def customer(session, actor, is_test, at, ref, *, direct=False, interval=4
     if ref.startswith("ref_") and (inviter_id := number(ref[4:])):
         inviter = await session.scalar(select(Customer.id).where(Customer.id == inviter_id,
             Customer.is_test == is_test, Customer.telegram_id != ident))
-    await session.execute(insert(Customer).values(telegram_id=ident, is_test=is_test,
+    created = await session.scalar(insert(Customer).values(telegram_id=ident, is_test=is_test,
         inviter_id=inviter, last_activity_at=at, opted_in=direct, trial_remaining=2 if direct else 0,
         screen={"reply_keyboard_removed": True}).on_conflict_do_nothing(
-        index_elements=[Customer.telegram_id, Customer.is_test]))
+        index_elements=[Customer.telegram_id, Customer.is_test]).returning(Customer.id))
     user = (await session.scalars(select(Customer).where(Customer.telegram_id == ident,
         Customer.is_test == is_test).with_for_update())).one()
+    if created is not None:
+        from .circles_analytics import stage
+        stage(session, user, "new", at=at)
     if at >= user.last_activity_at:
         user.last_activity_at = at
         user.delivery_blocked = False
@@ -149,6 +152,8 @@ async def shop(session, keyring, user, kind, page=0, note="", *, direct=False, s
     if note:
         text += f"\n{escape(note)}"
     if direct and method is None:
+        from .circles_analytics import stage
+        stage(session, user, "shop")
         counts = (await session.execute(select(func.count(Pack.stars_price), func.count(Pack.price_cents))
             .where(Pack.published, Pack.kind == kind))).one()
         rows = method_rows(session, kind, 0, {"stars": counts[0], "crypto": counts[1]})
@@ -164,6 +169,11 @@ async def shop(session, keyring, user, kind, page=0, note="", *, direct=False, s
             return
     query = select(Pack, price).where(Pack.published, Pack.kind == kind, price.is_not(None))
     packs = list(await session.execute(query.order_by(Pack.units).offset(page * PAGE).limit(PAGE + 1)))
+    if direct and (packs or method == "sbp"):
+        from .circles_analytics import stage
+        stage(session, user, "method", method=method)
+        if method == "sbp":
+            stage(session, user, "support")
     offers, rows = [], []
     for pack, amount in packs[:PAGE]:
         label = f"{pack.units} {KINDS[kind]}"
@@ -214,12 +224,18 @@ async def view(session, keyring, user, clip_id=None, *, author_id=None, direct=F
         query = query.order_by(Clip.sort_order, Clip.id)
     clip = await session.scalar(query.limit(1))
     if not clip:
+        from .circles_analytics import stage
+        stage(session, user, "empty")
         send(session, keyring, user.telegram_id, "Новых кружков по этому фильтру пока нет.",
              [[("История просмотров", "history:0")]])
         return
     if not access:
         if direct and user.trial_remaining:
             user.trial_remaining -= 1
+            from .circles_analytics import stage
+            stage(session, user, "trial", clip_id=clip.id)
+            if user.trial_remaining == 0:
+                stage(session, user, "trial_exhausted")
         elif user.views:
             user.views -= 1
         else:
@@ -230,6 +246,8 @@ async def view(session, keyring, user, clip_id=None, *, author_id=None, direct=F
         access = ClipAccess(customer_id=user.id, clip_id=clip.id)
         session.add(access)
         await session.flush()
+    from .circles_analytics import stage
+    stage(session, user, "view", clip_id=clip.id, author_id=clip.author_id)
     enqueue_screen(session, keyring, user.telegram_id, "sendVideoNote", {
         "chat_id": user.telegram_id, "circles_clip_id": clip.id, "customer_id": user.id,
         "reply_markup": await clip_markup(session, user, clip, access.reaction, direct=direct),
@@ -338,6 +356,8 @@ async def show_offer(session, keyring, user, kind, ident, *, note="", page=0, st
         if not offer:
             send(session, keyring, user.telegram_id, "Покупка пока недоступна.", rows)
             return
+        from .circles_analytics import stage
+        stage(session, user, "shop")
         choices = method_rows(session, kind, ident, {
             "stars": product.stars_price or (active.stars_amount if active and active.provider == "telegram_stars" else None),
             "crypto": product.price_cents or (active.price_cents if active and active.provider == "crypto_pay" else None)})
@@ -352,6 +372,9 @@ async def show_offer(session, keyring, user, kind, ident, *, note="", page=0, st
         if not offer:
             send(session, keyring, user.telegram_id, "Покупка пока недоступна.", rows)
             return
+        from .circles_analytics import stage
+        stage(session, user, "method", method="sbp")
+        stage(session, user, "support")
         amount = product.rub_price_cents
         quote = f"{usd(amount)} ₽" if amount else "Стоимость уточнит поддержка"
         support_title = public_copy(author.name) + (f", кружок №{ident}" if clip else "")
@@ -375,6 +398,8 @@ async def show_offer(session, keyring, user, kind, ident, *, note="", page=0, st
         send(session, keyring, user.telegram_id, "Покупка пока недоступна.", rows)
         return
     price, purchase = offer
+    from .circles_analytics import stage
+    stage(session, user, "method", method=method)
     detail = f"{label} · {price_label(price, stars=stars)}"
     if stars:
         detail += "\n\nНажимая «Оплатить», вы принимаете условия покупки."
@@ -651,6 +676,8 @@ async def list_screen(session, keyring, user, action, page):
 
 
 async def handle(session, settings, keyring, event, update):
+    session.info["circles_analytics_enabled"] = settings.circles_analytics_enabled
+    session.info["circles_analytics_source"] = f"inbox:{getattr(event, 'id', None) or uuid4().hex}"
     callback = update.get("callback_query")
     message = ((callback or {}).get("message") if callback else update.get("message")) or {}
     actor = (callback or message).get("from") or {}
@@ -722,6 +749,11 @@ async def handle(session, settings, keyring, event, update):
         if row := request.get("row"):
             await session.flush()
             user.screen = {**user.screen, "pending": {"id": row.id, "action": action}}
+            from .circles_analytics import stage
+            stage(session, user, "active", at=event.created_at)
+            tracked = {"author": "author"}
+            if action in tracked:
+                stage(session, user, tracked[action], clip_id=number(args[0]) if action in {"like", "dislike"} and args else 0)
     finally:
         session.info.pop("circles_screen", None)
 
@@ -798,6 +830,9 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
         access = await session.get(ClipAccess, (user.id, value))
         clip = await session.scalar(select(Clip).join(Author).where(Clip.id == value, *visible()))
         if access and clip:
+            from .circles_analytics import stage
+            stage(session, user, "active")
+            stage(session, user, action, clip_id=clip.id, author_id=clip.author_id)
             access.reaction = 1 if action == "like" else -1
             await session.flush()
             if callback_message_id:

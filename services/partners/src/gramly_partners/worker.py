@@ -666,6 +666,13 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
             if user is not None:
                 await finish_screen(session, keyring, user, identifier, screen, message_id or payload["message_id"],
                                     screen_kind, screen_protected)
+                if screen_kind == "video":
+                    from .circles_analytics import stage
+                    session.info["circles_analytics_enabled"] = settings.circles_analytics_enabled
+                    clip_id = payload.get("circles_clip_id")
+                    stage(session, user, "delivery", key=f"outbox:{identifier}", clip_id=clip_id)
+                    if screen.get("random_operation"):
+                        stage(session, user, "random_delivery", key=f"spin:{screen['random_operation']}", clip_id=clip_id)
         if keyboard_remove is not None:
             user = await screen_customer(session, settings, chat_id, keyboard_remove, lock=True)
             if user is not None:
@@ -940,8 +947,10 @@ async def work(settings: Settings, *, stop: asyncio.Event | None = None) -> None
                     await pause(0.1 if lane in {"payment", "owner", "reply"} else min(.25, settings.worker_poll_seconds))
 
         try:
+            from .circles_analytics import writer as analytics_writer
             async with asyncio.TaskGroup() as tasks:
                 workers = [tasks.create_task(coro) for coro in (
+                    analytics_writer(settings, stop, lambda: paused),
                     diagnostics(), housekeeping(), financial(), domains(), dedicated("payment"),
                     dedicated("media"), dedicated("operation"), dedicated("owner"), dedicated("reply"),
                     *(runner() for _ in range(max(1, settings.worker_concurrency - 1))))]
