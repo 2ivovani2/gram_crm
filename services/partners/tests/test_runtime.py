@@ -906,3 +906,43 @@ async def test_callback_ack_precedes_cleanup_without_bypassing_screen_fifo(runti
     assert (await claim(sessions, Outbox, 60, lane="reply"))[0] == cleanup.id
     assert (await claim(sessions, Outbox, 60, lane="reply"))[0] == screen.id
     assert await claim(sessions, Outbox, 60, lane="reply") is None
+
+
+@pytest.mark.parametrize("method", ["sendMessage", "sendVideoNote"])
+async def test_optional_circles_notice_does_not_keep_critical_pressure_active(app, method):
+    from gramly_partners import worker
+    sessions = app.state.sessions
+    async with sessions() as session, session.begin():
+        session.add(Outbox(chat_id=301, method=method, payload_ciphertext="fixture", circles_notice=True,
+                           due_at=utcnow() - timedelta(days=2)))
+    await worker.update_metrics(sessions)
+    assert worker.AGE.labels("outbox")._value.get() >= 86400
+    assert worker.AGE.labels("reply")._value.get() == 0
+    assert worker.AGE.labels("required_delivery")._value.get() == 0
+    async with sessions() as session:
+        assert await session.scalar(select(Outbox.id).where(worker.REQUIRED_OWNER_REPLY,
+            Outbox.status.in_(["pending", "processing"]), Outbox.due_at < utcnow() - timedelta(seconds=5))) is None
+    assert await claim(sessions, Outbox, 60, background_paused=True,
+                       lane="media" if method == "sendVideoNote" else "reply") is None
+
+
+@pytest.mark.parametrize("method", ["sendMessage", "sendVideoNote"])
+async def test_required_reply_still_blocks_background_and_passes_a_waiting_notice(app, method):
+    from gramly_partners import worker
+    sessions = app.state.sessions
+    async with sessions() as session, session.begin():
+        session.add(Outbox(chat_id=301, method=method, payload_ciphertext="fixture", circles_notice=True,
+                           due_at=utcnow() - timedelta(days=2)))
+        required = Outbox(chat_id=301, method=method, payload_ciphertext="fixture",
+                          due_at=utcnow() - timedelta(seconds=30))
+        session.add(required)
+        await session.flush()
+        ident = required.id
+    await worker.update_metrics(sessions)
+    assert 29 <= worker.AGE.labels("reply")._value.get() < 60
+    async with sessions() as session:
+        assert await session.scalar(select(Outbox.id).where(worker.REQUIRED_OWNER_REPLY,
+            Outbox.status.in_(["pending", "processing"]), Outbox.due_at < utcnow() - timedelta(seconds=5))) == ident
+    claimed = await claim(sessions, Outbox, 60, background_paused=True,
+                          lane="media" if method == "sendVideoNote" else "reply")
+    assert claimed and claimed[0] == ident
