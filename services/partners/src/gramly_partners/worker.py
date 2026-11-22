@@ -61,6 +61,9 @@ logger = logging.getLogger(__name__)
 SEND_METHODS = ("sendMessage", "sendPhoto", "sendVideoNote", "sendSticker", "sendDice")
 ORDERED_METHODS = (*SEND_METHODS, RENDER_METHOD, "editMessageText", "editMessageReplyMarkup", "editMessageMedia")
 SHUTDOWN_WARNING_SECONDS = 80
+# Optional notices must not hold the pressure gate that pauses their own delivery.
+REQUIRED_OUTBOX = and_(Outbox.notification_state_id.is_(None), ~Outbox.circles_notice)
+REQUIRED_OWNER_REPLY = and_(Outbox.bot_id.is_(None), REQUIRED_OUTBOX)
 
 
 def lock_key(value: str) -> int:
@@ -745,10 +748,9 @@ async def update_metrics(sessions: async_sessionmaker[AsyncSession]) -> None:
             due = min((states[status][1] for status in age_statuses if status in states and states[status][1]), default=None)
             AGE.labels(name).set(max(0, (utcnow() - due).total_seconds()) if due else 0)
         for name, model, predicate in (("owner", InboxEvent, InboxEvent.source_key == "owner"),
-                                       ("reply", Outbox, Outbox.bot_id.is_(None)),
+                                       ("reply", Outbox, REQUIRED_OWNER_REPLY),
                                        ("client", InboxEvent, InboxEvent.source_key.like("client:%")),
-                                       ("required_delivery", Outbox, and_(Outbox.method == "sendVideoNote",
-                                                                          Outbox.notification_state_id.is_(None)))):
+                                       ("required_delivery", Outbox, and_(Outbox.method == "sendVideoNote", REQUIRED_OUTBOX))):
             due = await session.scalar(select(func.min(model.due_at)).where(
                 predicate, model.status.in_(["pending", "processing"])))
             AGE.labels(name).set(max(0, (utcnow() - due).total_seconds()) if due else 0)
@@ -804,7 +806,7 @@ async def work(settings: Settings, *, stop: asyncio.Event | None = None) -> None
                             InboxEvent.source_key == "owner", InboxEvent.status.in_(["pending", "processing"]),
                             InboxEvent.due_at < threshold).limit(1))
                         reply_due = await pressure_session.scalar(select(Outbox.id).where(
-                            Outbox.bot_id.is_(None), Outbox.status.in_(["pending", "processing"]),
+                            REQUIRED_OWNER_REPLY, Outbox.status.in_(["pending", "processing"]),
                             Outbox.due_at < threshold).limit(1))
                         busy = busy or owner_due is not None or reply_due is not None
                 except Exception:
