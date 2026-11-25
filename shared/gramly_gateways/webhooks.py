@@ -60,7 +60,8 @@ async def wake(session: Any, Model: Any, hint: dict[str, Any], *, prefix: str) -
 async def admit(session: Any, Checkout: Any, Signal: Any, settings: Any, raw: bytes, signature: str) -> None:
     hint = cis_hint(settings, raw, signature)
     key = hashlib.sha256(json.dumps(hint, sort_keys=True).encode()).hexdigest()
-    await session.execute(insert(Signal).values(id=key, **hint).on_conflict_do_nothing())
+    await session.execute(insert(Signal).values(id=key, **hint).on_conflict_do_update(
+        index_elements=[Signal.id], set_={"due_at": utcnow(), "delivered_at": None}))
     if hint["order_id"].startswith("h_") and await wake(session, Checkout, hint, prefix="h_"):
         signal = await session.get(Signal, key)
         signal.delivered_at = utcnow()

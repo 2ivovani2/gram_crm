@@ -26,6 +26,11 @@ jobs:
       PARTNERS_TEST_DATABASE_URL: postgresql+asyncpg://gramly_partners:test-only@postgres:5432/gramly_partners_test
     steps:
       - uses: actions/checkout@v4
+      - name: Private Python cache
+        run: |
+          python_cache=$(mktemp -d)
+          echo "XDG_CACHE_HOME=$python_cache" >> "$GITHUB_ENV"
+          echo "PIP_CACHE_DIR=$python_cache/pip" >> "$GITHUB_ENV"
       - uses: actions/setup-python@v5
         with: {python-version: "3.11"}
       - run: |

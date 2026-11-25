@@ -170,3 +170,28 @@ async def test_fulfillment_business_rejection_is_quarantined_not_recreated(check
         assert payment is not None and payment.status == "created"
         assert await session.scalar(select(func.count()).select_from(Subscription).where(Subscription.owner_id == owner_id)) == 0
     assert sum(p.endswith("create_stripe_paylink") for p in calls) == 1
+
+
+async def test_repeated_signed_hint_can_wake_late_payment_after_prior_delivery(checkout_context: Any) -> None:
+    import hashlib
+    import hmac
+
+    from gramly_gateways.webhooks import admit
+
+    from gramly_welcome.gateway_models import GatewaySignal
+    sessions, settings, _ = checkout_context
+    settings.gateway_cispay_shop_id = "test-shop"
+    settings.gateway_cispay_api_key = "cis_sec_fake"
+    order = "c_" + uuid.uuid4().hex
+    raw = json.dumps({"store_id":"test-shop","order_id":order,"status":"PAID","is_sandbox":True}).encode()
+    signature = hmac.new(b"cis_sec_fake",raw,hashlib.sha256).hexdigest()
+    async with sessions() as session, session.begin():
+        await admit(session,GatewayCheckout,GatewaySignal,settings,raw,signature)
+        signal = await session.scalar(select(GatewaySignal).where(GatewaySignal.order_id == order))
+        signal.delivered_at = datetime.now(UTC)
+        signal.due_at = datetime.now(UTC) + timedelta(hours=1)
+    async with sessions() as session, session.begin():
+        await admit(session,GatewayCheckout,GatewaySignal,settings,raw,signature)
+        rows = list(await session.scalars(select(GatewaySignal).where(GatewaySignal.order_id == order)))
+        assert len(rows) == 1 and rows[0].delivered_at is None
+        assert rows[0].due_at <= datetime.now(UTC)

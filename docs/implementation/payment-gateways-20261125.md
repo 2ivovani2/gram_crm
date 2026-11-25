@@ -60,9 +60,10 @@ are not proven by these sandbox results. No live invoice/payment was created.
 - Final added migration chains applied on fresh local UTF-8 databases.
 - Shared SDK/HMAC contracts: 31 passed; targeted Circles gateway + shared checks: 40 passed.
 - Targeted Hello billing/wallet/admin/owner/gateway regressions: 82 passed.
-- Earlier broad runs: Circles core 361 passed, one opt-in load check skipped;
-  Hello 1215 passed, one fixture-isolation failure corrected in the final targeted run,
-  one opt-in check skipped. Final broad rerun and CI are still pending.
+- Final broad runs: Circles core 362 passed, one opt-in load check skipped;
+  Hello 1216 passed, one opt-in check skipped. The subsequent late-hint and production
+  owner-detail compatibility checks passed with 31 targeted API/gateway regressions.
+  CI is still pending.
 - Strict Welcome mypy: 239 source/test files passed. Ruff passed before final additions;
   final lint rerun pending. Welcome build and TypeScript passed.
 - Chromium analytics: 12 passed, including 390/430/1440 widths, currency isolation,
@@ -74,3 +75,13 @@ Analytics reads ready snapshots only. It counts the creation cohort in Moscow da
 unsettled conversion, missing fee/merchant facts and quantiles below 20 observations
 remain unknown. Manual grants are not revenue. RUB, USD and Stars stay separate.
 The incremental collector retains its existing SQL/connection/time limits.
+
+Both ready replicas of each affected role were checked for installed source hashes.
+Role-specific older modules are expected; unchanged runtime files must remain inherited.
+The API's existing owner-detail usage/paid-total fields were absent from main and are
+preserved in this branch with a regression assertion. No other unrelated source is
+to be replaced during a role-specific release.
+
+First PR279 CI attempt stopped before tests: new Python cache validation rejected
+the runner's shared writable `/root/.cache`. Each Python job now creates a private
+temporary XDG/pip cache before setup-python; shared permissions are not relaxed.

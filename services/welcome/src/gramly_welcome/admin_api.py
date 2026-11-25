@@ -1379,6 +1379,19 @@ async def owner_detail(owner_id: int, _admin: AdminDep, session: SessionDep) -> 
         ).all()
     )
     subscription, plan = subscription_row if subscription_row else (None, None)
+    private = await session.get(PrivateSubscription, owner_id)
+    now = datetime.now(UTC)
+    private_active = private is not None and private.starts_at <= now < private.ends_at
+    is_business = private_active or _subscription_is_business(subscription, plan)
+    owner_bots = select(ManagedBot.id).where(ManagedBot.owner_id == owner_id)
+    channel_count, contact_count, paid_total = (
+        await session.execute(select(
+            select(func.count(Channel.id)).where(Channel.bot_id.in_(owner_bots)).scalar_subquery(),
+            select(func.count(Contact.id)).where(Contact.bot_id.in_(owner_bots)).scalar_subquery(),
+            select(func.sum(Payment.amount_rub))
+            .where(Payment.owner_id == owner_id, Payment.status == "paid").scalar_subquery(),
+        ))
+    ).one()
     services = (await session.scalars(
         select(OwnerServiceActivity).where(OwnerServiceActivity.owner_id == owner_id)
     )).all()
@@ -1397,8 +1410,12 @@ async def owner_detail(owner_id: int, _admin: AdminDep, session: SessionDep) -> 
             "last_name": owner.last_name,
             "created_at": _iso(owner.created_at),
             "last_seen_at": _iso(owner.last_seen_at),
+            "plan": "business" if is_business else "free",
+            "plan_name": "Business" if is_business else "Free",
+            "usage": {"bots": len(bots), "channels": channel_count, "contacts": contact_count},
+            "paid_rub": str(paid_total if paid_total is not None else Decimal("0.00")),
         },
-        "private_subscription": private_payload(await session.get(PrivateSubscription, owner_id)),
+        "private_subscription": private_payload(private, now=now),
         "subscription": {
             "plan": plan.slug,
             "plan_name": plan.display_name,

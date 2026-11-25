@@ -8,7 +8,7 @@ import pytest
 from sqlalchemy import event, text
 from sqlalchemy.ext.asyncio import async_sessionmaker, create_async_engine
 
-from gramly_welcome.admin_api import AdminIdentity, owners
+from gramly_welcome.admin_api import AdminIdentity, owner_detail, owners
 from gramly_welcome.models import Base, Channel, Contact, ManagedBot, Owner, Payment, Plan
 
 
@@ -57,6 +57,10 @@ async def test_owner_page_batches_counts_without_cross_owner_or_unpaid_totals() 
             assert all(row["id"] != 26 for row in items)
             assert items[1]["usage"] == {"bots":0,"channels":0,"contacts":0}
             assert items[1]["paid_rub"] == "0.00"
+            detail = await owner_detail(1, AdminIdentity(username="operator", groups={"gramly-hello-admin"}), session)
+            owner = cast(dict[str, Any], detail["owner"])
+            assert owner["usage"] == first["usage"] and owner["paid_rub"] == first["paid_rub"]
+            assert owner["plan"] == "free" and owner["plan_name"] == "Free"
     finally:
         async with engine.begin() as connection:
             await connection.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
