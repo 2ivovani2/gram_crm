@@ -106,3 +106,12 @@ Neither tariff rendering nor quote creation calls the exchange-rate API. USDT/US
 is still taken from the provider, never assumed equal. Six cache/quote tests and
 the six gateway financial regressions pass; strict mypy covers241 files. The
 refresher adds no SQL connections or tables and remains idle while gateways are off.
+
+An isolated PostgreSQL plan check with20,000 synthetic fulfilled payments found
+the idle queue scanning all20,000 historical rows (444 shared blocks,2.889ms).
+The queue index now contains only active/unapplied operations and orders by
+environment,due time,ID: the same check read2 blocks with no historical rows
+(0.007ms). This is a synthetic plan comparison, not a production latency claim.
+The original additive migration creates this index with the new empty tables;
+no production history is reindexed. A schema regression keeps its predicate in
+sync with the worker's active states, retaining paid-but-unapplied recovery.

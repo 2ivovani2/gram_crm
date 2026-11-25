@@ -17,6 +17,7 @@ from sqlalchemy import (
     Table,
     Text,
     UniqueConstraint,
+    text,
 )
 from sqlalchemy.dialects.postgresql import JSONB
 
@@ -48,7 +49,9 @@ def tables(metadata: Any) -> tuple[Table, Table, Table]:
         CheckConstraint("method IN ('sbp','card','stripe','cashcrypto')", name="ck_gateway_method"),
         CheckConstraint("provider IS NULL OR provider IN ('cispay','bigpay')", name="ck_gateway_provider"),
         UniqueConstraint("is_test", "provider", "external_id", name="uq_gateway_external"),
-        Index("ix_gateway_due", "status", "due_at"),
+        Index("ix_gateway_due", "is_test", "due_at", "id", postgresql_where=text(
+            "status IN ('queued','fallback','creating','binding','pending','paid') "
+            "AND (status <> 'paid' OR applied_at IS NULL)")),
         Index("ix_gateway_target", "target_kind", "target_id"),
         Index("ix_gateway_payer", "payer_id", "status"),
     )
