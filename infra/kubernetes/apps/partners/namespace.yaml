@@ -23,7 +23,7 @@ spec:
     requests.cpu: "3"
     requests.memory: 5Gi
     limits.cpu: "11"
-    limits.memory: 8Gi
+    limits.memory: 9Gi
     requests.storage: 40Gi
     persistentvolumeclaims: "4"
     pods: "20"
