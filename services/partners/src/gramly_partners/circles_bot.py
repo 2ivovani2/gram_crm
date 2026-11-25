@@ -30,13 +30,14 @@ from .circles_ui import (
     LEGAL_DOCUMENTS,
     MENU_ACTIONS,
     emoji,
+    invoice_message,
     legal_document_links,
     markup,
     menu,
 )
 from .models import IdempotencyRecord, Outbox, utcnow
 from .owner_ui import cleanup_input
-from .payments import _invoice_markup, enabled, enqueue, usd
+from .payments import enabled, enqueue, usd
 
 MOSCOW = ZoneInfo("Europe/Moscow")
 KINDS = {"views": "просмотров", "reveals": "раскрытий"}
@@ -381,9 +382,11 @@ async def show_offer(session, keyring, user, kind, ident, *, note="", page=0, st
         await show_offer(session, keyring, user, kind, ident, note="Этот способ оплаты пока недоступен.")
         return
     if active and active.provider != ("telegram_stars" if stars else "crypto_pay"):
-        invoice = [[("Открыть существующий счёт", active.invoice_url, "shop", "success")]] if active.invoice_url else []
+        if active.invoice_url:
+            enqueue(session, keyring, None, user.telegram_id, "sendMessage", {"chat_id": user.telegram_id,
+                **invoice_message(active.id, active.invoice_url, "Счёт на эту покупку уже готов.")})
         send(session, keyring, user.telegram_id, "У вас уже есть счёт на это предложение. Откройте его или обратитесь в /paysupport.",
-             [*invoice, [("Другой способ оплаты", f"offer:{kind}:{ident}")], *rows])
+             [[("Другой способ оплаты", f"offer:{kind}:{ident}")], *rows])
         return
     offer = ((active.stars_amount if stars else active.price_cents, active.purchase)
              if active else await sale_offer(session, kind, ident, stars=stars))
@@ -430,8 +433,8 @@ async def buy_direct(session, settings, keyring, user, kind, ident, ticket):
             send(session, keyring, user.telegram_id, "Заказ на сверке. Поддержка: /paysupport")
         elif order.invoice_url and order.expires_at > utcnow() and order.status == "pending":
             enqueue(session, keyring, None, user.telegram_id, "sendMessage", {
-                "chat_id": user.telegram_id, "text": f"Счёт на {price_label(amount, stars=stars)} готов.",
-                "reply_markup": _invoice_markup(order.invoice_url, "Оплата Stars" if stars else "Оплатить")})
+                "chat_id": user.telegram_id,
+                **invoice_message(order.id, order.invoice_url, f"К оплате: <b>{price_label(amount, stars=stars)}</b>.")})
         else:
             send(session, keyring, user.telegram_id, "Подготавливаем или проверяем счёт.")
         return
@@ -612,8 +615,8 @@ async def buy(session, settings, keyring, user, pack_id, attempt):
                                       response={"order_id": order.id}))
     if order.invoice_url and order.expires_at > utcnow() and order.status == "pending":
         enqueue(session, keyring, None, user.telegram_id, "sendMessage", {
-            "chat_id": user.telegram_id, "text": f"Счёт готов. К оплате {price_label(order.stars_amount if stars else order.price_cents, stars=stars)}.",
-            "reply_markup": _invoice_markup(order.invoice_url, "Оплата Stars" if stars else "Оплатить"),
+            "chat_id": user.telegram_id, **invoice_message(order.id, order.invoice_url,
+                f"К оплате: <b>{price_label(order.stars_amount if stars else order.price_cents, stars=stars)}</b>."),
         })
     else:
         send(session, keyring, user.telegram_id, "Подготавливаем или проверяем счёт. Ссылка появится здесь.")

@@ -10,11 +10,12 @@ from gramly_gateways.runtime import enqueue as checkout_intent
 from sqlalchemy import select
 
 from .circles_models import Customer, Order, Pack
+from .circles_ui import invoice_message, payment_message
 from .gateway_models import GatewayCheckout
 from .models import utcnow
 
 METHODS = {"sbp": ("СБП · ₽", "balance"), "card": ("Карта РФ · ₽", "purchases"),
-           "stripe": ("Карта Stripe · USD", "purchases"), "cashcrypto": ("Криптовалюта · USD", "purchases")}
+           "stripe": ("Карта Stripe · USD", "shop"), "cashcrypto": ("Криптовалюта · USD", "invite")}
 CODES = {"s": "sbp", "d": "card", "t": "stripe", "u": "cashcrypto"}
 KINDS = {"v": "views", "r": "reveals", "c": "clip", "a": "author"}
 
@@ -45,7 +46,7 @@ def button(method, kind, ident, quote):
 
 async def buy(session, settings, keyring, user, method, kind, ident, revision, *, request_key):
     from .circles_bot import active_target, send
-    from .payments import _invoice_markup, enqueue
+    from .payments import enqueue
     if (not available(settings, method) or user.is_test != settings.gateway_test
             or settings.gateway_test != (settings.payment_environment == "test")
             or settings.gateway_test != settings.telegram_test_environment):
@@ -69,8 +70,7 @@ async def buy(session, settings, keyring, user, method, kind, ident, revision, *
     if order:
         if order.invoice_url:
             enqueue(session, keyring, None, user.telegram_id, "sendMessage", {
-                "chat_id": user.telegram_id, "text": "У вас уже есть счёт на эту покупку.",
-                "reply_markup": _invoice_markup(order.invoice_url)})
+                "chat_id": user.telegram_id, **invoice_message(order.id, order.invoice_url, "Счёт на эту покупку уже готов.")})
         else:
             send(session, keyring, user.telegram_id, "Счёт уже создаётся или проверяется. Повторно платить не нужно.")
         return
@@ -96,7 +96,7 @@ async def notify(session, settings, keyring, row, event):
     if event == "observed":
         session.add(AnalyticsFinanceChange(kind="order", source=row.target_id))
         return
-    from .payments import _invoice_markup, enqueue
+    from .payments import enqueue
     order = await session.get(Order, row.target_id, with_for_update=True)
     user = await session.get(Customer, row.payer_id)
     if not order or not user or order.customer_id != user.id or order.is_test != row.is_test:
@@ -105,16 +105,17 @@ async def notify(session, settings, keyring, row, event):
     if event == "invoice":
         order.invoice_url, order.status = row.invoice_url, "pending"
         order.provider_invoice_id = row.id
-        total = (f"{Decimal(row.charged_amount) / 100:.2f} {row.currency}" if row.charged_amount is not None
+        total = (f"К оплате с комиссией: <b>{Decimal(row.charged_amount) / 100:.2f} {row.currency}</b>." if row.charged_amount is not None
                  else "Итоговую сумму с комиссией покажет платёжный сервис.")
         enqueue(session, keyring, None, user.telegram_id, "sendMessage", {"chat_id": user.telegram_id,
-            "text": f"Пополнение баланса Gramly\nТариф: {row.amount // 100}.{row.amount % 100:02d} {row.currency}.\n{total}",
-            "reply_markup": _invoice_markup(row.invoice_url)})
+            **invoice_message(order.id, row.invoice_url,
+                f"Тариф: <b>{row.amount // 100}.{row.amount % 100:02d} {row.currency}</b>.\n{total}")})
     else:
         order.status = "review" if event == "review" else "expired" if event == "expired" else "cancelled"
         enqueue(session, keyring, None, user.telegram_id, "sendMessage", {"chat_id": user.telegram_id,
-            "text": "Платёж проверяется. Повторно платить не нужно; помощь — /paysupport." if event == "review"
-                    else "Счёт недоступен. Можно заново выбрать способ оплаты в магазине."})
+            **payment_message("Платёж проверяется" if event == "review" else "Счёт недоступен",
+                "Повторно платить не нужно.\nПомощь с оплатой — /paysupport." if event == "review"
+                else "Оплата не подтверждена. Выберите способ оплаты в магазине заново.", icon="info")})
     session.add(AnalyticsFinanceChange(kind="order", source=order.id))
 
 

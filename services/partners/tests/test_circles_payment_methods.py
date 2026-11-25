@@ -147,7 +147,9 @@ async def test_currency_switch_keeps_an_existing_invoice_and_frozen_price(app):
     async with sessions() as session:
         order = (await session.scalars(select(Order))).one()
         assert order.price_cents == 700 and order.provider == "crypto_pay" and order.status == "pending"
-    assert any("url" in button for button in buttons(await screen(sessions,keys)))
+        invoices = [json.loads(keys.decrypt(row.payload_ciphertext)) for row in await session.scalars(select(Outbox))]
+        assert any(message.get("_circles_invoice") == order.id and
+                   any("url" in button for button in buttons(message)) for message in invoices)
     version_markup({"inline_keyboard":[[{"text":"Pay","callback_data":"circles:pay:author:2147483647:s"+"f"*20}]]}, "12345678")
 
 

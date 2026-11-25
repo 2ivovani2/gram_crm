@@ -2,6 +2,7 @@
 from datetime import timedelta
 from decimal import Decimal
 from hashlib import sha256
+from html import escape
 from urllib.parse import urlsplit
 from uuid import UUID
 
@@ -11,13 +12,12 @@ from sqlalchemy.dialects.postgresql import insert
 
 from .circles_bot import KINDS, sale_offer
 from .circles_models import Author, AuthorAccess, ClipAccess, Customer, Order, Pack
-from .circles_ui import markup
+from .circles_ui import invoice_message, markup, payment_message
 from .crypto_pay import CryptoPayError, decimal_value
 from .models import utcnow
 from .payments import (
     _claim,
     _defer,
-    _invoice_markup,
     _receipt,
     enabled,
     enqueue,
@@ -67,7 +67,7 @@ async def settle(session, keyring, raw: dict, *, is_test: bool, settings=None) -
 
 
 async def fulfill(session, keyring, user, order, paid, provider_invoice_id, *, settings=None):
-    receipt = {"chat_id": user.telegram_id}
+    receipt = {"chat_id": user.telegram_id, "_circles_paid": order.id}
     if order.purchase:
         await session.execute(insert(ClipAccess).values([
             {"customer_id": user.id, "clip_id": item["id"]} for item in order.purchase["clips"]
@@ -77,14 +77,15 @@ async def fulfill(session, keyring, user, order, paid, provider_invoice_id, *, s
                                   .on_conflict_do_nothing())
         author_id = order.purchase.get("author_id")
         author = await session.get(Author, author_id) if type(author_id) is int else None
-        message = "Оплачено. Покупка доступна в истории."
+        message = "Покупка доступна в истории."
         if author and author.resale_allowed and author.telegram_username:
-            message += f"\nКонтакт автора: @{author.telegram_username}"
-        receipt.update(text=message, protect_content=True,
+            message += f"\nКонтакт автора: @{escape(author.telegram_username)}"
+        receipt.update(payment_message("Оплата подтверждена", message, icon="tasks"), protect_content=True,
                        reply_markup=markup([[("Открыть покупку", f"bought:{order.id}")]]))
     else:
         setattr(user, order.kind, getattr(user, order.kind) + order.units)
-        receipt["text"] = f"Оплачено. Начислено {order.units} {KINDS[order.kind]}."
+        receipt.update(payment_message("Оплата подтверждена",
+            f"Начислено: <b>{order.units} {KINDS[order.kind]}</b>.\nПриятного просмотра!", icon="tasks"))
         if settings is not None and order.kind == "views":
             from .circles_random import return_buttons
             if rows := return_buttons(user, settings):
@@ -101,8 +102,7 @@ def show_invoice(session, keyring, user, order, raw):
         raise CryptoPayError("crypto_pay_invoice_url_invalid", ambiguous=True)
     if not order.invoice_url:
         enqueue(session, keyring, None, user.telegram_id, "sendMessage", {
-            "chat_id": user.telegram_id, "text": "Счёт готов. Оплатите заказ по ссылке.",
-            "reply_markup": _invoice_markup(url),
+            "chat_id": user.telegram_id, **invoice_message(order.id, url, f"К оплате: <b>{usd(order.price_cents)} USD</b>."),
         })
     order.invoice_url = url
 
@@ -234,8 +234,7 @@ async def stars_invoice_step(sessions, settings, telegram, keyring):
         user = await session.get(Customer, order.customer_id)
         order.status, order.invoice_url, order.last_error_code = "pending", url, None
         enqueue(session, keyring, None, user.telegram_id, "sendMessage", {
-            "chat_id": user.telegram_id, "text": f"Счёт готов. К оплате {order.stars_amount} Stars.",
-            "reply_markup": _invoice_markup(url, "Оплата Stars"),
+            "chat_id": user.telegram_id, **invoice_message(order.id, url, f"К оплате: <b>{order.stars_amount} Stars</b>."),
         })
     return True
 

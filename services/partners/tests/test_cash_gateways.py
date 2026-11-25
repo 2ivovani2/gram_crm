@@ -89,7 +89,7 @@ async def test_two_replicas_credit_once_and_fee_does_not_buy_extra_views(app):
         assert order.gateway_amount == 5000 and order.price_cents is None
         rows = await session.scalars(select(Outbox).where(Outbox.method == "sendMessage"))
         texts = [json.loads(keyring.decrypt(r.payload_ciphertext)).get("text", "") for r in rows]
-        assert sum("Оплачено. Начислено 10" in text for text in texts) == 1
+        assert sum("Оплата подтверждена" in text and "10 просмотров" in text for text in texts) == 1
     assert sum(p.endswith("create_paylink") for p in calls) == 1
 
 
@@ -319,6 +319,11 @@ async def test_verified_money_survives_paid_and_refund_fulfillment_review(app, r
         async with sessions() as session, session.begin():
             order = await session.scalar(select(Order))
             assert order.units == 10 and order.status == "review"
+            notices = [json.loads(keys.decrypt(row.payload_ciphertext)) for row in
+                       await session.scalars(select(Outbox).where(Outbox.method == "sendMessage"))]
+            assert any("<b>Платёж проверяется</b>" in message["text"] for message in notices)
+            assert not any("не подтверждена" in message["text"] for message in notices)
+            assert not await session.scalar(select(Outbox.id).where(Outbox.method == "deleteMessage"))
             for _ in range(2):
                 await financial_fact(session, "order", order.id)
             total = await session.get(AnalyticsFinanceTotal, (True, "views", 10))
