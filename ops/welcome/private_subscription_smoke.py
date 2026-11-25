@@ -202,6 +202,8 @@ async def check() -> dict[str, object]:
         return {"checked": "prices, subscriptions, duplicate payment, rollback, notices, outage, leases, Stars cancellation", "external_provider_calls": 0}
     finally:
         async with engine.begin() as c:
+            # Schema teardown can outlast the business-query budget on a shared CI runner.
+            await c.execute(text("SET LOCAL statement_timeout = '15s'"))
             await c.execute(text(f'DROP SCHEMA IF EXISTS "{schema}" CASCADE'))
         await engine.dispose()
 

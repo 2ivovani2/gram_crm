@@ -3,6 +3,7 @@ from __future__ import annotations
 import importlib.util
 import os
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -15,7 +16,26 @@ async def test_private_billing_lifecycle(monkeypatch: pytest.MonkeyPatch) -> Non
     assert spec is not None and spec.loader is not None
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
+    from sqlalchemy import event
+    from sqlalchemy.engine import Connection
+    from sqlalchemy.ext.asyncio import AsyncEngine
+
     from gramly_welcome import owner_reply
+
+    create_engine = module.create_async_engine
+
+    def engine_with_slow_cleanup(*args: Any, **kwargs: Any) -> AsyncEngine:
+        engine: AsyncEngine = create_engine(*args, **kwargs)
+
+        @event.listens_for(engine.sync_engine, "before_cursor_execute")
+        def slow_cleanup(connection: Connection, cursor: Any, statement: str, parameters: Any,
+                         context: Any, executemany: bool) -> None:
+            if statement.startswith('DROP SCHEMA IF EXISTS "private_smoke_'):
+                cursor.execute("SELECT pg_sleep(2.1)")
+
+        return engine
+
+    monkeypatch.setattr(module, "create_async_engine", engine_with_slow_cleanup)
 
     def global_pool_forbidden() -> None:
         raise AssertionError("Smoke test escaped its isolated PostgreSQL schema")
