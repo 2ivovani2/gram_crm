@@ -8,7 +8,7 @@ from fastapi import APIRouter, HTTPException, Request
 from gramly_gateways import GatewayError, minor
 from gramly_gateways.runtime import available, enqueue, step
 from gramly_gateways.webhooks import admit, body, relay
-from sqlalchemy import select
+from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .config import get_settings
@@ -106,10 +106,11 @@ async def create(owner_id: int, method: str, *, key: str, months: int = 1, offer
                 raise GatewayError("idempotency_mismatch")
             return old
         pending = await session.scalar(select(GatewayCheckout).where(
-            GatewayCheckout.payer_id == owner_id, GatewayCheckout.method == method,
+            GatewayCheckout.payer_id == owner_id,
             GatewayCheckout.is_test == settings.gateway_test,
             GatewayCheckout.snapshot["request"] == intent,
-            GatewayCheckout.status.in_(("queued", "fallback", "creating", "binding", "pending", "review")))
+            or_(GatewayCheckout.status.in_(("queued", "fallback", "creating", "binding", "pending", "review")),
+                (GatewayCheckout.status == "paid") & GatewayCheckout.applied_at.is_(None)))
             .order_by(GatewayCheckout.created_at.desc()).limit(1))
         if pending:
             return pending

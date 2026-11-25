@@ -49,6 +49,7 @@ def test_money_and_signature_are_exact():
     assert signature_valid("fake", raw, signature)
     assert not signature_valid("fake", raw + b" ", signature)
     assert not signature_valid("", raw, signature)
+    assert minor("0", allow_zero=True) == 0
 
 
 @pytest.mark.parametrize("url", ["http://bigpay24.com/pay/x", "https://evil.test/pay/x",

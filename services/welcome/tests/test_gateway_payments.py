@@ -124,6 +124,8 @@ async def test_repeated_click_reuses_invoice_but_idempotency_cannot_change_purch
     first = await gateways.create(owner_id, "sbp", key=key, top_up="10")
     again = await gateways.create(owner_id, "sbp", key=key+":click2", top_up="10.00")
     assert again.id == first.id
+    other_method = await gateways.create(owner_id, "stripe", key=key+":other-method", top_up="10")
+    assert other_method.id == first.id and other_method.method == "sbp"
     with pytest.raises(GatewayError, match="idempotency_mismatch"):
         await gateways.create(owner_id, "sbp", key=key, top_up="20")
 

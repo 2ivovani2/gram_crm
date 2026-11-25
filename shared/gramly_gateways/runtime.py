@@ -95,8 +95,12 @@ async def step(sessions: Any, settings: Any, Model: Any, client: Any, *, prefix:
                 if row.provider == "bigpay":
                     current.charged_amount = minor(raw["amount"])
                     if raw.get("merchant_credit_amount") is not None:
-                        current.merchant_amount = minor(raw["merchant_credit_amount"])
-                        current.merchant_currency = row.currency
+                        try:
+                            current.merchant_amount = minor(raw["merchant_credit_amount"], allow_zero=True)
+                            current.merchant_currency = row.currency
+                        except GatewayError:
+                            # Optional settlement facts must not discard a known payable invoice.
+                            current.merchant_amount = current.merchant_currency = None
                 current.lease = current.lease_until = None
             return True
         elif row.status == "binding":

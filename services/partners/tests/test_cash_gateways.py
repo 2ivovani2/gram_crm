@@ -168,6 +168,29 @@ async def test_disabled_new_checkout_preserves_reconciliation_of_existing_invoic
         assert (await session.scalar(select(GatewayCheckout))).status == "paid"
 
 
+@pytest.mark.parametrize("merchant,expected", [("0", 0), ("unavailable", None)])
+async def test_optional_merchant_fact_cannot_lose_a_known_invoice(app, merchant, expected):
+    sessions, settings, keys, user_id, pack_id = await setup(app)
+    await intent(sessions, settings, keys, user_id, pack_id)
+    calls=[]
+    def handle(request):
+        calls.append(request.url.path)
+        response=provider(request).json()
+        if request.url.path.endswith("create_paylink"):
+            response["merchant_credit_amount"]=merchant
+        return httpx.Response(201,json=response)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        for _ in range(4):
+            await tick(sessions,settings,keys,client)
+            await make_due(sessions)
+    async with sessions() as session:
+        checkout=await session.scalar(select(GatewayCheckout))
+        assert checkout.external_id=="test-payment" and checkout.status=="paid"
+        assert checkout.merchant_amount==expected
+        assert (await session.get(Customer,user_id)).views==10
+    assert sum(p.endswith("create_paylink") for p in calls)==1
+
+
 @pytest.mark.parametrize("kind", ["views", "clip", "author"])
 async def test_each_hosted_purchase_uses_frozen_composition_and_single_grant(app, kind):
     from test_circles_payment_methods import setup as catalog_setup

@@ -20,10 +20,10 @@ class GatewayError(Exception):
         self.code, self.ambiguous, self.unavailable = code, ambiguous, unavailable
 
 
-def minor(value: Any) -> int:
+def minor(value: Any, *, allow_zero: bool = False) -> int:
     try:
         amount = Decimal(str(value))
-        if not amount.is_finite() or amount <= 0 or amount * 100 != (amount * 100).to_integral_value():
+        if not amount.is_finite() or amount < 0 or (amount == 0 and not allow_zero) or amount * 100 != (amount * 100).to_integral_value():
             raise ValueError
         result = int(amount * 100)
         if result > 9999999999999999:
