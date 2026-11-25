@@ -231,7 +231,7 @@ Staging is not an active product contour. Its workloads default to zero, schedul
 ## Circles checkout and trial views
 
 - New direct-store customers receive two trial views once. Existing trial and purchased balances are preserved; repeated starts never refill them. Random clips still consume only the purchased balance.
-- Every checkout starts with a payment-method choice, then shows only that method's available prices. Stars and Crypto Pay are independent gates; missing prices are hidden. SBP opens support with the selected product and configured ruble price without creating an order or granting access.
+- Every checkout starts with a payment-method choice, then shows only that method's available prices. Stars and Crypto Pay are independent gates; missing prices are hidden. SBP, Stripe and hosted cryptocurrency methods create immutable provider invoices. Manual grants remain separate. The external descriptor is «Пополнение баланса Gramly»; Circles bot copy says «Счёт».
 - Existing invoices retain their original currency, price and purchase snapshot. Changing the method never cancels or reprices an active invoice. Replayed payment events and clicks cannot grant twice.
 - Transactional receipt buttons open a fresh interactive screen below the receipt when the previous control message is elsewhere. Receipts remain separate from navigation.
 
@@ -241,3 +241,21 @@ Staging is not an active product contour. Its workloads default to zero, schedul
 - Behavior events are best effort after business commit. Explicit gaps, source clocks, collection clocks and cohort maturity remain visible. Missing observations are unknown; incomplete windows never confirm conversion or retention. A full comparison period is required for previous-period deltas.
 - Accepted display requests, unique user/clip pairs, delivered Telegram messages, prepaid access and device playback are different concepts. Random-result delivery is tied to its operation, not later history replays. No client playback claim is made.
 - Payment summaries are cached incremental facts from authoritative orders and manual-grant receipts, with immutable currencies and idempotent corrections. Partial reconciliation hides monetary totals; cached old totals are dated. Purchase rows remain current. Sources: circles_analytics_collect.py, circles_admin.py and docs/implementation/circles-analytics-20261120.md.
+
+## Circles bulk upload (Task89)
+
+- Only the multi-file panel changes. Each file has its readonly filename and separate editable title, existing rich-text/emoji editor, author, three required prices, feed order and publication state. New titles use filenames without extensions; new rows start as drafts with consecutive sort values. Single-file upload, conversion, size limits and server permissions are unchanged.
+- The default author applies to new files. Shared settings change only explicitly checked fields and only all eligible rows or checked rows, as selected in the confirmation. Existing row overrides survive unrelated bulk changes. Completed or uncertain-save rows are locked.
+- All three prices require the existing `pricing.manage` capability, in addition to `content.edit`; the bulk panel never expands permissions. Invalid rows remain editable with field errors while valid selected rows proceed independently.
+- Before network work, actual File bytes are committed to account-scoped IndexedDB as binary buffers, one file at a time, and sanitized metadata is journalled in localStorage. Every row retains separate upload/save keys, media and clip IDs. Saves with an uncertain outcome keep their original frozen body/key across reload and temporary auth failures. Existing server idempotency receipts have no expiry; clip media IDs are unique.
+- Returning or confirming leave restores the same unfinished package in the same browser and SSO account. This is browser-local recovery, not a cross-device upload service. Storage unavailability, quota exhaustion and missing blobs block sending and never claim recovery succeeded. Web Locks prevent concurrent editing of one account package in two tabs.
+- Pending files can be removed before their upload starts. A definitively rejected media file may be explicitly confirmed as excluded, preserving its row and bytes. Unknown save outcomes cannot be excluded. Only an explicit confirmed close after all rows are saved or explicitly excluded removes its temporary browser copy; navigation/reload never deletes it or server content.
+
+### Canonical UI Map — bulk upload
+
+| Capability | Canonical owner | Source of truth | Allowed variants | Verification |
+|---|---|---|---|---|
+| Form | Existing `CirclesRichField`, labelled native inputs/selects and Lumen Button | `circles-bulk-model.ts` and existing ClipInput/API validation | controlled bulk title with portalled formatting toolbar; single editor unchanged | circles-bulk-upload.spec.js, circles-bulk-model.spec.js |
+| Table Selection | Native checkbox and one `CirclesBulkUpload` selection model | persisted per-row selection, all/checked scope | desktop scrollable table / mobile cards, 20-row pages | circles-bulk-upload.spec.js |
+| CRUD | Existing partnersApi and Confirm | atomic idempotent create plus durable per-row upload/save keys | explicit apply, upload, retry and completed-package close | test_circles_bulk_contract.py, circles-bulk-storage.spec.js |
+| Scrollbar | Native overflow in the bulk table region | admin token adapter and existing page layout | desktop local horizontal scroll; mobile cards | 390/430/1440 screenshots and keyboard checks |

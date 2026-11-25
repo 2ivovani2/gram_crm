@@ -5,6 +5,7 @@ import { useUrlState } from "./url-state";
 import { Confirm, Empty, ErrorNotice, Loading, useMutation, useResource } from "./partners/shared";
 import { CircleEmoji, CircleSpan, CirclesRichField, richForm } from "./circles-rich-field";
 import "./admin-circles.css";
+import CirclesBulkUpload from "./circles-bulk-upload";
 const CirclesAnalytics = React.lazy(() => import("./circles-analytics"));
 
 type RecordRow = Record<string, unknown> & { id: number | string };
@@ -522,108 +523,10 @@ function Categories({writable, dirty}: {writable: boolean; dirty: (value: boolea
   </section>;
 }
 
-type BatchFile = {
-  file: File; uploadKey: string; saveKey: string; mediaId?: string; saved?: boolean; error?: string;
-};
-
-function BatchClips({author, dirty, done}: {
-  author?: RecordRow; dirty: (value: boolean) => void; done: () => void;
-}) {
-  const [pickedAuthor, setAuthor] = useState(author);
-  const [search, setSearch] = useState("");
-  const searchInput = useRef<HTMLInputElement>(null);
-  const [query, setQuery] = useState("");
-  const authors = useResource<PageData>(author ? null : "/circles/authors?q=" + encodeURIComponent(query),
-    true, false, catalogueReads);
-  const [files, setFiles] = useState<BatchFile[]>([]);
-  const [busy, setBusy] = useState(false);
-  const [active, setActive] = useState(-1);
-  const [error, setError] = useState("");
-  async function uploadAll() {
-    if (busy || !pickedAuthor) return;
-    setBusy(true);
-    const updated = [...files];
-    try {
-      for (const [index, item] of updated.entries()) {
-        if (item.saved) continue;
-        setActive(index);
-        const next: BatchFile = {...item, error: undefined};
-        try {
-          if (!next.mediaId) {
-            const body = new FormData();
-            body.append("file", next.file);
-            const media = await partnersApi<ClipMedia>("/media?kind=circle",
-              {method: "POST", body, headers: {"Idempotency-Key": next.uploadKey}}, true);
-            next.mediaId = media.id;
-          }
-          await partnersApi("/circles/clips", {method: "POST",
-            headers: {"Idempotency-Key": next.saveKey},
-            body: JSON.stringify({author_id: Number(pickedAuthor.id), media_id: next.mediaId,
-              title: next.file.name.replace(/\.[^.]+$/, "").slice(0, 128) || "Кружок",
-              sort_order: 0, status: "draft"})}, true);
-          next.saved = true;
-        } catch (error) { next.error = error instanceof Error ? error.message : "Не удалось загрузить"; }
-        updated[index] = next;
-        setFiles([...updated]);
-      }
-      dirty(updated.some(item => !item.saved));
-      done();
-    } finally { setBusy(false); setActive(-1); }
-  }
-  return <section aria-label="Массовая загрузка кружков">
-    <h3>Загрузить несколько кружков</h3>
-    {!author && <fieldset disabled={busy || files.some(item => item.saved || item.mediaId || item.error)}>
-      <form noValidate className="partners-actions" onSubmit={event => {
-        event.preventDefault(); setQuery(search.trim());
-      }}>
-        <label>Найти автора для загрузки <span className="circles-search">
-          <input ref={searchInput} type="search" value={search} maxLength={64}
-            onChange={event => setSearch(event.target.value)} />
-          {!!search && <Button type="button" variant="ghost" aria-label="Очистить поиск автора для загрузки"
-            onClick={() => {setSearch(""); setQuery(""); searchInput.current?.focus();}}>×</Button>}
-        </span></label>
-        <Button type="submit" variant="outline">Найти автора</Button>
-      </form>
-      <label>Автор для загрузки <select value={String(pickedAuthor?.id ?? "")} aria-label="Автор для загрузки"
-        disabled={authors.busy} onChange={event => {
-          setAuthor(authors.data?.items.find(item => String(item.id) === event.target.value));
-        }}>
-        <option value="">Выберите автора</option>
-        {pickedAuthor && !authors.data?.items.some(item => item.id === pickedAuthor.id) &&
-          <option value={String(pickedAuthor.id)}>{String(pickedAuthor.name)}</option>}
-        {authors.data?.items.map(item => <option key={item.id} value={String(item.id)}>{String(item.name)}</option>)}
-      </select></label>
-      {authors.busy && !authors.data && <Loading />}
-      {authors.error && <ErrorNotice error={authors.error} retry={authors.reload} />}
-      {!authors.busy && authors.data?.items.length === 0 && <p>Авторы не найдены. Измените поиск или создайте анкету автора.</p>}
-    </fieldset>}
-    <label>Выбрать несколько видео <input type="file" accept="video/*" multiple disabled={busy}
-      onChange={event => {
-        const selected = Array.from(event.target.files ?? []);
-        if (selected.some(file => file.size > 40 * 1024 * 1024)) {
-          setError("Каждый файл должен быть не больше 40 МБ."); return;
-        }
-        setError("");
-        setFiles(selected.map(file => ({file, uploadKey: mutationKey(), saveKey: mutationKey()})));
-        dirty(selected.length > 0);
-      }} /></label>
-    <p>После обработки кружки сохранятся в черновиках. Проверьте их перед публикацией.</p>
-    {error && <ErrorNotice error={error} />}
-    <ul aria-live="polite">{files.map((item, index) => <li key={item.saveKey}>
-      {item.file.name} — {item.saved ? "Черновик сохранён" : busy && active === index ? "Обрабатываем…" :
-        item.error || "Ожидает загрузки"}
-    </li>)}</ul>
-    {files.some(item => !item.saved) && <Button type="button" disabled={busy || !pickedAuthor} onClick={() => void uploadAll()}>
-      {busy ? "Загружаем…" : files.some(item => item.error) ? "Повторить ошибки" : "Загрузить выбранные"}
-    </Button>}
-  </section>;
-}
-
-function Catalogue({ kind, access, dirty, guard, author, openClips }: {
-  kind: ItemType; access: TeamIdentity; author?: RecordRow; openClips: (row: RecordRow) => void; dirty: (value: boolean) => void; guard: Guard;
+function Catalogue({ kind, access, dirty, guard, author, openClips, retained = () => {} }: {
+  retained?: (value: boolean) => void; kind: ItemType; access: TeamIdentity; author?: RecordRow; openClips: (row: RecordRow) => void; dirty: (value: boolean) => void; guard: Guard;
 }) {
   const [page, setPage] = useState(1);
-  const [batchOpen, setBatchOpen] = useState(false);
   const [edit, setEdit] = useState<RecordRow | "create" | null>(null);
   const [query, setQuery] = useState("");
   const [committedQuery, setCommittedQuery] = useState("");
@@ -691,9 +594,9 @@ function Catalogue({ kind, access, dirty, guard, author, openClips }: {
       {next && <Button variant="outline" onClick={() => guard(() => setEdit(next))}>Следующий кружок</Button>}
     </Dialog> : editor)}
     {(!edit || clips) && writable && <Button onClick={() => guard(() => open("create"))}>Добавить {labels[kind][1]}</Button>}
-    {clips && writable && !edit && (author || batchOpen
-      ? <BatchClips key={author?.id ?? "all"} author={author} dirty={dirty} done={res.reload} />
-      : <Button variant="outline" onClick={() => setBatchOpen(true)}>Загрузить несколько кружков</Button>)}
+    {clips && writable && !edit && <CirclesBulkUpload key={access.username} account={access.username} canPrice={allowed(access, "pricing.manage")}
+      initialAuthor={author ? {id:Number(author.id),name:String(author.name),published:typeof author.published === "boolean" ? author.published : undefined} : undefined}
+      dirty={dirty} retained={retained} done={res.reload} />}
     <Results resource={res}><div className="partners-table-scroll"><table className="partners-table">
       <thead><tr>{!clips && <th>ID</th>}<th>{labels[kind][0]}</th>
         {clips && <><th>Автор</th><th>Загружен</th><th>Длительность</th><th>Обработка</th></>}
@@ -757,6 +660,7 @@ export default function AdminCircles({ access, onLeaveGuard }: {
   const [author, setAuthor] = useState<RecordRow>();
   const [isTest, setTest] = useState(access.ledger_mode === "test");
   const [dirty, setDirty] = useState(false);
+  const [bulkRetained, setBulkRetained] = useState(false);
   const [leave, setLeave] = useState<(() => void) | null>(null);
   const guard: Guard = go => dirty ? setLeave(() => go) : go();
   useEffect(() => {
@@ -793,15 +697,15 @@ export default function AdminCircles({ access, onLeaveGuard }: {
       </nav>
       {author && <Button variant="outline" onClick={() => guard(() => setAuthor(undefined))}>Все кружки</Button>}
       {kind === "categories" ? <Categories writable={allowed(access, "content.edit")} dirty={setDirty} /> :
-      <Catalogue key={kind + String(author?.id ?? "")} kind={kind} access={access} dirty={setDirty} guard={guard}
+      <Catalogue key={kind + String(author?.id ?? "")} kind={kind} access={access} dirty={setDirty} guard={guard} retained={setBulkRetained}
         author={kind === "clips" ? author : undefined} openClips={row => {setAuthor(row); setKind("clips");}} />}
     </>}
     {tab === "Тарифы" && <Catalogue key="packs" kind="packs" access={access} dirty={setDirty} guard={guard}
       openClips={() => {}} />}
     {tab === "Уведомления" && <Notices writable={allowed(access, "content.edit")} setDirty={setDirty} />}
-    {leave && <Confirm title="Выйти без сохранения?" busy={false} onCancel={() => setLeave(null)}
+    {leave && <Confirm title={bulkRetained ? "Выйти из загрузки?" : "Выйти без сохранения?"} busy={false} onCancel={() => setLeave(null)}
       onConfirm={() => { setLeave(null); setDirty(false); leave(); }}>
-      <p>Несохранённые изменения будут потеряны.</p>
+      <p>{bulkRetained ? "Пакет и файлы сохранятся в этом браузере. Вернитесь в загрузку под той же учётной записью, чтобы продолжить." : "Несохранённые изменения будут потеряны."}</p>
     </Confirm>}
   </section>;
 }

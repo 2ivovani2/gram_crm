@@ -147,12 +147,12 @@ jobs:
             done
             curl --silent --fail "http://127.0.0.1:$port/app.html" > /dev/null
           done
-          SPECS=(frontend/tests/welcome-catalog.spec.js frontend/tests/welcome-editor.spec.js frontend/tests/welcome-content-workspaces.spec.js frontend/tests/welcome-csrf.spec.js frontend/tests/welcome-admin-catalog.spec.js frontend/tests/channel-approval.spec.js frontend/tests/welcome-admin-incidents.spec.js frontend/tests/welcome-audience.spec.js frontend/tests/welcome-admin-advertising.spec.js frontend/tests/welcome-admin-dashboard.spec.js frontend/tests/welcome-subscriptions.spec.js frontend/tests/welcome-sdk.spec.js frontend/tests/partners.spec.js frontend/tests/partners-team.spec.js)
+          SPECS=(frontend/tests/welcome-catalog.spec.js frontend/tests/welcome-editor.spec.js frontend/tests/welcome-content-workspaces.spec.js frontend/tests/welcome-csrf.spec.js frontend/tests/welcome-admin-catalog.spec.js frontend/tests/channel-approval.spec.js frontend/tests/welcome-admin-incidents.spec.js frontend/tests/welcome-audience.spec.js frontend/tests/welcome-admin-advertising.spec.js frontend/tests/welcome-admin-dashboard.spec.js frontend/tests/welcome-subscriptions.spec.js frontend/tests/welcome-sdk.spec.js frontend/tests/partners.spec.js frontend/tests/partners-team.spec.js frontend/tests/circles-bulk-upload.spec.js frontend/tests/circles-bulk-storage.spec.js frontend/tests/circles-bulk-model.spec.js)
           node --input-type=module - "$PARTITION_FILE" "${SPECS[@]}" <<'NODE'
           import { spawnSync } from 'node:child_process';
           import { writeFileSync } from 'node:fs';
           const [output, ...specs] = process.argv.slice(2);
-          // These six direct source imports and one StrictMode fixture require dev.
+          // These eight direct source imports and one StrictMode fixture require dev.
           const titles = [
             'CSRF rejection rotated: bounded retry preserves the operation',
             'CSRF rejection unchanged: bounded retry preserves the operation',
@@ -161,6 +161,8 @@ jobs:
             'a late initial document response preserves uploaded files',
             'UTF16 adapter preserves multiline marks, quotes, code, links, emoji and empty lines',
             'removing the last legacy photo keeps its caption and emoji as editable text',
+            'bulk model preserves independent fields, validates order, protects emoji fallback and assigns consecutive sort',
+            'restored uncertain save keeps frozen body, rejects corrupted partial payload and duplicate keys',
           ];
           const grep = '(?:' + titles.join('|') + ')$';
           const list = (...filter) => {

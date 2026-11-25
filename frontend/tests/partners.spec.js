@@ -793,14 +793,14 @@ for (const entry of ["author", "main"])
 test(`Кружочки creates categories and retries only failed batch files from ${entry}`, async ({page}) => {
   await page.setViewportSize({width:entry === "main" ? 390 : 1440,height:932});
   let categories=[{id:"female",name:"Женская"},{id:"male",name:"Мужская"},{id:"alt",name:"Альтушки"}];
-  const author={id:1,name:"Автор",gender:"alt",teaser:"Описание",profile:"Полная анкета"};
+  const author={id:1,name:"Автор",gender:"alt",teaser:"Описание",profile:"Полная анкета",published:true};
   let failed=true;
   const uploads=[];
   const drafts=[];
   await page.route("**/api/admin/v1/**",async route=>{
     const request=route.request(),url=new URL(request.url()),path=url.pathname.replace("/api/admin/v1/partners","");
     if(path==="/session") return route.fulfill({json:{username:"fixture",
-      permissions:["content.view","content.edit"],circles_enabled:true,ledger_mode:"test"}});
+      permissions:["content.view","content.edit","pricing.manage"],circles_enabled:true,ledger_mode:"test"}});
     if(path==="/circles/categories"){
       if(request.method()==="POST"){
         const item={id:"costume",name:request.postDataJSON().name};
@@ -840,27 +840,32 @@ test(`Кружочки creates categories and retries only failed batch files fr
     await page.getByRole("button",{name:"Загрузить несколько кружков",exact:true}).click();
   }
   const batch=page.getByRole("region",{name:"Массовая загрузка кружков"});
-  await batch.getByLabel("Выбрать несколько видео").setInputFiles([
+  await batch.getByLabel("Добавить видео").setInputFiles([
     {name:"Первый.mp4",mimeType:"video/mp4",buffer:Buffer.from("first")},
     {name:"Второй.mp4",mimeType:"video/mp4",buffer:Buffer.from("second")},
     {name:"Третий.mp4",mimeType:"video/mp4",buffer:Buffer.from("third")},
   ]);
-  if (entry === "main") {
-    await expect(batch.getByRole("button",{name:"Загрузить выбранные"})).toBeDisabled();
-    await batch.getByLabel("Найти автора для загрузки").fill("Автор");
-    const search = page.waitForRequest(request => request.url().includes("/circles/authors?q=%D0%90%D0%B2%D1%82%D0%BE%D1%80"));
-    await batch.getByRole("button",{name:"Найти автора",exact:true}).click();
-    await search;
-    await batch.getByLabel("Автор для загрузки",{exact:true}).selectOption("1");
+  const shared=batch.getByRole("group",{name:"Общие параметры"});
+  await batch.getByLabel("Автор по умолчанию",{exact:true}).selectOption("1");
+  for(const field of ["Автор","Цена Crypto Pay","Цена Stars","Цена в рублях"])
+    await shared.getByRole("checkbox",{name:field,exact:true}).check();
+  await shared.getByLabel("Crypto Pay, USD",{exact:true}).fill("2.50");
+  await shared.getByLabel("Stars",{exact:true}).fill("100");
+  await shared.getByLabel("Цена, ₽",{exact:true}).fill("250");
+  if(entry === "author") {
+    await shared.getByRole("checkbox",{name:"Состояние",exact:true}).check();
+    await shared.getByRole("combobox",{name:"Состояние",exact:true}).selectOption("published");
   }
-  await batch.getByRole("button",{name:"Загрузить выбранные"}).click();
-  await expect(batch.getByRole("button",{name:"Повторить ошибки"})).toBeVisible();
-  if (entry === "main") await expect(batch.getByLabel("Автор для загрузки",{exact:true})).toBeDisabled();
-  expect(drafts).toHaveLength(2);
-  await batch.getByRole("button",{name:"Повторить ошибки"}).click();
-  await expect(batch.getByText(/Черновик сохранён/)).toHaveCount(3);
+  await shared.getByRole("button",{name:"Применить параметры",exact:true}).click();
+  await page.getByRole("dialog").getByRole("button",{name:"Применить",exact:true}).click();
+  await batch.getByRole("button",{name:"Загрузить выбранные",exact:true}).click();
+  await page.getByRole("dialog").getByRole("button",{name:"Загрузить",exact:true}).click();
+  await expect(batch.getByText("Кружок сохранён",{exact:true})).toHaveCount(2);
+  await batch.getByRole("button",{name:"Повторить выбранные незавершённые",exact:true}).click();
+  await page.getByRole("dialog").getByRole("button",{name:"Загрузить",exact:true}).click();
+  await expect(batch.getByText("Кружок сохранён",{exact:true})).toHaveCount(3);
   expect(uploads).toHaveLength(4);
   expect(uploads[3]).toBe(uploads[1]);
   expect(drafts.map(x=>x.title).sort()).toEqual(["Второй","Первый","Третий"]);
-  expect(drafts.every(x=>x.author_id===1 && x.status==="draft")).toBe(true);
+  expect(drafts.every(x=>x.author_id===1 && x.status===(entry === "author" ? "published" : "draft"))).toBe(true);
 });
