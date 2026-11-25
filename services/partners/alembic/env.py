@@ -4,6 +4,7 @@ from sqlalchemy import pool
 from sqlalchemy.ext.asyncio import async_engine_from_config
 
 from alembic import context
+from gramly_partners import gateway_models  # noqa: F401 - register hosted tables for schema checks
 from gramly_partners.config import get_settings
 from gramly_partners.models import Base
 
