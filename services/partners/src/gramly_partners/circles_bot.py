@@ -12,6 +12,7 @@ from sqlalchemy import update as sql_update
 from sqlalchemy.dialects.postgresql import insert
 
 from .circles_gateways import METHODS as CASH_METHODS
+from .circles_gateways import USD_MINIMUM_CENTS, USD_MINIMUM_METHODS, USD_MINIMUM_NOTICE
 from .circles_models import (
     Author,
     AuthorAccess,
@@ -137,10 +138,11 @@ def method_rows(session, kind, target, prices):
 
     from .circles_payments import stars_enabled
     settings = session.info["circles_screen"]["settings"]
+    cash_usd = prices.get("cash_usd", bool(prices.get("crypto") and prices["crypto"] >= USD_MINIMUM_CENTS))
     available = {"stars": stars_enabled(settings) and bool(prices["stars"]),
                  "crypto": settings.circles_direct_checkout_enabled and enabled(settings, "crypto_pay") and bool(prices["crypto"]),
-                 **{method: cash_available(settings, method) and bool(prices.get(
-                     "rub" if method in {"sbp", "card"} else "crypto")) for method in CASH_METHODS}}
+                 **{method: cash_available(settings, method) and bool(
+                     prices.get("rub") if method in {"sbp", "card"} else cash_usd) for method in CASH_METHODS}}
     return [[(label, f"method:{kind}:{method}:{target}", icon, "primary")]
             for method, (label, icon) in METHODS.items() if available[method]]
 
@@ -155,9 +157,10 @@ async def shop(session, keyring, user, kind, page=0, note="", *, direct=False, s
     if direct and method is None:
         from .circles_analytics import stage
         stage(session, user, "shop")
-        counts = (await session.execute(select(func.count(Pack.stars_price), func.count(Pack.price_cents), func.count(Pack.rub_price_cents))
+        counts = (await session.execute(select(func.count(Pack.stars_price), func.count(Pack.price_cents), func.count(Pack.rub_price_cents),
+            func.count().filter(Pack.price_cents >= USD_MINIMUM_CENTS))
             .where(Pack.published, Pack.kind == kind))).one()
-        rows = method_rows(session, kind, 0, {"stars": counts[0], "crypto": counts[1], "rub": counts[2]})
+        rows = method_rows(session, kind, 0, {"stars": counts[0], "crypto": counts[1], "rub": counts[2], "cash_usd": counts[3]})
         send(session, keyring, user.telegram_id, f"{text}\n\nВыберите способ оплаты.\n{legal_document_links()}", rows)
         return
     method = method or ("stars" if stars else "crypto")
@@ -165,11 +168,13 @@ async def shop(session, keyring, user, kind, page=0, note="", *, direct=False, s
     price = (Pack.rub_price_cents if method in {"sbp", "card"} else Pack.price_cents
              if method in {"crypto", "stripe", "cashcrypto"} else Pack.stars_price)
     if direct:
-        choices = method_rows(session, kind, 0, {"stars": True, "crypto": True, "rub": True})
+        choices = method_rows(session, kind, 0, {"stars": True, "crypto": True, "rub": True, "cash_usd": True})
         if not any(button[1] == f"method:{kind}:{method}:0" for row in choices for button in row):
             await shop(session, keyring, user, kind, direct=True, note="Этот способ оплаты пока недоступен.")
             return
     query = select(Pack, price).where(Pack.published, Pack.kind == kind, price.is_not(None))
+    if method in USD_MINIMUM_METHODS:
+        query = query.where(price >= USD_MINIMUM_CENTS)
     packs = list(await session.execute(query.order_by(Pack.units).offset(page * PAGE).limit(PAGE + 1)))
     if direct and packs:
         from .circles_analytics import stage
@@ -195,7 +200,8 @@ async def shop(session, keyring, user, kind, page=0, note="", *, direct=False, s
             ("Узнать автора", "shop:reveals:0", "authors", "primary" if kind == "reveals" else None),
         ])
     listing = "\n".join(f"• <b>{label}</b>" for label in offers) if offers else "Пакеты пока не опубликованы."
-    detail = "Выберите пакет." if direct and packs else listing
+    detail = ("Выберите пакет." if direct and packs else USD_MINIMUM_NOTICE
+              if method in USD_MINIMUM_METHODS and not packs else listing)
     support = "\nК цене добавляется комиссия платёжного сервиса. Итог — на странице оплаты." if method in CASH_METHODS else ""
     send(session, keyring, user.telegram_id,
          f"{text}\n\nОплата через {METHODS[method][0]}.\n{detail}{support}\n{legal_document_links()}", rows)
@@ -377,6 +383,10 @@ async def show_offer(session, keyring, user, kind, ident, *, note="", page=0, st
         settings = session.info["circles_screen"]["settings"]
         if not available(settings, method) or not quote:
             send(session, keyring, user.telegram_id, "Этот способ оплаты пока недоступен.", rows)
+            return
+        if method in USD_MINIMUM_METHODS and quote[0] < USD_MINIMUM_CENTS:
+            send(session, keyring, user.telegram_id, USD_MINIMUM_NOTICE,
+                 [[("Другой способ оплаты", f"offer:{kind}:{ident}", "shop", None)], *rows])
             return
         from .circles_analytics import stage
         stage(session, user, "method", method=method)
