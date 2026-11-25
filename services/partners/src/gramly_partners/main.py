@@ -60,7 +60,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     async def correlate(request: Request, call_next):
         request_id = uuid.uuid4().hex
         kind = ("crypto" if request.url.path == "/webhooks/payments/crypto" else
-                "owner" if request.url.path == "/webhooks/owner" else
+                "owner" if request.url.path == "/webhooks/owner" or request.url.path.startswith("/webhooks/interfaces/") else
                 "client" if request.url.path.startswith("/webhooks/clients/") else None)
         started = perf_counter() if kind else None
         status_label = "500"

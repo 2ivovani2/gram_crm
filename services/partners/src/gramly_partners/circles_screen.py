@@ -42,7 +42,9 @@ def enqueue_screen(session, keyring, chat_id, method, payload):
 async def screen_customer(session, settings, chat_id, metadata, *, lock=False):
     query = select(Customer).where(Customer.id == metadata["customer_id"], Customer.telegram_id == chat_id,
                                   Customer.is_test == (settings.payment_environment == "test"))
-    return await session.scalar(query.with_for_update() if lock else query)
+    from .interface_transport import activated
+    user = await session.scalar(query.with_for_update() if lock else query)
+    return user if user is None or activated(settings, user) else None
 
 
 def prepare_screen(state, payload, metadata):

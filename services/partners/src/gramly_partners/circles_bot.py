@@ -35,6 +35,7 @@ from .circles_ui import (
     markup,
     menu,
 )
+from .interface_transport import active_orders
 from .models import IdempotencyRecord, Outbox, utcnow
 from .owner_ui import cleanup_input
 from .payments import enabled, enqueue, usd
@@ -87,15 +88,25 @@ async def customer(session, actor, is_test, at, ref, *, direct=False, interval=4
     if ref.startswith("ref_") and (inviter_id := number(ref[4:])):
         inviter = await session.scalar(select(Customer.id).where(Customer.id == inviter_id,
             Customer.is_test == is_test, Customer.telegram_id != ident))
+    transport = session.info.get("transport_settings")
     created = await session.scalar(insert(Customer).values(telegram_id=ident, is_test=is_test,
+        interface_bot_id=transport.interface_bot_id if transport else None,
         inviter_id=inviter, last_activity_at=at, opted_in=direct, trial_remaining=2 if direct else 0,
         screen={"reply_keyboard_removed": True}).on_conflict_do_nothing(
         index_elements=[Customer.telegram_id, Customer.is_test]).returning(Customer.id))
     user = (await session.scalars(select(Customer).where(Customer.telegram_id == ident,
         Customer.is_test == is_test).with_for_update())).one()
     if created is not None:
+        if transport is not None:
+            from .circles_models import CustomerBotState
+            session.add(CustomerBotState(customer_id=user.id, interface_bot_id=transport.interface_bot_id,
+                                         started_at=at, snapshot={}))
         from .circles_analytics import stage
         stage(session, user, "new", at=at)
+    settings = session.info.get("transport_settings")
+    if settings is not None:
+        from .interface_transport import activate
+        await activate(session, settings, user, at)
     if at >= user.last_activity_at:
         user.last_activity_at = at
         user.delivery_blocked = False
@@ -319,7 +330,7 @@ def offer_revision(price, purchase, *, stars=False):
 async def active_target(session, user, kind, ident):
     return await session.scalar(select(Order).where(
         Order.customer_id == user.id, Order.kind == kind, Order.target_id == ident,
-        Order.status.in_(("queued", "creating", "pending", "invoice_unknown", "review")),
+        active_orders(session), Order.status.in_(("queued", "creating", "pending", "invoice_unknown", "review")),
         or_(Order.provider.in_(("crypto_pay", "hosted")), Order.expires_at > utcnow(), Order.status == "review"))
         .order_by(Order.created_at.desc()).limit(1))
 
@@ -578,6 +589,10 @@ async def buy(session, settings, keyring, user, pack_id, attempt):
     scope = f"circles:checkout:{user.id}"
     receipt = await session.get(IdempotencyRecord, (scope, attempt))
     original = await session.get(Order, receipt.response["order_id"]) if receipt else None
+    from .interface_transport import origin
+    if original and origin(settings, original) != settings.interface_bot_id:
+        send(session, keyring, user.telegram_id, "Этот счёт относится к прежнему боту. Откройте магазин заново.")
+        return
     if original and (original.pack_id != pack_id or original.provider != provider):
         return
     if original and (original.status in {"paid", "cancelled", "expired", "review", "refunded"}
@@ -598,7 +613,7 @@ async def buy(session, settings, keyring, user, pack_id, attempt):
                    direct=True, method="stars" if stars else "crypto")
         return
     order = original or await session.scalar(select(Order).where(Order.customer_id == user.id, Order.pack_id == pack.id,
-        Order.status.in_(("queued", "creating", "pending", "invoice_unknown")),
+        active_orders(session), Order.status.in_(("queued", "creating", "pending", "invoice_unknown")),
         or_(Order.provider.in_(("crypto_pay", "hosted")), Order.expires_at > utcnow())).order_by(Order.created_at.desc())
         .limit(1))
     if order and order.provider != provider:
@@ -673,6 +688,7 @@ async def list_screen(session, keyring, user, action, page):
 
 
 async def handle(session, settings, keyring, event, update):
+    session.info["transport_settings"] = settings
     session.info["circles_analytics_enabled"] = settings.circles_analytics_enabled
     session.info["circles_analytics_source"] = f"inbox:{getattr(event, 'id', None) or uuid4().hex}"
     callback = update.get("callback_query")

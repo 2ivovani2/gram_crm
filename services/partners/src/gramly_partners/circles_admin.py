@@ -175,13 +175,17 @@ async def grant_views(customer_id: int, body: ViewGrantInput, request: Request, 
             raise HTTPException(409, "Баланс просмотров превышает допустимый предел")
         user.views += units
         notification = None
-        if not user.delivery_blocked:
+        from .interface_transport import activated
+        if not user.delivery_blocked or not activated(settings, user):
             keys = TokenKeyring.parse(settings.token_encryption_keys)
             notification = Outbox(bot_id=None, chat_id=user.telegram_id, method="sendMessage",
                 payload_ciphertext=keys.encrypt(dumps({"chat_id": user.telegram_id,
                     "text": f"Вам начислено {units} просмотров.\nДоступно просмотров: {user.views}.",
                     "reply_markup": markup([*return_buttons(user, settings), [("Смотреть кружки", "notice:next", "watch", "success")],
                                             [("Мой баланс", "notice:profile", "profile", None)]])})))
+            notification.interface_bot_id = settings.interface_bot_id
+            if not activated(settings, user):
+                notification.status = "waiting_start"
             session.add(notification)
         await session.flush()
         return {"id": str(uuid4()), "units": units, "pack_id": body.pack_id, "balance": user.views,

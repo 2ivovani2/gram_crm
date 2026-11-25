@@ -92,7 +92,8 @@ async def fulfill(session, keyring, user, order, paid, provider_invoice_id, *, s
                 receipt["reply_markup"] = markup(rows)
     order.status, order.paid_at, order.provider_invoice_id = "paid", paid, provider_invoice_id
     order.last_error_code = None
-    enqueue(session, keyring, None, user.telegram_id, "sendMessage", receipt)
+    from .interface_transport import payment_notice
+    payment_notice(session, settings, keyring, user, receipt)
 
 
 def show_invoice(session, keyring, user, order, raw):
@@ -101,9 +102,11 @@ def show_invoice(session, keyring, user, order, raw):
     if not parsed or parsed.scheme != "https" or parsed.netloc != "t.me" or not parsed.path.strip("/"):
         raise CryptoPayError("crypto_pay_invoice_url_invalid", ambiguous=True)
     if not order.invoice_url:
+        settings = session.info.get("transport_settings")
+        sender = order.interface_bot_id or (settings.legacy_interface_bot_id if settings else None)
         enqueue(session, keyring, None, user.telegram_id, "sendMessage", {
             "chat_id": user.telegram_id, **invoice_message(order.id, url, f"К оплате: <b>{usd(order.price_cents)} USD</b>."),
-        })
+        }, interface_bot_id=sender)
     order.invoice_url = url
 
 
@@ -116,8 +119,18 @@ async def step(sessions, settings, crypto, keyring):
         await _defer(sessions, Order, claimed, "provider_disabled", 300)
         return True
     creating = claimed.status == "queued"
+    from .interface_transport import origin
+    if creating and origin(settings, claimed) != settings.interface_bot_id:
+        async with sessions() as session, session.begin():
+            session.info["transport_settings"] = settings
+            order = await locked_order(session, claimed)
+            if order:
+                order.status, order.last_error_code = "cancelled", "interface_retired"
+                order.lease_token = order.lease_until = None
+        return True
     if creating:
         async with sessions() as session, session.begin():
+            session.info["transport_settings"] = settings
             order = await locked_order(session, claimed)
             if not order or order.status == "paid":
                 return True
@@ -150,6 +163,7 @@ async def step(sessions, settings, crypto, keyring):
             invoices = await crypto.invoices(invoice_id=claimed.provider_invoice_id, offset=claimed.reconcile_offset)
             matches = [item for item in invoices if item.get("payload") == PREFIX + claimed.id]
         async with sessions() as session, session.begin():
+            session.info["transport_settings"] = settings
             order = await locked_order(session, claimed)
             if order is None:
                 return True
@@ -198,11 +212,13 @@ async def stars_invoice_step(sessions, settings, telegram, keyring):
     claimed = await _claim(sessions, Order, ("queued",), Order.provider == "telegram_stars")
     if not claimed:
         return False
+    from .interface_transport import origin
     async with sessions() as session, session.begin():
+        session.info["transport_settings"] = settings
         order = await locked_order(session, claimed)
         if not order:
             return True
-        if order.expires_at <= utcnow() or not stars_enabled(settings) or (
+        if origin(settings, order) != settings.interface_bot_id or order.expires_at <= utcnow() or not stars_enabled(settings) or (
             order.is_test != settings.telegram_test_environment
         ):
             order.status = "expired" if order.expires_at <= utcnow() else "cancelled"
@@ -224,6 +240,7 @@ async def stars_invoice_step(sessions, settings, telegram, keyring):
         await _defer(sessions, Order, claimed, getattr(exc, "code", "stars_invoice_url_invalid"))
         return True
     async with sessions() as session, session.begin():
+        session.info["transport_settings"] = settings
         order = await locked_order(session, claimed)
         if not order:
             return True
@@ -278,7 +295,9 @@ async def process_stars_update(session, settings, keyring, update, *, bot_id, in
     user = await session.scalar(select(Customer).where(
         Customer.id == order.customer_id, Customer.telegram_id == buyer, Customer.is_test == ingress_is_test
     ).with_for_update()) if order else None
-    valid = (user is not None and ingress_is_test == settings.telegram_test_environment
+    from .interface_transport import origin
+    ingress_origin = session.info.get("interface_origin", settings.legacy_interface_bot_id)
+    valid = (user is not None and origin(settings, order) == ingress_origin and ingress_is_test == settings.telegram_test_environment
              and raw.get("currency") == "XTR" and type(raw.get("total_amount")) is int
              and raw["total_amount"] == order.stars_amount)
     if isinstance(query, dict):
@@ -302,6 +321,8 @@ async def process_stars_update(session, settings, keyring, update, *, bot_id, in
     if not isinstance(charge, str) or not 0 < len(charge) <= 512:
         return True
     reference = "stars:" + sha256(charge.encode()).hexdigest()
+    if ingress_origin != settings.legacy_interface_bot_id:
+        reference = f"bot:{ingress_origin}:" + reference
     receipt, fresh = await _receipt(
         session, keyring, provider="circles_stars", reference=reference, kind=kind, order=None,
         bot_id=None, buyer=buyer, currency=str(raw.get("currency", "")), amount=str(raw.get("total_amount", "")),

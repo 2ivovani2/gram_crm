@@ -7,6 +7,7 @@ from .circles_bot import MOSCOW, next_scheduled_notice, notice_hours, visible
 from .circles_models import Author, Clip, Customer, NoticeConfig
 from .circles_text import render_text
 from .circles_ui import emoji, markup
+from .interface_transport import activated, owner_sources
 from .models import InboxEvent, Outbox, utcnow
 from .payments import enqueue
 
@@ -29,6 +30,8 @@ async def tick(sessions, settings, keyring):
                     daily_cutoff = next_scheduled_notice(active_slot)
         user = await session.scalar(select(Customer).where(Customer.opted_in, ~Customer.delivery_blocked,
             Customer.is_test == (settings.payment_environment == "test"),
+            or_(Customer.interface_bot_id == settings.interface_bot_id,
+                (Customer.interface_bot_id.is_(None) if settings.interface_bot_id == settings.legacy_interface_bot_id else False)),
             or_(Customer.idle_due <= now, daily_enabled and Customer.daily_due <= daily_cutoff))
             .order_by(Customer.idle_due.asc().nulls_last(), Customer.daily_due.asc().nulls_last(), Customer.id)
             .limit(1).with_for_update(skip_locked=True))
@@ -83,7 +86,7 @@ async def eligible(session, settings, row: Outbox, metadata) -> bool:
     if not settings.circles_enabled or utcnow() - datetime.fromisoformat(metadata["scheduled"]) > timedelta(minutes=15):
         return False
     user = await session.get(Customer, metadata["customer_id"])
-    if (not user or not user.opted_in or user.delivery_blocked or row.chat_id != user.telegram_id
+    if (not user or not activated(settings, user) or not user.opted_in or user.delivery_blocked or row.chat_id != user.telegram_id
             or user.is_test != (settings.payment_environment == "test")):
         return False
     if metadata["kind"] == "daily" and settings.circles_direct_sales:
@@ -97,6 +100,6 @@ async def eligible(session, settings, row: Outbox, metadata) -> bool:
             return False
     unchanged = user.notice_revision == metadata["revision"]
     return (unchanged or metadata["kind"] == "daily" and not settings.circles_direct_sales) and not await session.scalar(
-        select(InboxEvent.id).where(InboxEvent.source_key == "owner", InboxEvent.actor_telegram_id == row.chat_id,
+        select(InboxEvent.id).where(owner_sources(InboxEvent.source_key), InboxEvent.actor_telegram_id == row.chat_id,
                                    InboxEvent.status.in_(["pending", "processing"]),
                                    InboxEvent.created_at > user.last_activity_at).limit(1))

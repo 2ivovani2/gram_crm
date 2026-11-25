@@ -199,8 +199,9 @@ async def create_order(session: AsyncSession, *, bot_id: int, buyer_telegram_id:
     return order
 
 
-def enqueue(session, keyring, bot_id: int | None, buyer: int, method: str, payload: dict) -> None:
-    session.add(Outbox(bot_id=bot_id, chat_id=buyer, method=method,
+def enqueue(session, keyring, bot_id: int | None, buyer: int, method: str, payload: dict,
+            *, interface_bot_id: int | None = None) -> None:
+    session.add(Outbox(bot_id=bot_id, interface_bot_id=interface_bot_id, chat_id=buyer, method=method,
                        circles_notice="_circles_notice" in payload,
                        payload_ciphertext=keyring.encrypt(json.dumps(payload))))
 

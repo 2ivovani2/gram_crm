@@ -42,7 +42,7 @@ async def app(pg_url):
                         admin_proxy_secret="test-admin-proxy-secret-only-00000001",
                         super_admin_sso_username="operator")
     engine = build_engine(settings)
-    sessions = async_sessionmaker(engine, expire_on_commit=False)
+    sessions = async_sessionmaker(engine, expire_on_commit=False, info={"transport_settings": settings})
     async with engine.begin() as connection:
         names = ",".join(table.name for table in Base.metadata.sorted_tables)
         await connection.execute(text(f"TRUNCATE {names} RESTART IDENTITY CASCADE"))

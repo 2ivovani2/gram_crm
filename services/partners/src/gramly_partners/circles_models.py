@@ -32,6 +32,7 @@ class Customer(Base):
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     telegram_id: Mapped[int] = mapped_column(BigInteger)
+    interface_bot_id: Mapped[int | None] = mapped_column(BigInteger)
     is_test: Mapped[bool]
     username: Mapped[str] = mapped_column(String(64), default="")
     name: Mapped[str] = mapped_column(String(160), default="")
@@ -157,6 +158,7 @@ class Order(Base):
         Index("circles_order_claim", "status", "due_at"),
         Index("circles_order_customer", "customer_id", "created_at"),
     )
+    interface_bot_id: Mapped[int | None] = mapped_column(BigInteger)
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
     customer_id: Mapped[int] = mapped_column(ForeignKey("circles_customer.id"))
     pack_id: Mapped[int | None] = mapped_column(ForeignKey("circles_pack.id"))
@@ -232,6 +234,7 @@ class RandomSpin(Base):
               postgresql_where=text("stage IN ('dice','text','video')")),
         Index("circles_random_active", "created_at", postgresql_where=text("stage IN ('dice','text','video')")),
     )
+    interface_bot_id: Mapped[int | None] = mapped_column(BigInteger)
     id: Mapped[str] = mapped_column(String(32), primary_key=True)
     customer_id: Mapped[int] = mapped_column(ForeignKey("circles_customer.id"))
     clip_id: Mapped[int] = mapped_column(ForeignKey("circles_clip.id"))
@@ -241,3 +244,12 @@ class RandomSpin(Base):
     video_outbox_id: Mapped[int | None] = mapped_column(ForeignKey("partners_outbox.id", ondelete="SET NULL"))
     reveal_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class CustomerBotState(Base):
+    """Archived UI state; Customer holds the materialized state of its active bot."""
+    __tablename__ = "circles_customer_bot_state"
+    customer_id: Mapped[int] = mapped_column(ForeignKey("circles_customer.id"), primary_key=True)
+    interface_bot_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    snapshot: Mapped[dict] = mapped_column(JSONB, default=dict)

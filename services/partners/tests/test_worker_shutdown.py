@@ -91,7 +91,7 @@ async def test_stop_drains_admitted_work_before_close_and_never_starts_next_clai
         await asyncio.wait_for(task, 1)
     assert events[0] == "commit" and events.count("commit") == 1
     assert all(client.closed for client in clients) and engine.dispose.await_count == 1
-    assert sessions.kw["info"] == {"owner_ui_enabled": False}
+    assert sessions.kw["info"] == {"owner_ui_enabled": False, "transport_settings": settings}
     if active == "financial":
         assert ticks == 1
 
