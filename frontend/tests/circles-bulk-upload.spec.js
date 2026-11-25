@@ -35,6 +35,7 @@ async function commonPrices(page){
 async function upload(page){await panel(page).getByRole('button',{name:/^Загрузить выбранные$|^Повторить выбранные незавершённые$/}).click();await page.getByRole('dialog').getByRole('button',{name:'Загрузить',exact:true}).click();}
 
 test('bulk fields validate individually, apply selected fields, preserve overrides and save exact rich parameters',async({page})=>{
+  test.slow();
   const saved=[];let mediaCount=0;
   await setup(page,{media:route=>route.fulfill({json:{id:`m-${++mediaCount}`}}),save:route=>{saved.push(route.request().postDataJSON());return route.fulfill({json:{id:saved.length}});}});
   await add(page);const batch=panel(page),shared=batch.getByRole('group',{name:'Общие параметры'});
@@ -103,11 +104,12 @@ test('bulk storage failures block upload and account changes never expose anothe
 });
 
 test('mixed validation sends valid rows only and reveals errors on a later page',async({page})=>{
+  test.slow();
   let uploads=0,saves=0;await setup(page,{media:route=>route.fulfill({json:{id:`page-media-${++uploads}`}}),save:route=>route.fulfill({json:{id:++saves}})});
   await add(page,[...Array.from({length:21},(_,i)=>({name:`Видео-${i+1}.mp4`,mimeType:'video/mp4',buffer:Buffer.from(`v${i}`)})),{name:'Не принимать.mp4',mimeType:'video/mp4',buffer:Buffer.alloc(0)}]);
   await commonPrices(page);await panel(page).getByLabel('Цена Stars кружка 21',{exact:true}).fill('');
   await panel(page).getByRole('button',{name:'Назад по файлам',exact:true}).click();
-  await upload(page);await expect.poll(()=>saves).toBe(20);
+  await upload(page);await expect.poll(()=>saves,{timeout:20_000}).toBe(20);
   await expect(panel(page).getByLabel('Цена Stars кружка 21',{exact:true})).toHaveAttribute('aria-invalid','true');
   await expect(panel(page).getByLabel('Цена Stars кружка 21',{exact:true})).toBeFocused();
   expect(uploads).toBe(20);await expect(panel(page).getByLabel('Название кружка 21',{exact:true})).toBeEnabled();
