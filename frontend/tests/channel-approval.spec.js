@@ -74,8 +74,8 @@ test("backlog choice, validation, conflict reload and permission check", async (
   await expect(dialog.getByRole("textbox")).toHaveValue("00:01:00:00");
 });
 
-test("@visual channel settings and mobile sheet fit both themes", async ({ page }) => {
-  for (const theme of ["dark", "light"]) for (const width of [390,430,1440]) {
+for (const theme of ["dark", "light"]) for (const width of [390,430,1440]) {
+  test(`@visual channel settings and mobile sheet fit ${theme} at ${width}px`, async ({ page }) => {
     await page.setViewportSize({ width, height: 900 });
     await setup(page, { theme });
     await expect(page.locator(".workspace-detail-strip").getByText("1 из 3 каналов",{exact:true})).toBeVisible();
@@ -86,5 +86,5 @@ test("@visual channel settings and mobile sheet fit both themes", async ({ page 
     await page.screenshot({ path: `output/playwright/channel-approval-${theme}-${width}.png` });
     await page.keyboard.press("Escape");
     await expect(page.getByRole("dialog")).not.toBeVisible();
-  }
-});
+  });
+}
