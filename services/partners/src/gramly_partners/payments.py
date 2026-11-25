@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+from contextlib import nullcontext
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_CEILING, ROUND_DOWN, ROUND_HALF_UP, Decimal
 from itertools import cycle
@@ -770,8 +771,8 @@ async def _payout_step(sessions, settings, crypto) -> bool:
 
 
 async def tick(sessions: async_sessionmaker[AsyncSession], settings: Settings,
-               telegram: Telegram, keyring: TokenKeyring) -> bool:
-    async with httpx.AsyncClient() as client:
+               telegram: Telegram, keyring: TokenKeyring, *, client: httpx.AsyncClient | None = None) -> bool:
+    async with (nullcontext(client) if client is not None else httpx.AsyncClient()) as client:
         crypto = CryptoPay(client, settings.crypto_pay_api_token, settings.crypto_pay_api_base_url)
         # Rotate bounded work classes without letting a continuously replenished invoice lane starve payouts.
         from .circles_payments import stars_invoice_step

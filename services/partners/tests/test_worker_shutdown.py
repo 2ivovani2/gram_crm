@@ -69,7 +69,7 @@ async def test_stop_drains_admitted_work_before_close_and_never_starts_next_clai
         assert all(not client.closed for client in clients)
         events.append("commit")
     monkeypatch.setattr(worker, "process_inbox", admitted)
-    async def tick(*args):
+    async def tick(*args, **kwargs):
         nonlocal ticks
         ticks += 1
         assert not stop.is_set()
@@ -114,7 +114,7 @@ async def test_stop_during_claim_query_does_not_mark_row_processing():
             pass
         def begin(self):
             return self
-        async def scalar(self, _query):
+        async def scalar(self, _query, _params=None):
             stop.set()
             return row
     assert await worker.claim(Session, InboxEvent, 60, stop=stop) is None

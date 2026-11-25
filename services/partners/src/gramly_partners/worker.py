@@ -9,13 +9,14 @@ import secrets
 import signal
 import tempfile
 from datetime import datetime, timedelta
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
 import httpx
 from fastapi import HTTPException
 from prometheus_client import Counter, Gauge, start_http_server
-from sqlalchemy import and_, case, func, or_, select, text, update
+from sqlalchemy import BigInteger, DateTime, String, and_, bindparam, case, func, or_, select, text, update
 from sqlalchemy.ext.asyncio import AsyncSession, async_sessionmaker
 from sqlalchemy.orm import aliased
 
@@ -72,6 +73,74 @@ def lock_key(value: str) -> int:
     return int.from_bytes(hashlib.sha256(value.encode()).digest()[:8], "big", signed=True)
 
 
+@lru_cache(maxsize=32)
+def claim_statements(model, background_paused=False, lane=None):
+    # Cache only statement structure; clocks, bot origin and fairness cursor remain per claim.
+    now = bindparam("claim_now", type_=DateTime(timezone=True))
+    legacy_id = bindparam("claim_legacy_id", type_=BigInteger)
+    after = bindparam("claim_after", type_=String)
+    expired_sends = None
+    if model is Outbox:
+        expired = select(Outbox.id).where(
+            Outbox.status == "processing", Outbox.lease_until < now,
+            Outbox.method.in_(SEND_METHODS),
+        ).order_by(Outbox.lease_until, Outbox.id).limit(100).with_for_update(skip_locked=True).cte("expired_sends")
+        expired_sends = update(Outbox).where(Outbox.id.in_(select(expired.c.id))).values(
+            status="unknown", last_error_code="send_outcome_unknown", lease_token=None, lease_until=None)
+    expired_processing = and_(model.status == "processing", model.lease_until < now)
+    if model is Outbox:
+        expired_processing = and_(expired_processing, Outbox.method.not_in(SEND_METHODS))
+    available = or_(and_(model.status == "pending", model.due_at <= now), expired_processing)
+    query = select(model).where(available)
+    if model is Outbox and lane in {"payment", "normal"}:
+        query = query.where(Outbox.method == "answerPreCheckoutQuery" if lane == "payment"
+                            else Outbox.method != "answerPreCheckoutQuery")
+    if model is Outbox and lane == "normal":
+        query = query.where(Outbox.method != "sendVideoNote", Outbox.bot_id.is_not(None))
+    if model is Outbox and lane == "reply":
+        query = query.where(Outbox.bot_id.is_(None), Outbox.method.not_in(("answerPreCheckoutQuery", "sendVideoNote")))
+    if model is Outbox and lane == "media":
+        query = query.where(Outbox.method == "sendVideoNote")
+    if model is Outbox and background_paused:
+        query = query.where(Outbox.notification_state_id.is_(None), ~Outbox.circles_notice)
+
+    if model is Outbox:
+        prior = aliased(Outbox)
+        blocked = select(prior.id).where(
+            prior.id < Outbox.id, prior.chat_id == Outbox.chat_id,
+            prior.bot_id.is_not_distinct_from(Outbox.bot_id),
+            func.coalesce(prior.interface_bot_id, legacy_id) == func.coalesce(Outbox.interface_bot_id, legacy_id),
+            prior.method.in_(ORDERED_METHODS), prior.status.in_(["pending", "processing"]),
+            or_(~prior.circles_notice, Outbox.circles_notice, prior.status == "processing"),
+        ).exists()
+        source = func.concat(func.coalesce(Outbox.bot_id, 0), ":", func.coalesce(Outbox.interface_bot_id, legacy_id), ":", Outbox.chat_id)
+        query = query.where(or_(Outbox.method.not_in(ORDERED_METHODS), ~blocked))
+        query = query.order_by((Outbox.method != "answerPreCheckoutQuery"),
+                               or_(Outbox.notification_state_id.is_not(None), Outbox.circles_notice),
+                               case((source > after, 0), else_=1), source,
+                               (Outbox.method != "answerCallbackQuery"), (Outbox.method != "deleteMessage"), model.due_at, model.id)
+    else:
+        previous = aliased(InboxEvent)
+        earlier = select(previous.id).where(
+            previous.id < InboxEvent.id, previous.source_key == InboxEvent.source_key,
+            previous.status.in_(["pending", "processing"]),
+            or_(~owner_sources(InboxEvent.source_key),
+                previous.actor_telegram_id.is_not_distinct_from(InboxEvent.actor_telegram_id))).exists()
+        query = query.where(or_(~or_(owner_sources(InboxEvent.source_key), InboxEvent.source_key.like("operation:%")),
+                                ~earlier))
+        if lane:
+            query = query.where(owner_sources(InboxEvent.source_key) if lane == "owner"
+                                else InboxEvent.source_key.like(f"{lane}:%"))
+        source = case((owner_sources(InboxEvent.source_key), func.concat(InboxEvent.source_key, ":", InboxEvent.actor_telegram_id)),
+                      else_=InboxEvent.source_key)
+        priority = case((owner_sources(InboxEvent.source_key), 0),
+                        (InboxEvent.source_key.like("operation:%"), 1), else_=2)
+        query = query.order_by(*([priority] if lane is None else []),
+                               case((source > after, 0), else_=1),
+                               source, model.due_at, model.id)
+    return query.limit(1).with_for_update(skip_locked=True), expired_sends
+
+
 async def claim(sessions: async_sessionmaker[AsyncSession], model: Any, lease_seconds: int,
                 *, background_paused: bool = False, lane: str | None = None,
                 cursors: dict[str, str] | None = None, stop: asyncio.Event | None = None) -> tuple[int, str] | None:
@@ -80,69 +149,14 @@ async def claim(sessions: async_sessionmaker[AsyncSession], model: Any, lease_se
     now = utcnow()
     transport = getattr(sessions, "kw", {}).get("info", {}).get("transport_settings")
     legacy_id = transport.legacy_interface_bot_id if transport else 0
+    query, expired_sends = claim_statements(model, background_paused, lane)
+    params = {"claim_now": now, "claim_legacy_id": legacy_id,
+              "claim_after": (cursors or {}).get("outbox" if model is Outbox else lane or "all", "")}
     async with sessions() as session, session.begin():
-        if model is Outbox:
-            # A crash after Telegram accepted a send must never replay the business response blindly.
-            expired = select(Outbox.id).where(
-                Outbox.status == "processing", Outbox.lease_until < now,
-                Outbox.method.in_(SEND_METHODS),
-            ).order_by(Outbox.lease_until, Outbox.id).limit(100).with_for_update(skip_locked=True).cte("expired_sends")
-            await session.execute(update(Outbox).where(Outbox.id.in_(select(expired.c.id))).values(
-                status="unknown", last_error_code="send_outcome_unknown", lease_token=None, lease_until=None))
-        expired_processing = and_(model.status == "processing", model.lease_until < now)
-        if model is Outbox:
-            expired_processing = and_(expired_processing, Outbox.method.not_in(SEND_METHODS))
-        available = or_(and_(model.status == "pending", model.due_at <= now), expired_processing)
-        query = select(model).where(available)
-        if model is Outbox and lane in {"payment", "normal"}:
-            query = query.where(Outbox.method == "answerPreCheckoutQuery" if lane == "payment"
-                                else Outbox.method != "answerPreCheckoutQuery")
-        if model is Outbox and lane == "normal":
-            query = query.where(Outbox.method != "sendVideoNote", Outbox.bot_id.is_not(None))
-        if model is Outbox and lane == "reply":
-            query = query.where(Outbox.bot_id.is_(None), Outbox.method.not_in(("answerPreCheckoutQuery", "sendVideoNote")))
-        if model is Outbox and lane == "media":
-            query = query.where(Outbox.method == "sendVideoNote")
-        if model is Outbox and background_paused:
-            query = query.where(Outbox.notification_state_id.is_(None), ~Outbox.circles_notice)
-
-        if model is Outbox:
-            prior = aliased(Outbox)
-            blocked = select(prior.id).where(
-                prior.id < Outbox.id, prior.chat_id == Outbox.chat_id,
-                prior.bot_id.is_not_distinct_from(Outbox.bot_id),
-                func.coalesce(prior.interface_bot_id, legacy_id) == func.coalesce(Outbox.interface_bot_id, legacy_id),
-                prior.method.in_(ORDERED_METHODS), prior.status.in_(["pending", "processing"]),
-                or_(~prior.circles_notice, Outbox.circles_notice, prior.status == "processing"),
-            ).exists()
-            source = func.concat(func.coalesce(Outbox.bot_id, 0), ":", func.coalesce(Outbox.interface_bot_id, legacy_id), ":", Outbox.chat_id)
-            after = (cursors or {}).get("outbox", "")
-            query = query.where(or_(Outbox.method.not_in(ORDERED_METHODS), ~blocked))
-            query = query.order_by((Outbox.method != "answerPreCheckoutQuery"),
-                                   or_(Outbox.notification_state_id.is_not(None), Outbox.circles_notice),
-                                   case((source > after, 0), else_=1), source,
-                                   (Outbox.method != "answerCallbackQuery"), (Outbox.method != "deleteMessage"), model.due_at, model.id)
-        else:
-            previous = aliased(InboxEvent)
-            earlier = select(previous.id).where(
-                previous.id < InboxEvent.id, previous.source_key == InboxEvent.source_key,
-                previous.status.in_(["pending", "processing"]),
-                or_(~owner_sources(InboxEvent.source_key),
-                    previous.actor_telegram_id.is_not_distinct_from(InboxEvent.actor_telegram_id))).exists()
-            query = query.where(or_(~or_(owner_sources(InboxEvent.source_key), InboxEvent.source_key.like("operation:%")),
-                                    ~earlier))
-            if lane:
-                query = query.where(owner_sources(InboxEvent.source_key) if lane == "owner"
-                                    else InboxEvent.source_key.like(f"{lane}:%"))
-            after = (cursors or {}).get(lane or "all", "")
-            source = case((owner_sources(InboxEvent.source_key), func.concat(InboxEvent.source_key, ":", InboxEvent.actor_telegram_id)),
-                          else_=InboxEvent.source_key)
-            priority = case((owner_sources(InboxEvent.source_key), 0),
-                            (InboxEvent.source_key.like("operation:%"), 1), else_=2)
-            query = query.order_by(*([priority] if lane is None else []),
-                                   case((source > after, 0), else_=1),
-                                   source, model.due_at, model.id)
-        row = await session.scalar(query.limit(1).with_for_update(skip_locked=True))
+        if expired_sends is not None:
+            # A crash after Telegram accepted a send must never replay the response blindly.
+            await session.execute(expired_sends, params)
+        row = await session.scalar(query, params)
         if row is None or (stop is not None and stop.is_set()):
             return None
         row.status, row.lease_token = "processing", secrets.token_hex(16)
@@ -874,7 +888,7 @@ async def work(settings: Settings, *, stop: asyncio.Event | None = None) -> None
             pass
 
     from .media import download_client
-    async with httpx.AsyncClient(follow_redirects=False, limits=httpx.Limits(max_connections=4)) as client, download_client() as media_client:
+    async with httpx.AsyncClient(follow_redirects=False, limits=httpx.Limits(max_connections=4)) as client, download_client() as media_client, httpx.AsyncClient() as financial_client:
         telegram = Telegram(client, settings.telegram_api_base_url, test_environment=settings.telegram_test_environment,
                             media_client=media_client)
         owner_client = httpx.AsyncClient(follow_redirects=False, limits=httpx.Limits(max_connections=2))
@@ -955,7 +969,7 @@ async def work(settings: Settings, *, stop: asyncio.Event | None = None) -> None
             while not stop.is_set():
                 LOOP_HEARTBEAT.labels("financial").set_to_current_time()
                 try:
-                    await payments.tick(sessions, settings, telegram, keyring)
+                    await payments.tick(sessions, settings, telegram, keyring, client=financial_client)
                 except Exception:
                     logger.warning("partners_financial_work_unavailable")
                 # One bounded provider lane per process leaves shared Crypto Pay capacity for Hello.
