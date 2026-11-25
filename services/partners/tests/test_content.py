@@ -27,7 +27,8 @@ BOUNDARY = datetime(2026, 11, 30, 21, tzinfo=UTC)  # Dec1 00:00 Moscow
 
 
 @pytest_asyncio.fixture
-async def content_db():
+async def content_db(monkeypatch):
+    monkeypatch.setattr(content, "utcnow", lambda: NOW)
     url = os.environ.get("PARTNERS_TEST_DATABASE_URL", "")
     if not url:
         pytest.skip("Set PARTNERS_TEST_DATABASE_URL to the isolated content test database")

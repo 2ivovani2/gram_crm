@@ -85,3 +85,7 @@ to be replaced during a role-specific release.
 First PR279 CI attempt stopped before tests: new Python cache validation rejected
 the runner's shared writable `/root/.cache`. Each Python job now creates a private
 temporary XDG/pip cache before setup-python; shared permissions are not relaxed.
+The separately isolated legacy content suite also exposed a fixture clock mismatch:
+it scheduled work at the real date but drained at a fixed November20 clock. The
+fixture now freezes both operations consistently; all18 cases pass. Production
+content allocation code is unchanged.
