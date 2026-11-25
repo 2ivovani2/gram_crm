@@ -34,6 +34,7 @@ from aiogram.types import (
     ReplyKeyboardMarkup,
     TelegramObject,
     Update,
+    User,
     WebAppInfo,
 )
 from aiogram.types import (
@@ -954,8 +955,9 @@ async def receive_token(message: Message, owner: Owner, state: FSMContext) -> No
     try:
         async with Bot(token=token) as probe:
             info = await probe.get_me()
+        identity = User(id=info.id, is_bot=info.is_bot, first_name=info.first_name, username=info.username)
         async with session_factory() as session:
-            managed = await create_managed_bot(session, owner.id, token, info, settings)
+            managed = await create_managed_bot(session, owner.id, token, identity, settings)
         await configure_customer_webhook(managed, token, settings)
         async with session_factory() as session:
             await set_webhook_configured(session, managed.id, True)

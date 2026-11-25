@@ -97,7 +97,7 @@ jobs:
           install --mode 0755 kubectl /usr/local/bin/kubectl
       - run: |
           python -m pip install --upgrade "pip>=26.2.1,<27" "setuptools>=84.1.0,<85"
-          python -m pip install -e shared -e "services/welcome[dev]"
+          python -m pip install ./shared -e "services/welcome[dev]"
       - name: Known dependency vulnerabilities
         run: |
           python -m pip list --format=freeze --exclude-editable > /tmp/gramly-welcome-dependencies.txt

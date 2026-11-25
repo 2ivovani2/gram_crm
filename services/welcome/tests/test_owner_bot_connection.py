@@ -98,7 +98,8 @@ async def test_setup_addbot_caller_keeps_return_context(monkeypatch: pytest.Monk
 async def token_flow(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     state = context()
     await state.set_state(owner_bot.AddBotState.waiting_for_token)
-    provider = SimpleNamespace(get_me=AsyncMock(return_value=SimpleNamespace(id=100, username="synthetic_bot")))
+    provider = SimpleNamespace(get_me=AsyncMock(return_value=SimpleNamespace(
+        id=100, is_bot=True, first_name="Synthetic", username="synthetic_bot")))
     @asynccontextmanager
     async def bot(token: str) -> AsyncIterator[SimpleNamespace]:
         yield provider
@@ -169,6 +170,8 @@ async def test_valid_token_reaches_channel_step_and_can_retry_after_failure(toke
     flow.provider.get_me.side_effect = None
     await owner_bot.receive_token(flow.message, flow.owner, flow.state)
     flow.configure_customer_webhook.assert_awaited_once_with(flow.managed, flow.message.text, flow.settings)
+    identity = flow.create_managed_bot.await_args.args[3]
+    assert (identity.id, identity.is_bot, identity.username, identity.full_name) == (100, True, "synthetic_bot", "Synthetic")
     flow.set_webhook_configured.assert_awaited_once()
     assert flow.set_webhook_configured.await_args.args[1:] == (flow.managed.id, True)
     flow.delete_bot.assert_not_awaited()

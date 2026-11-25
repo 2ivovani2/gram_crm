@@ -248,6 +248,8 @@ async def test_callback_ack_does_not_delay_video_but_actual_messages_keep_the_li
     from gramly_partners.circles_models import ClipAccess, Customer
     from gramly_partners.models import Outbox, utcnow
 
+    now = utcnow()
+    monkeypatch.setattr(worker, "utcnow", lambda: now)
     sessions, settings, keys = context(app)
     clip, _, _, _ = await catalog(sessions)
     async with sessions() as session, session.begin():
@@ -255,8 +257,8 @@ async def test_callback_ack_does_not_delay_video_but_actual_messages_keep_the_li
         session.add(user)
         await session.flush()
         session.add(ClipAccess(customer_id=user.id, clip_id=clip))
-        session.add(Outbox(chat_id=601, method=previous_method, status="sent", sent_at=utcnow(), payload_ciphertext=keys.encrypt("{}")))
-        row = Outbox(chat_id=601, method="sendVideoNote", payload_ciphertext=keys.encrypt(json.dumps({
+        session.add(Outbox(chat_id=601, method=previous_method, status="sent", sent_at=now, payload_ciphertext=keys.encrypt("{}")))
+        row = Outbox(chat_id=601, method="sendVideoNote", due_at=now, payload_ciphertext=keys.encrypt(json.dumps({
             "customer_id": user.id, "circles_clip_id": clip, "chat_id": 601})))
         session.add(row)
     monkeypatch.setattr(media, "download_video", AsyncMock(side_effect=lambda _s, _m, file: file.write(b"video")))

@@ -89,3 +89,12 @@ The separately isolated legacy content suite also exposed a fixture clock mismat
 it scheduled work at the real date but drained at a fixed November20 clock. The
 fixture now freezes both operations consistently; all18 cases pass. Production
 content allocation code is unchanged.
+
+The next CI run exposed another real-time test dependency: the one-second
+per-chat limit elapsed while the slow runner prepared its fixture. Both the
+worker clock and queued timestamp are now fixed; all13 media-cache tests pass.
+CI installs the shared package as a normal typed wheel so mypy can resolve it.
+New aiogram versions return BotFullInfo from getMe; the connection flow normalizes
+the four existing identity fields to User for its unchanged repository contract.
+All15 owner connection tests pass, including the normalized identity assertion.
+Final Ruff and whitespace checks pass. Production rollout remains gated on CI.
