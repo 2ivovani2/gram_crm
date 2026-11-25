@@ -138,3 +138,11 @@ tests passed; the preceding full Circles core run passed368 tests with one opt-i
 load check skipped. The fresh legacy upgrade preserved old finances, media and
 immutable journal protection. Strict mypy covered241 files, Ruff passed, Welcome
 build/TypeScript passed, and all12 Chromium analytics checks passed again.
+
+All seven application/browser/infrastructure/security checks passed on92b4d5d.
+The final image job exhausted Node's default heap at about384MiB during the
+Welcome Vite build. The Docker build step now gives Node a512MiB heap within
+the existing CI proxy's768MiB/0.5CPU limit. A classic container build with those
+exact limits and the CI loopback-only API alias passed, including nginx-t.
+No running-service resources changed. The final source revision must still
+pass all required CI checks before any application rollout or migration.
