@@ -100,7 +100,7 @@ jobs:
           python -m pip install ./shared -e "services/welcome[dev]"
       - name: Known dependency vulnerabilities
         run: |
-          python -m pip list --format=freeze --exclude-editable > /tmp/gramly-welcome-dependencies.txt
+          python -m pip list --format=freeze --exclude-editable --exclude gramly-gateways > /tmp/gramly-welcome-dependencies.txt
           python -m pip_audit --strict --disable-pip --no-deps -r /tmp/gramly-welcome-dependencies.txt
       - name: Verify PostgreSQL service DNS
         run: |

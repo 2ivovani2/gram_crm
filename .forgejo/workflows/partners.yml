@@ -40,7 +40,7 @@ jobs:
         run: python -m pytest shared/tests -q
       - name: Known dependency vulnerabilities
         run: |
-          python -m pip list --format=freeze --exclude-editable > /tmp/gramly-partners-dependencies.txt
+          python -m pip list --format=freeze --exclude-editable --exclude gramly-gateways > /tmp/gramly-partners-dependencies.txt
           python -m pip_audit --strict --disable-pip --no-deps -r /tmp/gramly-partners-dependencies.txt
       - name: Install media validator
         run: apt-get update && apt-get install -y --no-install-recommends ffmpeg
