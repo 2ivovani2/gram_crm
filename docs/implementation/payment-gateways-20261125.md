@@ -115,3 +115,8 @@ environment,due time,ID: the same check read2 blocks with no historical rows
 The original additive migration creates this index with the new empty tables;
 no production history is reindexed. A schema regression keeps its predicate in
 sync with the worker's active states, retaining paid-but-unapplied recovery.
+
+CI completed the application/financial suites, then caught a manifest-rendering
+regression: the new Welcome billing egress rule retained its production name in
+staging output. The renderer now gives it the same staging suffix as its existing
+shared-namespace rules. This is an offline rendering correction; staging stays off.
