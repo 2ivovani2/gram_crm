@@ -156,6 +156,8 @@ async def tick(sessions, settings, keyring, client):
             row.status, row.error = "failed", "interface_retired"
             order = await session.get(Order, row.target_id, with_for_update=True)
             order.status, order.last_error_code = "cancelled", "interface_retired"
+    if old:
+        return True
     async def notification(session, row, event):
         await notify(session, settings, keyring, row, event)
     async def fulfillment(session, row, event):

@@ -205,3 +205,37 @@ async def test_pending_old_paid_receipt_is_rebuilt_once_without_invoice_cleanup(
         assert len(rows) == 1 and rows[0].interface_bot_id == 654321
         assert (await session.get(Order, order_id)).invoice_message_ids == [999]
         assert await session.scalar(select(Customer.views)) == 10
+
+
+async def test_retired_checkout_batches_never_reach_provider_creation(app, monkeypatch):
+    from datetime import timedelta
+    from unittest.mock import AsyncMock
+
+    from gramly_partners import circles_gateways
+    from gramly_partners.gateway_models import GatewayCheckout
+
+    sessions, settings, keys = context(app)
+    _, _, pack, _ = await catalog(sessions)
+    await tap(sessions, settings, keys, 301)
+    async with sessions() as session, session.begin():
+        user = await session.scalar(select(Customer))
+        for index in range(21):
+            order = Order(customer_id=user.id, pack_id=pack, kind="views", units=10,
+                provider="hosted", gateway_amount=1000, gateway_currency="RUB", gateway_method="sbp",
+                is_test=True, expires_at=utcnow() + timedelta(hours=1))
+            session.add(order)
+            await session.flush()
+            session.add(GatewayCheckout(idempotency_key=f"retired-{index}", target_kind="circles", target_id=order.id,
+                payer_id=user.id, method="sbp", amount=1000, currency="RUB", is_test=True, snapshot={},
+                expires_at=order.expires_at))
+    move(sessions, settings)
+    provider = AsyncMock(return_value=False)
+    monkeypatch.setattr(circles_gateways, "step", provider)
+    assert await circles_gateways.tick(sessions, settings, keys, None)
+    assert await circles_gateways.tick(sessions, settings, keys, None)
+    provider.assert_not_awaited()
+    async with sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(Order).where(Order.status == "cancelled")) == 21
+        assert await session.scalar(select(func.count()).select_from(GatewayCheckout).where(GatewayCheckout.status == "failed")) == 21
+    assert not await circles_gateways.tick(sessions, settings, keys, None)
+    provider.assert_awaited_once()

@@ -28,7 +28,7 @@ history do not change. Native Telegram chats stay with their original bot.
 ## Release checklist
 
 - [x] Rebased release work on Forgejo main including task 89.
-- [x] Main local API/runtime suite: 413 passed, 1 environment-dependent skip.
+- [x] Main local API/runtime suite: 414 passed, 1 environment-dependent skip.
 - [x] Operations self-checks: 25 passed; offline recovery configuration validated.
 - [x] Regressions cover balance/access preservation, bot-scoped dedup, old-chat
   silence, delayed receipt, original-bot Stars/refunds and paid random operations.
@@ -36,7 +36,8 @@ history do not change. Native Telegram chats stay with their original bot.
 - [ ] Exact-source CI and immutable images.
 - [ ] Fresh completed backup and final archived WAL.
 - [ ] Compatible API and worker rollout while old bot remains active.
-- [ ] New bot administrator rights in required channel and profile reconciliation.
+- [x] Required subscription temporarily disabled by user request on all four current replicas.
+- [ ] New bot profile reconciliation; channel rights only required if subscription is reenabled.
 - [ ] Switch API/worker credentials; verify both replicas' imported source.
 - [ ] Ordinary new `/start`, predecessor silence and 30-minute observation.
 
