@@ -7,6 +7,7 @@ import { CircleEmoji, CircleSpan, CirclesRichField, richForm } from "./circles-r
 import "./admin-circles.css";
 import CirclesBulkUpload from "./circles-bulk-upload";
 const CirclesAnalytics = React.lazy(() => import("./circles-analytics"));
+const CirclesReferrals = React.lazy(() => import("./circles-referrals"));
 
 type RecordRow = Record<string, unknown> & { id: number | string };
 type PageData = { items: RecordRow[]; page: number; has_more: boolean };
@@ -22,6 +23,7 @@ type ItemType = "clips" | "authors" | "packs" | "tasks";
 const tabs = [
   ["Пользователи", "analytics.view"], ["Покупки", "analytics.view"],
   ["Кружки", "content.view"], ["Тарифы", "pricing.manage"], ["Уведомления", "content.view"], ["Аналитика", "analytics.view"],
+  ["Рефералы", "analytics.view"],
 ] as const;
 const labels = {
   clips: ["Кружки", "кружок"], authors: ["Анкеты авторов", "анкету"],
@@ -676,7 +678,7 @@ export default function AdminCircles({ access, onLeaveGuard }: {
     <nav className="partners-admin-nav" aria-label="Разделы магазина">{available.map(([name]) =>
       <Button key={name} variant="ghost" aria-current={tab === name ? "page" : undefined}
         onClick={() => guard(() => select(name))}>{name}</Button>)}</nav>
-    {(tab === "Пользователи" || tab === "Покупки" || tab === "Аналитика") && <label>Учёт
+    {(tab === "Пользователи" || tab === "Покупки" || tab === "Аналитика" || tab === "Рефералы") && <label>Учёт
       <select value={String(isTest)} onChange={event => {
         const next = event.target.value === "true"; guard(() => setTest(next));
       }}>
@@ -685,6 +687,8 @@ export default function AdminCircles({ access, onLeaveGuard }: {
     {tab === "Пользователи" && <Customers key={String(isTest)} isTest={isTest} canGrant={allowed(access, "access.manage")} guard={guard} changed={setDirty} />}
     {tab === "Покупки" && <Purchases key={String(isTest)} isTest={isTest} />}
     {tab === "Аналитика" && <React.Suspense fallback={<Loading/>}><CirclesAnalytics key={String(isTest)} isTest={isTest}/></React.Suspense>}
+    {tab === "Рефералы" && <React.Suspense fallback={<Loading/>}><CirclesReferrals key={String(isTest)} isTest={isTest}
+      canManage={allowed(access,"payouts.manage")} guard={guard} setDirty={setDirty}/></React.Suspense>}
     {tab === "Кружки" && <>
       <nav className="partners-actions" aria-label="Управление каталогом">
         {(["clips", "authors"] as const).map(value =>

@@ -61,6 +61,7 @@ ACTION_ICONS = {
     "notices": "notice", "on": "notice", "off": "close", "close": "close", "support": "support",
     "faq": "info", "rules": "info", "reminder": "open", "menu": "menu",
     "random": "random", "spin": "random", "randomcancel": "close",
+    "referrals": "invite", "refhistory": "purchases", "refpayments": "balance", "refwithdraw": "balance",
     "buy": "shop", "pay": "shop", "offer": "shop", "bought": "purchases", "skip": "next",
     "profiletext": "authors", "filter": "feed", "alt_feed": "feed",
 }
@@ -90,11 +91,13 @@ def keyboard_button(label, icon=None, style=None):
     return result
 
 
-def menu(*, direct=False, random_enabled=False):
+def menu(*, direct=False, random_enabled=False, referrals_enabled=False):
     shortcut = ("Мои покупки", "purchases:0") if direct else ("Задания", "tasks:0")
     rows = [*MENU]
     if random_enabled:
         rows.insert(1, [("Случайный кружок", "random", "random", "primary")])
+    if referrals_enabled:
+        rows.append([("Реферальная программа", "referrals", "invite", None)])
     return markup([*rows, [shortcut]])
 
 

@@ -139,6 +139,8 @@ def resource_permission(path: str, method: str) -> str | None:
     resource, _, suffix = path.strip("/").partition("/")
     if resource == "circles":
         section = suffix.split("/", 1)[0]
+        if section in {"referrals", "referral-payouts"}:
+            return "analytics.view" if method == "GET" else "payouts.manage"
         if section == "customers" and method == "POST" and suffix.endswith("/grants"):
             return "access.manage"
         if section in {"customers", "purchases", "legacy", "analytics"} and method == "GET":

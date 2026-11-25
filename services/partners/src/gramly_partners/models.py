@@ -327,6 +327,7 @@ from . import (  # noqa: E402,F401
     buyer_notifications,
     circles_analytics_models,
     circles_models,
+    circles_referral_models,
     content_models,
     maintenance,
     payment_models,

@@ -145,6 +145,8 @@ async def apply(session, settings, keyring, row, event):
     elif event == "refunded" and order.status != "refunded":
         # Spent views and shared clip access cannot safely be subtracted from an unrelated purchase.
         order.status, order.last_error_code = "refunded", "refund_access_review"
+        from .circles_referrals import refund
+        await refund(session, order.id)
         from .interface_transport import payment_notice
         payment_notice(session, settings, keyring, user, {"chat_id": user.telegram_id,
             "text": "По платежу зарегистрирован возврат. Корректировку покупки проверяет поддержка: /paysupport."})

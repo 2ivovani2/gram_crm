@@ -1,3 +1,5 @@
+from datetime import datetime
+from decimal import Decimal
 from functools import lru_cache
 from typing import Literal
 
@@ -48,6 +50,10 @@ class Settings(GatewaySettings):
     circles_stars_checkout_enabled: bool = False
     circles_random_enabled: bool = False
     circles_analytics_enabled: bool = False
+    circles_referrals_enabled: bool = False
+    circles_referrals_started_at: datetime | None = None
+    circles_referral_admin_id: int | None = Field(default=None, gt=0)
+    circles_referral_stars_usd_rate: Decimal = Field(default=Decimal("0.013"), gt=0, le=1)
     circles_sticker_file_id: str = ""
     circles_digest_sticker_file_id: str = ""
     # Legacy configuration compatibility; Telegram identities never grant staff access.
@@ -126,6 +132,10 @@ class Settings(GatewaySettings):
 
     @model_validator(mode="after")
     def payment_transport(self):
+        if self.circles_referrals_enabled and (
+                self.circles_referrals_started_at is None or self.circles_referrals_started_at.tzinfo is None
+                or not self.circles_referral_admin_id):
+            raise ValueError("Referral activation requires an aware launch epoch and verified operator ID")
         if self.retired_interface_bot_id:
             old_prefix = self.retired_interface_bot_token.partition(":")[0]
             if (not self.circles_enabled or not old_prefix.isdecimal()

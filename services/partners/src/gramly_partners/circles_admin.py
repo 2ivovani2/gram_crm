@@ -5,6 +5,7 @@ from uuid import uuid4
 
 import httpx
 from fastapi import APIRouter, HTTPException, Query, Request
+from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field, StringConstraints, model_validator
 from sqlalchemy import func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
@@ -111,8 +112,102 @@ async def page_rows(session, query, page):
     return list(await session.scalars(query.offset((page - 1) * PAGE).limit(PAGE + 1)))
 
 
+class ReferralPayoutAction(BaseModel):
+    action: Literal["take", "paid", "reject", "review", "release"]
+    revision: int = Field(gt=0)
+    is_test: bool
+    reason: str = Field(default="", max_length=512)
+    tx_hash: str | None = Field(default=None, pattern=r"^[a-fA-F0-9]{64}$")
+    network_fee: str = Field(default="0", max_length=32)
+    no_transfer_confirmed: bool = False
+
+
+def referral_payout_json(row, keys=None):
+    from .circles_referrals import money
+    value = {**mapping(row, "id customer_id is_test status revision tx_hash reason actor created_at updated_at"),
+        "amount": money(row.amount_micro), "network_fee": money(row.network_fee_micro), "network": "TRC20"}
+    if keys is not None:
+        value["address"] = keys.decrypt(row.address_ciphertext)
+    return jsonable_encoder(value)
+
+
+@router.get("/referrals")
+async def referrals(admin: AdminDep, session: SessionDep, is_test: bool = False, page: Page = 1):
+    from .circles_referral_models import ReferralSale, ReferralWallet
+    from .circles_referrals import wallet_json
+    await session.execute(text("SET LOCAL statement_timeout='500ms'"))
+    waiting = select(ReferralSale.order_id).where(ReferralSale.inviter_id == Customer.id,
+        ReferralSale.stage == "valuation").exists()
+    rows = (await session.execute(select(Customer, ReferralWallet, waiting).join(ReferralWallet,
+        ReferralWallet.customer_id == Customer.id).where(Customer.is_test == is_test)
+        .order_by(Customer.id.desc()).offset((page - 1) * PAGE).limit(PAGE + 1))).all()
+    return {"items": [{"id": u.id, "username": u.username, "valuation_pending": pending, **wallet_json(w)} for u, w, pending in rows[:PAGE]],
+        "page": page, "has_more": len(rows) > PAGE}
+
+
+@router.get("/referrals/entries")
+async def referral_entries(admin: AdminDep, session: SessionDep, is_test: bool = False, page: Page = 1,
+                           customer_id: Annotated[int | None, Query(gt=0)] = None):
+    from .circles_referral_models import ReferralEntry
+    from .circles_referrals import money
+    await session.execute(text("SET LOCAL statement_timeout='500ms'"))
+    query = select(ReferralEntry).where(ReferralEntry.is_test == is_test)
+    if customer_id:
+        query = query.where(ReferralEntry.customer_id == customer_id)
+    rows = await page_rows(session, query.order_by(ReferralEntry.id.desc()), page)
+    return list_result(rows, page, lambda r: {**mapping(r, "id customer_id kind order_id payout_id actor at"),
+        "pending": money(r.pending_delta), "balance": money(r.balance_delta),
+        "reserved": money(r.reserved_delta), "paid": money(r.paid_delta)})
+
+
+@router.get("/referral-payouts")
+async def referral_payouts(admin: AdminDep, session: SessionDep, is_test: bool = False, page: Page = 1,
+                          status: Literal["all", "requested", "processing", "review", "paid", "rejected", "cancelled"] = "all"):
+    from .circles_referral_models import ReferralPayout
+    await session.execute(text("SET LOCAL statement_timeout='500ms'"))
+    query = select(ReferralPayout).where(ReferralPayout.is_test == is_test)
+    if status != "all":
+        query = query.where(ReferralPayout.status == status)
+    return list_result(await page_rows(session, query.order_by(ReferralPayout.created_at.desc(), ReferralPayout.id), page),
+        page, referral_payout_json)
+
+
+@router.get("/referral-payouts/{ident}")
+async def referral_payout_detail(ident: str, admin: AdminDep, session: SessionDep, settings: SettingsDep, is_test: bool = False):
+    from .circles_referral_models import ReferralPayout
+    require_permission(admin, "payouts.manage")
+    row = await session.get(ReferralPayout, ident)
+    if not row or row.is_test != is_test:
+        raise HTTPException(404, "Заявка не найдена")
+    return referral_payout_json(row, TokenKeyring.parse(settings.token_encryption_keys))
+
+
+@router.post("/referral-payouts/{ident}/actions")
+async def referral_payout_action(ident: str, body: ReferralPayoutAction, request: Request,
+                                admin: MutationAdminDep, session: SessionDep, settings: SettingsDep):
+    from .circles_referral_models import ReferralPayout
+    from .circles_referrals import micro, payout_action
+    require_permission(admin, "payouts.manage")
+    async def operation():
+        row = await session.get(ReferralPayout, ident)
+        if not row or row.is_test != body.is_test:
+            raise HTTPException(404, "Заявка не найдена")
+        if body.action == "release" and not body.no_transfer_confirmed:
+            raise HTTPException(422, "Для снятия резерва подтвердите, что внешний перевод не выполнен")
+        value = await payout_action(session, settings, TokenKeyring.parse(settings.token_encryption_keys), ident,
+            body.action, body.revision, actor="sso:" + admin.username, reason=body.reason,
+            tx_hash=body.tx_hash, fee_micro=micro(body.network_fee, zero=True))
+        return referral_payout_json(value)
+    try:
+        return await mutate(request, session, "circles:referral-payout:" + ident, body.model_dump(), operation,
+            actor=admin.username, resource="circles_referral_payout:" + ident, reason=body.reason or "Ручная выплата USDT")
+    except IntegrityError:
+        await session.rollback()
+        raise HTTPException(409, "Финансовые данные изменились или транзакция уже использована. Откройте заявку заново") from None
+
+
 @router.get("/analytics/{section}")
-async def analytics(section: Literal["overview", "activation", "content", "quality"], admin: AdminDep,
+async def analytics(section: Literal["overview", "activation", "content", "quality", "referrals"], admin: AdminDep,
                     session: SessionDep, days: Literal["7", "30", "90"] = "7", is_test: bool = False):
     from .circles_analytics import snapshot
     await session.execute(text("SET LOCAL statement_timeout='500ms'"))

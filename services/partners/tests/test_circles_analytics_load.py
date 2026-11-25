@@ -5,6 +5,7 @@ import os
 import statistics
 import sys
 from collections import deque
+from datetime import UTC, datetime
 from pathlib import Path
 from time import perf_counter
 from types import SimpleNamespace
@@ -24,6 +25,10 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.skipif(os.environ.get("PARTNERS_A
 async def test_video_handler_with_concurrent_analytics(app, monkeypatch, tmp_path):
     sessions, settings, keys = context(app)
     settings.circles_direct_sales = True
+    if os.environ.get("BENCH_REFERRALS") == "1":
+        settings.circles_referrals_started_at = datetime.now(UTC)
+        settings.circles_referrals_enabled = True
+        settings.circles_referral_admin_id = 999
     clip, _, _, _ = await catalog(sessions)
     await tap(sessions, settings, keys, 301)
     async with sessions() as session, session.begin():

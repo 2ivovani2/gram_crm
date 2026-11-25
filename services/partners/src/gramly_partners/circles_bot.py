@@ -56,7 +56,9 @@ def send(session, keyring, buyer, text, rows=(), *, welcome=False, direct=False,
     if any(url in text for _, url in LEGAL_DOCUMENTS.values()):
         payload["link_preview_options"] = {"is_disabled": True}
     if welcome:
-        payload["reply_markup"] = menu(direct=direct, random_enabled=random_enabled)
+        settings = session.info.get("transport_settings")
+        payload["reply_markup"] = menu(direct=direct, random_enabled=random_enabled,
+            referrals_enabled=bool(settings and (settings.circles_referrals_enabled or settings.circles_referrals_started_at)))
     else:
         payload["reply_markup"] = markup(rows, navigation=True)
     if protect:
@@ -98,6 +100,11 @@ async def customer(session, actor, is_test, at, ref, *, direct=False, interval=4
     user = (await session.scalars(select(Customer).where(Customer.telegram_id == ident,
         Customer.is_test == is_test).with_for_update())).one()
     if created is not None:
+        if inviter and transport and transport.circles_referrals_enabled:
+            from .circles_referral_models import ReferralParticipant
+            from .circles_referrals import entry
+            session.add(ReferralParticipant(customer_id=user.id, inviter_id=inviter, is_test=is_test, joined_at=at))
+            await entry(session, key=f"joined:{user.id}", is_test=is_test, kind="joined", customer_id=user.id, metrics={"invited": 1})
         if transport is not None:
             from .circles_models import CustomerBotState
             session.add(CustomerBotState(customer_id=user.id, interface_bot_id=transport.interface_bot_id,
@@ -737,8 +744,12 @@ async def handle(session, settings, keyring, event, update):
     user = await customer(session, actor, settings.payment_environment == "test", event.created_at,
                           argument.strip() if command == "/start" and not callback else "", direct=direct, interval=interval)
     state = user.screen
+    from .circles_referral_bot import input_route
+    referral_input = await input_route(session, settings, keyring, user, message_text, callback, command)
+    if referral_input:
+        action, args = referral_input
     if (not callback and not legacy_action
-            and command not in {"/start", "/menu", "/help", *commands, *LEGAL_DOCUMENTS}):
+            and not referral_input and command not in {"/start", "/menu", "/help", *commands, *LEGAL_DOCUMENTS}):
         return
     pending = state.get("pending", {})
     in_progress = bool(pending and await session.scalar(select(Outbox.status).where(
@@ -747,7 +758,7 @@ async def handle(session, settings, keyring, event, update):
         if (not state.get("message_id") or version != state.get("version")
                 or callback_message_id != state["message_id"] or in_progress):
             return
-    elif callback and state.get("message_id") and action not in {"bought", "reminder", "notice", "random"}:
+    elif callback and state.get("message_id") and action not in {"bought", "reminder", "notice", "random", "referrals", "refadmin"}:
         # Old scheduled notifications could link directly to «Смотреть кружки».
         keyboard = (message or {}).get("reply_markup", {}).get("inline_keyboard")
         single_button = keyboard and len(keyboard) == 1 and len(keyboard[0]) == 1
@@ -762,7 +773,7 @@ async def handle(session, settings, keyring, event, update):
             and (not callback or message.get("video_note"))):
         return
 
-    external = callback and not version and raw.removeprefix("circles:").split(":", 1)[0] in {"notice", "random", "bought", "reminder"}
+    external = callback and not version and raw.removeprefix("circles:").split(":", 1)[0] in {"notice", "random", "bought", "reminder", "referrals", "refadmin"}
     request = {"customer": user, "settings": settings,
                "force_send": bool(not callback and command == "/start" or external and callback_message_id != state.get("message_id"))}
     session.info["circles_screen"] = request
@@ -788,9 +799,12 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
     if value > 2**31 - 1:
         return
     if action in {"menu", "close", "home", "randomcancel"}:
-        user.screen = {**user.screen, "random_return": False, "random_confirm": None}
+        user.screen = {**user.screen, "random_return": False, "random_confirm": None, "referral_input": None}
         action = "menu"
-    if action in {"random", "spin"}:
+    if action.startswith("ref") or action == "invite" and (settings.circles_referrals_enabled or settings.circles_referrals_started_at):
+        from .circles_referral_bot import route
+        await route(session, settings, keyring, user, action, args)
+    elif action in {"random", "spin"}:
         from .circles_random import open_random
         if action == "random" and not args or action == "spin" and len(args) == 1 and len(args[0]) == 32:
             await open_random(session, settings, keyring, user, args[0] if action == "spin" else None)
@@ -945,7 +959,7 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
         details = ("Просмотр нового кружка стоит один просмотр. Полная анкета стоит одно раскрытие. "
                    "Повторный доступ бесплатный. Просмотры и раскрытия можно получить в магазине или за задания.")
         if direct:
-            details = ("Первые три новых кружка бесплатны для новых пользователей. Новые кружки открываются за просмотры из магазина. "
+            details = ("Первые два новых кружка бесплатны для новых пользователей. Новые кружки открываются за просмотры из магазина. "
                        "Анкеты и повторные просмотры бесплатны. Контакт и комплект кружков можно купить отдельно.")
         if action == "rules":
             details += f"\n\n{legal_document_links()}"

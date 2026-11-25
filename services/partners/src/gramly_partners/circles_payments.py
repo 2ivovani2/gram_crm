@@ -67,6 +67,9 @@ async def settle(session, keyring, raw: dict, *, is_test: bool, settings=None) -
 
 
 async def fulfill(session, keyring, user, order, paid, provider_invoice_id, *, settings=None):
+    if settings is not None:
+        from .circles_referrals import obligation
+        await obligation(session, settings, user, order, paid)
     receipt = {"chat_id": user.telegram_id, "_circles_paid": order.id}
     if order.purchase:
         await session.execute(insert(ClipAccess).values([
@@ -337,6 +340,8 @@ async def process_stars_update(session, settings, keyring, update, *, bot_id, in
         if order.status == "pending" or order.provider_invoice_id == reference:
             order.provider_invoice_id = reference
             order.status, order.last_error_code = "refunded", "refund_access_review"
+            from .circles_referrals import refund
+            await refund(session, order.id)
     elif order.status == "pending":
         paid = payment_time(message.get("date"))
         if paid is None:

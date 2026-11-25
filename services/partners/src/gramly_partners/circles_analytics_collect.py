@@ -143,6 +143,10 @@ async def roll_events(session, now):
 
 
 async def financial_fact(session, kind, source):
+    if kind == "referral":
+        from .circles_referral_analytics import financial_fact as referral_fact
+        await referral_fact(session, source)
+        return
     if kind == "order":
         row = await session.get(Order, source)
         if row is None:
@@ -531,26 +535,40 @@ async def collect(sessions, client, settings, *, now=None):
             except (DBAPIError, ValueError):
                 logger.warning("circles_analytics_reactions_unavailable")
             for is_test in (False, True):
+                from .circles_referral_analytics import period_report
+                from .circles_referral_analytics import report as referral_report
+                referral = None
+                if settings.circles_referrals_started_at and is_test == (settings.payment_environment == "test"):
+                    async with lock_session.begin():
+                        await limits(lock_session)
+                        referral = await referral_report(lock_session, 90, is_test, now)
                 for days in (7, 30, 90):
                     if monotonic() - started > 27:
                         return True
                     active_realm = is_test == (settings.payment_environment == "test")
-                    data = dict.fromkeys(("overview", "activation", "content"))
+                    data = dict.fromkeys(("overview", "activation", "content", "referrals"))
                     if active_realm:
                         async with lock_session.begin():
                             await limits(lock_session)
                             data = await product_data(lock_session, days, is_test, now)
                         for section in ("overview", "content"):
                             data[section].update(catalogue=catalogue, reactions=reactions)
+                        data["referrals"] = period_report(referral, days, now) if referral else None
                     meta = {**period_coverage(state, now, days), "financial_state": financial_state}
                     if active_realm and not data["overview"]["payment_dates_complete"]:
                         meta.update(financial_state="partial", financial_reason="payment_timestamp_missing")
                     if not active_realm:
                         meta.update(state="unknown", period_complete=False, comparison_complete=False,
                                     tracking_since=None, reason="inactive_realm", writers=0, expected_writers=None)
+                    referral_meta = dict(meta)
+                    epoch = settings.circles_referrals_started_at
+                    if active_realm and epoch:
+                        beginning = (now.astimezone(MOSCOW) - timedelta(days=days - 1)).replace(hour=0, minute=0, second=0, microsecond=0)
+                        referral_meta.update(tracking_since=epoch.isoformat(), comparison_complete=False,
+                            period_complete=epoch <= beginning, state="complete" if epoch <= beginning and financial_state == "complete" else "partial")
                     collected_at = utcnow()
                     reports = [{"key": f"circles:analytics:{int(is_test)}:{days}:{section}", "parameters": {},
-                        "payload": {"data": values, "coverage": meta, "period_days": days, "source_at": now.isoformat(),
+                        "payload": {"data": values, "coverage": referral_meta if section == "referrals" else meta, "period_days": days, "source_at": now.isoformat(),
                             "financial_source_at": financial_at.isoformat(), "status": "ready" if active_realm else "unknown", "is_test": is_test},
                         "collected_at": collected_at, "retry_after": collected_at}
                         for section, values in {**data, "quality": quality if active_realm else None}.items()]

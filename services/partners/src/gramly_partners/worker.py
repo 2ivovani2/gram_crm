@@ -975,6 +975,22 @@ async def work(settings: Settings, *, stop: asyncio.Event | None = None) -> None
                 # One bounded provider lane per process leaves shared Crypto Pay capacity for Hello.
                 await pause(max(1, settings.worker_poll_seconds))
 
+        async def referrals() -> None:
+            from .circles_referrals import tick as referral_tick
+            from .crypto_pay import CryptoPay
+            rate_due = 0
+            while not stop.is_set():
+                if settings.circles_enabled and settings.circles_referrals_started_at:
+                    refresh = not paused and loop.time() >= rate_due
+                    if refresh:
+                        rate_due = loop.time() + 60
+                    try:
+                        await referral_tick(sessions, settings, keyring,
+                            CryptoPay(financial_client, settings.crypto_pay_api_token, settings.crypto_pay_api_base_url), refresh=refresh)
+                    except Exception:
+                        logger.warning("circles_referral_finance_unavailable")
+                await pause(10)
+
         async def domains() -> None:
             from . import buyer, buyer_notifications, circles_notices, circles_random, content
             while not stop.is_set():
@@ -1064,7 +1080,7 @@ async def work(settings: Settings, *, stop: asyncio.Event | None = None) -> None
             async with asyncio.TaskGroup() as tasks:
                 workers = [tasks.create_task(coro) for coro in (
                     analytics_writer(settings, stop, lambda: paused),
-                    diagnostics(), housekeeping(), financial(), hosted_payments(), domains(), dedicated("payment"),
+                    diagnostics(), housekeeping(), financial(), referrals(), hosted_payments(), domains(), dedicated("payment"),
                     dedicated("media"), dedicated("operation"), dedicated("owner"), dedicated("reply"),
                     *(runner() for _ in range(max(1, settings.worker_concurrency - 1))))]
                 await stop.wait()

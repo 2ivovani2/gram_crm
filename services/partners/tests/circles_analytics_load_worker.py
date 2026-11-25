@@ -4,6 +4,7 @@ import json
 import os
 import sys
 import time
+from datetime import UTC, datetime
 
 import httpx
 
@@ -27,6 +28,8 @@ def response(request):
 async def main():
     settings = Settings(database_url=os.environ["PARTNERS_TEST_DATABASE_URL"],
                         circles_analytics_enabled=os.environ["BENCH_ANALYTICS_ENABLED"] == "1")
+    if os.environ.get("BENCH_REFERRALS") == "1":
+        settings.circles_referrals_started_at = datetime.now(UTC)
     assert "_test" in settings.database_url.split("?")[0]
     worker.hello_busy = healthy
     sessions = build_session_factory(settings.model_copy(update={"database_pool_size": 1}))

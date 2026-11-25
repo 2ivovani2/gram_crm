@@ -20,6 +20,9 @@ type PaymentBreakdown = {provider:string;method:string;attempts:number;invoices:
   failed:number;review:number;conversion:number|null;confirmation_p50_seconds:number|null;
   confirmation_p95_seconds:number|null;confirmation_samples:number;money:PaymentMoney[]};
 type Data = {
+  period?:Record<string,number>;total?:Record<string,number>;valuation_pending?:boolean;costs_complete?:boolean;
+  conversion?:{numerator:number;denominator:number;percent:string|null};
+  liabilities_micro?:number;reserved_micro?:number;paid_micro?:number;debt_micro?:number;result_after_known_costs_micro?:number;
   catalogue?:Catalogue|null; reactions?:Reactions|null;
   new?:number; active?:number; first_delivery?:number; trial_views?:number; first_payers?:number; repeat_payers?:number;
   usd_cents?:number; rub_cents?:number; stars?:number; refund_usd_cents?:number; refund_rub_cents?:number; refund_stars?:number; manual_grants?:number; manual_views?:number;
@@ -35,7 +38,7 @@ type Snapshot = {status:string;data:Data|null;collected_at:string|null;source_at
   state:string;tracking_since?:string;financial_state?:string;period_complete?:boolean;comparison_complete?:boolean;holes?:{since:string;until:string}[];dropped?:number;oldest_pending?:string|null;
 }};
 const screens = [{value:"overview",label:"Обзор"},{value:"activation",label:"Активация и оплата"},
-  {value:"content",label:"Удержание и контент"},{value:"quality",label:"Качество работы"}];
+  {value:"content",label:"Удержание и контент"},{value:"quality",label:"Качество работы"},{value:"referrals",label:"Рефералы и финансы"}];
 const numbers = new Intl.NumberFormat("ru-RU",{maximumFractionDigits:2});
 const number = (value:number|null|undefined) => value == null ? "—" : numbers.format(value);
 const names:Record<string,string> = {new:"Новые пользователи",delivery:"Первый доставленный кружок",trial_exhausted:"Бесплатные просмотры использованы",
@@ -75,6 +78,45 @@ function ChartContainer({children,label}:{children:React.ReactElement;label:stri
   return <div data-chart={id} className="circles-chart" role="group" aria-label={label}>
     <ResponsiveContainer initialDimension={{width:320,height:260}}>{children}</ResponsiveContainer>
   </div>;
+}
+
+function ReferralDashboard({data,reliable}:{data:Data;reliable:boolean}) {
+  const m=data.period||{};
+  const amount=(value:number|undefined)=>reliable&&value!=null?`${number(value/1000000)} USDT`:"—";
+  const count=(key:string)=>reliable?number(m[key]||0):"—";
+  const rows=data.series||[];
+  return <>
+    <p>Операции после запуска программы. 65% базовой стоимости получает пригласивший; 35% остаётся Gramly до расходов. Покупки без пригласившего полностью относятся к Gramly.</p>
+    {data.valuation_pending&&<p role="status">Есть оплаты, ожидающие валютного расчёта. Денежные показатели неполные.</p>}
+    <div className="circles-kpi-grid">
+      <AdminMetricCard label="Новые приглашённые" value={count("invited")} detail="Первый запуск по реферальной ссылке"/>
+      <AdminMetricCard label="Первые оплаты рефералов" value={count("first_payers")} detail="Оплаты в периоде, включая приглашённых ранее"/>
+      <AdminMetricCard label="Повторные оплаты" value={count("repeat_payments")} detail="Количество платежей, не пользователей"/>
+      <AdminMetricCard label="Оплатили за первые 7 дней" value={reliable&&data.conversion?.percent!=null?`${number(Number(data.conversion.percent))}%`:"—"}
+        detail={`Только зрелые когорты: ${data.conversion?.numerator||0} из ${data.conversion?.denominator||0}. Незрелые исключены.`}/>
+      <AdminMetricCard label="Базовая стоимость покупок" value={amount(m.base_micro)} detail="Без комиссии покупателя, до возвратов"/>
+      <AdminMetricCard label="Заработок рефереров · 65%" value={amount(m.commission_micro)} detail="За вычетом корректировок возвратов" tone="brand"/>
+      <AdminMetricCard label="Доля Gramly до расходов" value={amount(m.gramly_micro)} detail="35% реферальных + 100% остальных покупок"/>
+      <AdminMetricCard label="После известных расходов" value={amount(data.result_after_known_costs_micro)} detail={data.costs_complete?"Учтены известные комиссии; это не чистая прибыль":"Расходы покрыты частично; итог предварительный"}/>
+    </div>
+    <AdminSectionPanel title="Обязательства и выплаты" description="Накопительные суммы на время снимка. Резерв уже входит в обязательства; долг реферера не уменьшает суммы, причитающиеся другим людям.">
+      <div className="circles-money-grid">{[["Обязательства",data.liabilities_micro],["Зарезервировано",data.reserved_micro],["Выплачено",data.paid_micro],["Корректировки к покрытию",data.debt_micro],
+        ["Комиссии мерчанта за период",m.merchant_fee_micro],["Сеть за счёт Gramly",m.network_fee_micro],["Возвраты за период",m.refund_micro]].map(([label,value])=><div key={String(label)}><span>{label}</span><strong>{amount(value as number|undefined)}</strong></div>)}</div>
+      <p>Неизвестные комиссии: {count("fees_unknown")} оплат. Заявок создано: {count("requested")}, выплачено: {count("paid_count")}, отклонено: {count("rejected")}.</p>
+      <p>Исходные суммы после возвратов: {reliable?number((m.nominal_RUB||0)/100):"—"} RUB · {reliable?number((m.nominal_USD||0)/100):"—"} USD · {reliable?number(m.nominal_XTR||0):"—"} Stars. Это разные валюты, они не складываются.</p>
+    </AdminSectionPanel>
+    <AdminSectionPanel title="Распределение по дням" description="Дни по Москве. USDT рассчитаны по сохранённым курсам операций; внешнее воспроизведение и причинный эффект приглашений не измеряются.">
+      {reliable&&rows.length?<><ChartContainer label="Заработок рефереров и доля Gramly в USDT"><BarChart data={rows} margin={{top:12,right:8,bottom:0,left:0}}>
+        <CartesianGrid vertical={false} stroke="var(--control-line)"/><XAxis dataKey="date" tickFormatter={v=>String(v).slice(5)} tickLine={false}/>
+        <YAxis tickFormatter={v=>number(Number(v)/1000000)} width={55}/><Tooltip formatter={v=>amount(Number(v))}/>
+        <Bar dataKey="commission_micro" name="Реферерам" fill="var(--circles-chart-primary)" isAnimationActive={false}/>
+        <Bar dataKey="gramly_micro" name="Gramly до расходов" fill="var(--circles-chart-secondary)" isAnimationActive={false}/>
+      </BarChart></ChartContainer><details><summary>Данные графика таблицей</summary><div className="circles-table-scroll" tabIndex={0}><table>
+        <thead><tr><th>Дата</th><th>Реферерам</th><th>Gramly до расходов</th></tr></thead><tbody>{rows.map(row=><tr key={row.date}><th scope="row">{row.date}</th>
+          <td>{amount((row as unknown as Record<string,number>).commission_micro)}</td><td>{amount((row as unknown as Record<string,number>).gramly_micro)}</td></tr>)}</tbody>
+      </table></div></details></>:<Empty>Снимок появится после обработки первых операций.</Empty>}
+    </AdminSectionPanel>
+  </>;
 }
 
 function Trend({rows}:{rows:Point[]}) {
@@ -239,5 +281,6 @@ export default function CirclesAnalytics({isTest}:{isTest:boolean}) {
         <div className="circles-money-grid">{[["Подтверждённые ответы","responses"],["Ошибки ответов","errors"],["Попадания в кэш","cache_hits"],["Возраст очереди, с","queue_age"]].map(([label,key])=><div key={key}><span>{label}</span><strong>{number(data.values?.[key])}</strong></div>)}</div>
       </AdminSectionPanel>
     </>}
+    {data&&section==="referrals"&&<ReferralDashboard data={data} reliable={money&&!data.valuation_pending}/>}
   </section>;
 }
