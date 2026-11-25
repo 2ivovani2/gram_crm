@@ -27,6 +27,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     from .admin_api import router as admin_router
     from .app_api import router as app_router
     from .circles_admin import router as circles_router
+    from .gateway_webhooks import router as gateway_router
     from .media import router as media_router
     from .payments import router as payments_router
     from .team import router as staff_admin_router
@@ -51,6 +52,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(media_router)
     app.include_router(staff_admin_router)
     app.include_router(payments_router)
+    app.include_router(gateway_router)
     app.include_router(webhook_router)
     app.mount("/metrics", make_asgi_app())
 

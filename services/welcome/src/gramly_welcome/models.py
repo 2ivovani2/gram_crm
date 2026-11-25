@@ -353,7 +353,7 @@ class Subscription(Base):
             name="ck_subscription_status",
         ),
         CheckConstraint(
-            "source IN ('free','crypto_pay','telegram_stars','manual','wallet')",
+            "source IN ('free','crypto_pay','telegram_stars','manual','wallet','hosted','cispay','bigpay')",
             name="ck_subscription_source",
         ),
     )
@@ -664,7 +664,7 @@ class Payment(Base):
         UniqueConstraint("provider", "provider_invoice_id", name="uq_payment_provider_invoice"),
         UniqueConstraint("checkout_token", name="payment_checkout_token_key"),
         CheckConstraint(
-            "provider IN ('crypto_pay','telegram_stars','manual','wallet')", name="ck_payment_provider"
+            "provider IN ('crypto_pay','telegram_stars','manual','wallet','hosted','cispay','bigpay')", name="ck_payment_provider"
         ),
         CheckConstraint(
             "status IN ('created','paid','expired','refunded','failed')", name="ck_payment_status"

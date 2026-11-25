@@ -130,7 +130,7 @@ async def test_replayed_checkout_and_verified_payment_credit_only_once(app):
 
         async def create_invoice(self, amount, payload, title, ttl):
             self.created += 1
-            assert amount == "7.50" and "10 просмотров" in title and ttl > 0
+            assert amount == "7.50" and title == "Пополнение баланса Gramly" and ttl > 0
             self.raw = {"invoice_id": 70 + self.created, "payload": payload, "currency_type": "fiat", "fiat": "USD", "amount": amount,
                         "status": "active", "bot_invoice_url": "https://t.me/CryptoBot?start=mock"}
             return self.raw

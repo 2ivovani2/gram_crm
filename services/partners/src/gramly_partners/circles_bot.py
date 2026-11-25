@@ -4,7 +4,6 @@ from hashlib import sha256
 from html import escape
 from json import dumps
 from re import compile as regex
-from urllib.parse import urlencode
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -12,6 +11,7 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy import update as sql_update
 from sqlalchemy.dialects.postgresql import insert
 
+from .circles_gateways import METHODS as CASH_METHODS
 from .circles_models import (
     Author,
     AuthorAccess,
@@ -117,29 +117,18 @@ def price_label(amount, *, stars):
     return f"{amount} Stars" if stars else f"{usd(amount)} USD"
 
 
-def sbp_support_url(kind, units=0, *, title="", amount=None):
-    topic = {"views": "пакет просмотров", "reveals": "раскрытие автора", "clip": "кружок",
-             "author": "комплект автора"}.get(kind)
-    draft = "Здравствуйте! Хочу оплатить по СБП в «Кружочках»."
-    if topic:
-        draft += f" Интересует {topic}" + (f" ({units})." if kind == "views" and units else ".")
-    if title:
-        draft += f" {title}."
-    if amount is not None:
-        draft += f" Цена: {usd(amount)} ₽."
-    return f"https://t.me/gramlysup?{urlencode({'text': draft})}"
-
-
-METHODS = {"stars": ("Telegram Stars", "stars"), "crypto": ("Crypto Pay", "purchases"),
-           "sbp": ("СБП / рубли", "balance")}
+METHODS = {"stars": ("Telegram Stars", "stars"), "crypto": ("Crypto Pay", "purchases"), **CASH_METHODS}
 
 
 def method_rows(session, kind, target, prices):
+    from gramly_gateways.runtime import available as cash_available
+
     from .circles_payments import stars_enabled
     settings = session.info["circles_screen"]["settings"]
     available = {"stars": stars_enabled(settings) and bool(prices["stars"]),
                  "crypto": settings.circles_direct_checkout_enabled and enabled(settings, "crypto_pay") and bool(prices["crypto"]),
-                 "sbp": True}
+                 **{method: cash_available(settings, method) and bool(prices.get(
+                     "rub" if method in {"sbp", "card"} else "crypto")) for method in CASH_METHODS}}
     return [[(label, f"method:{kind}:{method}:{target}", icon, "primary")]
             for method, (label, icon) in METHODS.items() if available[method]]
 
@@ -154,38 +143,39 @@ async def shop(session, keyring, user, kind, page=0, note="", *, direct=False, s
     if direct and method is None:
         from .circles_analytics import stage
         stage(session, user, "shop")
-        counts = (await session.execute(select(func.count(Pack.stars_price), func.count(Pack.price_cents))
+        counts = (await session.execute(select(func.count(Pack.stars_price), func.count(Pack.price_cents), func.count(Pack.rub_price_cents))
             .where(Pack.published, Pack.kind == kind))).one()
-        rows = method_rows(session, kind, 0, {"stars": counts[0], "crypto": counts[1]})
+        rows = method_rows(session, kind, 0, {"stars": counts[0], "crypto": counts[1], "rub": counts[2]})
         send(session, keyring, user.telegram_id, f"{text}\n\nВыберите способ оплаты.\n{legal_document_links()}", rows)
         return
     method = method or ("stars" if stars else "crypto")
     stars = method == "stars"
-    price = {"stars": Pack.stars_price, "crypto": Pack.price_cents, "sbp": Pack.rub_price_cents}[method]
-    if direct and method != "sbp":
-        choices = method_rows(session, kind, 0, {"stars": True, "crypto": True})
+    price = (Pack.rub_price_cents if method in {"sbp", "card"} else Pack.price_cents
+             if method in {"crypto", "stripe", "cashcrypto"} else Pack.stars_price)
+    if direct:
+        choices = method_rows(session, kind, 0, {"stars": True, "crypto": True, "rub": True})
         if not any(button[1] == f"method:{kind}:{method}:0" for row in choices for button in row):
             await shop(session, keyring, user, kind, direct=True, note="Этот способ оплаты пока недоступен.")
             return
     query = select(Pack, price).where(Pack.published, Pack.kind == kind, price.is_not(None))
     packs = list(await session.execute(query.order_by(Pack.units).offset(page * PAGE).limit(PAGE + 1)))
-    if direct and (packs or method == "sbp"):
+    if direct and packs:
         from .circles_analytics import stage
         stage(session, user, "method", method=method)
-        if method == "sbp":
-            stage(session, user, "support")
     offers, rows = [], []
     for pack, amount in packs[:PAGE]:
         label = f"{pack.units} {KINDS[kind]}"
-        quote = f"{usd(amount)} ₽" if method == "sbp" else price_label(amount, stars=stars)
+        quote = f"{usd(amount)} ₽" if method in {"sbp", "card"} else price_label(amount, stars=stars)
         offers.append(f"{label} · {quote}")
-        target = (sbp_support_url(kind, pack.units, amount=amount) if method == "sbp" else
-                  f"buy:{pack.id}:{pack_attempt(amount, stars=stars) if direct else uuid4().hex}")
+        if method in CASH_METHODS:
+            from .circles_gateways import button
+            target = button(method, kind, pack.id, (amount, "RUB" if method in {"sbp", "card"} else "USD",
+                                                  {"kind": kind, "units": pack.units}))
+        else:
+            target = f"buy:{pack.id}:{pack_attempt(amount, stars=stars) if direct else uuid4().hex}"
         rows.append([(f"{label} · {quote}", target, METHODS[method][1], "success")])
     rows.extend(pager(f"method:{kind}:{method}" if direct else f"shop:{kind}", page, len(packs)))
     if direct:
-        if method == "sbp" and not packs:
-            rows.append([("Уточнить тариф в поддержке", sbp_support_url(kind), "support", None)])
         rows.append([("Другой способ оплаты", f"shop:{kind}:0", "shop", None)])
     else:
         rows.append([
@@ -194,7 +184,7 @@ async def shop(session, keyring, user, kind, page=0, note="", *, direct=False, s
         ])
     listing = "\n".join(f"• <b>{label}</b>" for label in offers) if offers else "Пакеты пока не опубликованы."
     detail = "Выберите пакет." if direct and packs else listing
-    support = "\nДля оплаты по СБП откроется поддержка с выбранным тарифом." if method == "sbp" else ""
+    support = "\nК цене добавляется комиссия платёжного сервиса. Итог — на странице оплаты." if method in CASH_METHODS else ""
     send(session, keyring, user.telegram_id,
          f"{text}\n\nОплата через {METHODS[method][0]}.\n{detail}{support}\n{legal_document_links()}", rows)
 
@@ -329,7 +319,7 @@ async def active_target(session, user, kind, ident):
     return await session.scalar(select(Order).where(
         Order.customer_id == user.id, Order.kind == kind, Order.target_id == ident,
         Order.status.in_(("queued", "creating", "pending", "invoice_unknown", "review")),
-        or_(Order.provider == "crypto_pay", Order.expires_at > utcnow(), Order.status == "review"))
+        or_(Order.provider.in_(("crypto_pay", "hosted")), Order.expires_at > utcnow(), Order.status == "review"))
         .order_by(Order.created_at.desc()).limit(1))
 
 
@@ -360,26 +350,29 @@ async def show_offer(session, keyring, user, kind, ident, *, note="", page=0, st
         stage(session, user, "shop")
         choices = method_rows(session, kind, ident, {
             "stars": product.stars_price or (active.stars_amount if active and active.provider == "telegram_stars" else None),
-            "crypto": product.price_cents or (active.price_cents if active and active.provider == "crypto_pay" else None)})
+            "crypto": product.price_cents or (active.price_cents if active and active.provider == "crypto_pay" else None),
+            "rub": product.rub_price_cents})
         if active:
-            note = f"У вас уже есть счёт через {'Telegram Stars' if active.provider == 'telegram_stars' else 'Crypto Pay'}."
+            note = f"У вас уже есть счёт через {'Telegram Stars' if active.provider == 'telegram_stars' else 'кассу' if active.provider == 'hosted' else 'Crypto Pay'}."
         send(session, keyring, user.telegram_id,
              f"<b>{title}</b>\n{label}\n{escape(note)}\n\nВыберите способ оплаты.\n{legal_document_links()}", [*choices, *rows])
         return
-    if method == "sbp":
-        offer = await sale_offer(session, kind, ident, stars=bool(product.stars_price),
-                                 rubles=not product.stars_price and not product.price_cents)
-        if not offer:
-            send(session, keyring, user.telegram_id, "Покупка пока недоступна.", rows)
+    if method in CASH_METHODS:
+        from gramly_gateways.runtime import available
+
+        from .circles_gateways import button, offer
+        quote = await offer(session, kind, ident, method)
+        settings = session.info["circles_screen"]["settings"]
+        if not available(settings, method) or not quote:
+            send(session, keyring, user.telegram_id, "Этот способ оплаты пока недоступен.", rows)
             return
         from .circles_analytics import stage
-        stage(session, user, "method", method="sbp")
-        stage(session, user, "support")
-        amount = product.rub_price_cents
-        quote = f"{usd(amount)} ₽" if amount else "Стоимость уточнит поддержка"
-        support_title = public_copy(author.name) + (f", кружок №{ident}" if clip else "")
-        send(session, keyring, user.telegram_id, f"<b>{title}</b>\n{label} · {quote}\n\nОплата по СБП через поддержку.\n{legal_document_links()}",
-             [[("Написать для оплаты по СБП", sbp_support_url(kind, title=support_title, amount=amount), "balance", "primary")],
+        stage(session, user, "method", method=method)
+        amount, currency, _ = quote
+        send(session, keyring, user.telegram_id,
+             f"<b>{title}</b>\n{label} · {usd(amount)} {currency}\n\n"
+             f"+ комиссия платёжного сервиса. Итоговая сумма — на странице оплаты.\n{legal_document_links()}",
+             [[("Перейти к оплате", button(method, kind, ident, quote), METHODS[method][1], "success")],
               [("Другой способ оплаты", f"offer:{kind}:{ident}", "shop", None)], *rows])
         return
     stars = method == "stars"
@@ -603,7 +596,7 @@ async def buy(session, settings, keyring, user, pack_id, attempt):
         return
     order = original or await session.scalar(select(Order).where(Order.customer_id == user.id, Order.pack_id == pack.id,
         Order.status.in_(("queued", "creating", "pending", "invoice_unknown")),
-        or_(Order.provider == "crypto_pay", Order.expires_at > utcnow())).order_by(Order.created_at.desc())
+        or_(Order.provider.in_(("crypto_pay", "hosted")), Order.expires_at > utcnow())).order_by(Order.created_at.desc())
         .limit(1))
     if order and order.provider != provider:
         send(session, keyring, user.telegram_id, "У вас уже есть счёт на этот пакет. Поддержка: /paysupport")
@@ -652,7 +645,8 @@ async def list_screen(session, keyring, user, action, page):
             amount = item.stars_amount if stars else item.price_cents
             label = ("Кружок и контакт автора" if item.kind == "clip" else
                      formatted_title(item.purchase) if item.purchase else escape(purchase_label(item)))
-            lines.append(f"{label} · {price_label(amount, stars=stars)} · {state}")
+            display_price = (f"{usd(item.gateway_amount)} {item.gateway_currency}" if item.provider == "hosted" else price_label(amount, stars=stars))
+            lines.append(f"{label} · {display_price} · {state}")
             if item.status == "paid" and item.purchase:
                 button = "Открыть кружок" if item.kind == "clip" else item.purchase["title"][:52]
                 rows.append([(button, f"bought:{item.id}")])
@@ -779,6 +773,14 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
             await shop(session, keyring, user, "views" if direct else args[0], min(target, 999), direct=direct, method=args[1])
         elif direct and target:
             await show_offer(session, keyring, user, args[0], target, method=args[1])
+    elif action == "cash" and len(args) == 4 and version:
+        from .circles_gateways import CODES
+        from .circles_gateways import KINDS as CASH_KINDS
+        from .circles_gateways import buy as cash_buy
+        code, kind_code, target, revision = args
+        if code in CODES and kind_code in CASH_KINDS and target.isdecimal() and 0 < int(target) <= 2**31 - 1:
+            await cash_buy(session, settings, keyring, user, CODES[code], CASH_KINDS[kind_code], int(target), revision,
+                           request_key=str(session.info.get("circles_analytics_source") or version))
     elif action == "notices" and args in (["on"], ["off"]):
         user.opted_in = args == ["on"]
         user.idle_due = user.last_activity_at + timedelta(minutes=IDLE_NOTICE_MINUTES) if user.opted_in else None
@@ -797,9 +799,7 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
     elif action == "support":
         name = settings.payment_support_username.lstrip("@")
         contact = f"Поддержка покупок · @{escape(name)}" if name else "Контакт поддержки пока недоступен."
-        kind = args[0] if args else ""
-        units = number(args[1]) if len(args) > 1 and kind == "views" else 0
-        rows = [[("Вопрос по СБП", sbp_support_url(kind, units), "support", "primary")]]
+        rows = [[("Поддержка покупок", f"https://t.me/{name}", "support", "primary")]] if name else []
         send(session, keyring, user.telegram_id, f"{contact}\n\n{legal_document_links()}", rows)
     elif direct and action in {"offer", "pay"} and len(args) >= 2 and args[0] in {"clip", "author"} and number(args[1]):
         target_id = number(args[1])

@@ -1,10 +1,10 @@
 name: GramlyPartners
 on:
   pull_request:
-    paths: ["services/partners/**", "ops/partners/**", "infra/kubernetes/apps/partners/**", ".forgejo/workflows/partners.yml", "frontend/welcome/src/partners/**", "frontend/welcome/src/admin-partners*", "frontend/welcome/partners.html", "frontend/tests/partners.spec.js", "vite.welcome.config.js", "services/welcome-web/nginx.conf"]
+    paths: ["shared/**", "services/partners/**", "ops/partners/**", "infra/kubernetes/apps/partners/**", ".forgejo/workflows/partners.yml", "frontend/welcome/src/partners/**", "frontend/welcome/src/admin-partners*", "frontend/welcome/partners.html", "frontend/tests/partners.spec.js", "vite.welcome.config.js", "services/welcome-web/nginx.conf"]
   push:
     branches: [main]
-    paths: ["services/partners/**", "ops/partners/**", "infra/kubernetes/apps/partners/**", ".forgejo/workflows/partners.yml", "frontend/welcome/src/partners/**", "frontend/welcome/src/admin-partners*", "frontend/welcome/partners.html", "frontend/tests/partners.spec.js", "vite.welcome.config.js", "services/welcome-web/nginx.conf"]
+    paths: ["shared/**", "services/partners/**", "ops/partners/**", "infra/kubernetes/apps/partners/**", ".forgejo/workflows/partners.yml", "frontend/welcome/src/partners/**", "frontend/welcome/src/admin-partners*", "frontend/welcome/partners.html", "frontend/tests/partners.spec.js", "vite.welcome.config.js", "services/welcome-web/nginx.conf"]
 concurrency:
   group: partners-${{ forgejo.ref }}
   cancel-in-progress: true
@@ -30,7 +30,9 @@ jobs:
         with: {python-version: "3.11"}
       - run: |
           python -m pip install --upgrade "pip>=26.2.1,<27" "setuptools>=84.1.0,<85"
-          python -m pip install -e "services/partners[dev]" PyYAML==6.0.3
+          python -m pip install -e shared -e "services/partners[dev]" PyYAML==6.0.3
+      - name: Shared gateway contracts
+        run: python -m pytest shared/tests -q
       - name: Known dependency vulnerabilities
         run: |
           python -m pip list --format=freeze --exclude-editable > /tmp/gramly-partners-dependencies.txt

@@ -43,7 +43,7 @@ from sqlalchemy import func, select
 from sqlalchemy.exc import IntegrityError
 
 from .billing import create_crypto_checkout, create_stars_checkout, settle_stars_payment
-from .billing_offers import BUSINESS_DISCOUNTS, business_quote, stars_invoice_options
+from .billing_offers import BUSINESS_DISCOUNTS, stars_invoice_options
 from .bot_diagnostics import diagnostics_text, resolve_incident
 from .bot_ui import (
     inline_button,
@@ -3630,31 +3630,18 @@ async def subscription_menu(message: Message, owner: Owner) -> None:
         cancel_status = await session.scalar(select(StarsRenewalCancellation.status).where(
             StarsRenewalCancellation.owner_id == owner.id, StarsRenewalCancellation.status != "sent"
         ).order_by(StarsRenewalCancellation.due_at.desc()).limit(1))
-    rows: list[list[TelegramInlineKeyboardButton]] = []
-    if plan is not None:
-        for months in BUSINESS_DISCOUNTS:
-            quote = business_quote(plan, months)
-            period_rows = []
-            label = f"{months} мес."
-            if stars_enabled and payment_method_ready(plan, "telegram_stars"):
-                period_rows.append(owner_button(text=f"{label} · {quote['xtr']} Stars", callback_data=f"pay:stars:{months}"))
-            if crypto_enabled and payment_method_ready(plan, "crypto_pay"):
-                period_rows.append(owner_button(text=f"{label} · {_subscription_amount(quote['rub'])} ₽", callback_data=f"pay:crypto:{months}"))
-
-            if period_rows:
-                rows.append(period_rows)
-    if plan is not None and payment_method_ready(plan, "crypto_pay"):
-        for months in BUSINESS_DISCOUNTS:
-            rows.append([owner_button(text=f"{months} мес. · с баланса USDT", callback_data=f"wallet:quote:business:{months}")])
+    from .gateway_ui import method_buttons
+    ready_crypto = plan is not None and payment_method_ready(plan, "crypto_pay") and crypto_enabled
+    ready_stars = plan is not None and payment_method_ready(plan, "telegram_stars") and stars_enabled
+    rows = method_buttons(stars=ready_stars, crypto=ready_crypto, wallet=bool(ready_crypto))
     rows.append([owner_button(text="Баланс · USDT и автопродление", callback_data="menu:wallet")])
     from .models import WalletRenewal
     async with session_factory() as session:
         wallet_renewals = list((await session.scalars(select(WalletRenewal).where(WalletRenewal.owner_id == owner.id))).all())
     for renewal in wallet_renewals:
         rows.append([owner_button(text=f"{renewal.offer} · автопродление {'Вкл.' if renewal.enabled else 'Выкл.'}", callback_data=f"wallet:renew:{renewal.offer}:{int(not renewal.enabled)}")])
-    if private_enabled and crypto_enabled:
-        rows.append([owner_button(text="Business+ · с баланса USDT", callback_data="wallet:quote:private_weekly:1")])
-        rows.append([owner_button(text="Business+ · $15 / нед.", callback_data="pay:private")])
+    if private_enabled:
+        rows.append([owner_button(text="Business+ · выбрать способ оплаты", callback_data="paymethods:private_weekly")])
     if private:
         action = "cancel" if private["renewal_enabled"] else "resume"
         rows.append([owner_button(text="Отменить продление" if action == "cancel" else "Возобновить продление", callback_data=f"private:{action}")])
@@ -3676,7 +3663,7 @@ async def subscription_menu(message: Message, owner: Owner) -> None:
         message,
         "💎 <b>Подписка</b>\n\n"
         f"{status_text}\n\n"
-        + ("Выберите срок Business.\nStars — Telegram Stars · ₽ — Crypto Pay." if rows else "Оплата сейчас недоступна. Попробуйте позже.")
+        + ("Выберите способ оплаты, затем срок подписки." if rows else "Оплата сейчас недоступна. Попробуйте позже.")
         + ("\n\nBusiness+ · $15 за 7 дней: все возможности Business и настройка приветственного бота и цепочки менеджером. Продление вручную." if private_enabled and crypto_enabled else ""),
         reply_markup=InlineKeyboardMarkup(inline_keyboard=[*rows, _home_row()]),
     )
@@ -4016,6 +4003,8 @@ def interface_dispatcher() -> Dispatcher:
         dispatcher.pre_checkout_query.outer_middleware(middleware)
         from .wallet_bot import router as wallet_router
         dispatcher.include_router(wallet_router)
+        from .gateway_ui import router as gateway_router
+        dispatcher.include_router(gateway_router)
         from .scenario_bot import router as scenario_router
         dispatcher.include_router(scenario_router)
         from .setup_bot import router as setup_router

@@ -125,7 +125,7 @@ class Pack(Base):
         UniqueConstraint("kind", "units"),
         CheckConstraint("kind IN ('views','reveals') AND units > 0 AND "
                         "(price_cents IS NULL OR price_cents > 0) AND "
-                        "(NOT published OR price_cents IS NOT NULL OR stars_price IS NOT NULL)",
+                        "(NOT published OR price_cents IS NOT NULL OR stars_price IS NOT NULL OR rub_price_cents IS NOT NULL)",
                         name="circles_pack_catalog_check"),
         CheckConstraint("stars_price > 0", name="circles_pack_stars_price_check"),
         CheckConstraint("rub_price_cents > 0", name="circles_pack_rub_price_cents_check"),
@@ -142,10 +142,13 @@ class Pack(Base):
 class Order(Base):
     __tablename__ = "circles_order"
     __table_args__ = (
-        UniqueConstraint("is_test", "provider_invoice_id"),
+        UniqueConstraint("is_test", "provider", "provider_invoice_id", name="uq_circles_order_provider_invoice"),
         CheckConstraint("units > 0 AND ((provider = 'crypto_pay' AND price_cents IS NOT NULL AND price_cents > 0 "
             "AND stars_amount IS NULL) OR (provider = 'telegram_stars' AND price_cents IS NULL "
-            "AND stars_amount IS NOT NULL AND stars_amount > 0)) AND ("
+            "AND stars_amount IS NOT NULL AND stars_amount > 0) OR (provider = 'hosted' "
+            "AND price_cents IS NULL AND stars_amount IS NULL AND gateway_amount IS NOT NULL "
+            "AND gateway_currency IS NOT NULL AND gateway_method IS NOT NULL AND gateway_amount > 0 "
+            "AND gateway_currency IN ('RUB','USD') AND gateway_method IN ('sbp','card','stripe','cashcrypto'))) AND ("
             "(kind IN ('views','reveals') AND pack_id IS NOT NULL AND target_id IS NULL AND purchase IS NULL) OR "
             "(kind IN ('clip','author') AND pack_id IS NULL AND target_id IS NOT NULL AND purchase IS NOT NULL))",
             name="circles_order_snapshot_check"),
@@ -164,6 +167,9 @@ class Order(Base):
     price_cents: Mapped[int | None] = mapped_column(BigInteger)
     provider: Mapped[str] = mapped_column(String(24), default="crypto_pay", server_default="crypto_pay")
     stars_amount: Mapped[int | None] = mapped_column(Integer)
+    gateway_amount: Mapped[int | None] = mapped_column(BigInteger)
+    gateway_currency: Mapped[str | None] = mapped_column(String(3))
+    gateway_method: Mapped[str | None] = mapped_column(String(16))
     checkout_query_id: Mapped[str | None] = mapped_column(String(128))
     is_test: Mapped[bool]
     status: Mapped[str] = mapped_column(String(24), default="queued")

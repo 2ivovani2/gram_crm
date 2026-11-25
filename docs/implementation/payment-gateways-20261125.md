@@ -1,0 +1,76 @@
+# cisPay / BigPay24 — checklist
+
+Base: Forgejo main `0f39e03f50b67f3c56c94fd6b601331f07ef25dc`.
+No production changes or real payments have been made.
+
+- [x] Read public provider schemas; confirm currencies, signatures, fees and unknown-create limitations.
+- [x] Confirm separate product ledgers, customer-paid fees and seven-hour preference with fallback.
+- [x] Shared provider clients, routing, immutable quotes and tests.
+- [x] Compatible database migrations and durable processing in both services.
+- [x] Hello subscription/wallet menus and Circles purchase menus.
+- [x] Remove manual SBP checkout; retain support and admin grants.
+- [x] Extend bounded Circles financial snapshots and analytics UI.
+- [ ] Local API/runtime/browser checks and CI.
+- [x] BigPay sandbox checks; cisPay has no sandbox available for this account.
+- [ ] Verify production baseline; release disabled; verify replicas; enable verified methods.
+- [ ] Observe ordinary traffic for at least 30 minutes.
+
+Secrets must not be committed. Provider contracts: https://api.cispay.app/openapi.json and
+https://bigpay24.com/docs (Swagger schema in `/docs/swagger-ui-init.js`).
+All new provider descriptions: «Пополнение баланса Gramly». Product/purpose remain accurate internally.
+No common wallet, payout integration, new recurring charges or historical financial rewrites.
+
+## Implementation and release controls
+
+Shared package `gramly-gateways` is installed together with each service. Independent
+checkout, signed-hint and verified-event tables live in each product database.
+Authenticated payment evidence commits before fulfillment; the next leased tick
+applies the existing product grant atomically and only once. Ambiguous creation
+never switches provider or creates another BigPay invoice. Existing known invoices
+continue verification when new checkouts are disabled. Native expiry/retention does
+not touch hosted records. Refunds never create a negative views balance.
+
+Runtime settings use the existing `WELCOME_` / `PARTNERS_` prefixes:
+`GATEWAYS_ENABLED`, `GATEWAY_TEST`, `GATEWAY_METHODS` (JSON list),
+`GATEWAY_ROTATION_EPOCH` (same fixed aware UTC time in both services),
+`GATEWAY_CISPAY_SHOP_ID`, `GATEWAY_CISPAY_API_KEY`, `GATEWAY_BIGPAY_API_KEY`,
+`GATEWAY_RELAY_SECRET`. Hello also sets `GATEWAY_RELAY_URL` to the internal
+Partners receiver. Keys belong only in runtime secrets. Production uses the live
+BigPay key and `GATEWAY_TEST=false`; test keys are never installed into live bots.
+
+The public cisPay webhook is `/api/v1/payments/cispay/webhook` on Hello. It
+checks the original-body HMAC, shop and environment, then persists only a sanitized
+hint. Circles hints are relayed durably with a separate shared HMAC secret. Hints
+only wake authenticated status polling; their amount/status never grant access.
+BigPay has no invented webhook signature: only authenticated `COMPLETED` grants.
+
+Customer-paid fees are checked before invoice creation. On 25 November the cisPay
+store API confirmed active SBP (6%) and crypto (2%), both with 100% customer share,
+after saving the setting in its merchant UI. Russian cards remain inactive and
+must stay excluded from enabled methods until the merchant enables them.
+
+BigPay sandbox: SBP base 50 RUB became 54 RUB after rail binding; Stripe base
+5 USD became 6 USD. Both reached `COMPLETED` with the test API. Stripe's sandbox
+returned a non-navigable placeholder instead of a usable checkout URL; the live
+URL allowlist remains strict. Live Stripe checkout and real customer fulfillment
+are not proven by these sandbox results. No live invoice/payment was created.
+
+## Verification so far
+
+- Final added migration chains applied on fresh local UTF-8 databases.
+- Shared SDK/HMAC contracts: 31 passed; targeted Circles gateway + shared checks: 40 passed.
+- Targeted Hello billing/wallet/admin/owner/gateway regressions: 82 passed.
+- Earlier broad runs: Circles core 361 passed, one opt-in load check skipped;
+  Hello 1215 passed, one fixture-isolation failure corrected in the final targeted run,
+  one opt-in check skipped. Final broad rerun and CI are still pending.
+- Strict Welcome mypy: 239 source/test files passed. Ruff passed before final additions;
+  final lint rerun pending. Welcome build and TypeScript passed.
+- Chromium analytics: 12 passed, including 390/430/1440 widths, currency isolation,
+  URL filters/reload, missing snapshots, errors/retry, partial coverage and hidden-tab polling.
+- Frontend-design-premium strict static audit: no findings. Real device/payment/native
+  Telegram rendering and 30-minute production observation remain unverified.
+
+Analytics reads ready snapshots only. It counts the creation cohort in Moscow days;
+unsettled conversion, missing fee/merchant facts and quantiles below 20 observations
+remain unknown. Manual grants are not revenue. RUB, USD and Stars stay separate.
+The incremental collector retains its existing SQL/connection/time limits.

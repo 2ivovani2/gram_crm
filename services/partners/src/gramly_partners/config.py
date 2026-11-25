@@ -1,8 +1,9 @@
 from functools import lru_cache
 from typing import Literal
 
+from gramly_gateways.settings import GatewaySettings
 from pydantic import Field, field_validator, model_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import SettingsConfigDict
 
 DEFAULT_OWNER_ICONS = {
     "program": "5294292545239527664", "cabinet": "5294021945120010334",
@@ -11,7 +12,7 @@ DEFAULT_OWNER_ICONS = {
 }
 
 
-class Settings(BaseSettings):
+class Settings(GatewaySettings):
     model_config = SettingsConfigDict(env_prefix="PARTNERS_", extra="ignore")
 
     database_url: str = Field(default="postgresql+asyncpg://partners:partners@127.0.0.1:5432/gramly_partners", repr=False)
@@ -111,6 +112,9 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def payment_transport(self):
+        if self.gateways_enabled and (self.gateway_test != (self.payment_environment == "test")
+                or self.gateway_test != self.telegram_test_environment):
+            raise ValueError("Hosted payment environment must match Telegram transport")
         if self.stars_enabled or self.circles_stars_checkout_enabled:
             if self.worker_concurrency < 2:
                 raise ValueError("Stars requires reserved urgent worker capacity")

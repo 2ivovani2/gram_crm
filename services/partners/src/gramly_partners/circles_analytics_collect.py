@@ -149,6 +149,21 @@ async def financial_fact(session, kind, source):
         values = dict(id="order:" + row.id, customer_id=row.customer_id, is_test=row.is_test,
             provider=row.provider, kind=row.kind, status=row.status, units=row.units,
             usd_cents=row.price_cents or 0, stars=row.stars_amount or 0, created_at=row.created_at, paid_at=row.paid_at)
+        values.update(rub_cents=0, method="stars" if row.provider == "telegram_stars" else "crypto",
+                      currency="XTR" if row.provider == "telegram_stars" else "USD",
+                      charged_amount=None, merchant_amount=None, merchant_currency=None,
+                      invoice_created=row.provider_invoice_id is not None)
+        if row.provider == "hosted":
+            from .gateway_models import GatewayCheckout
+            gateway = await session.scalar(select(GatewayCheckout).where(
+                GatewayCheckout.target_kind == "circles", GatewayCheckout.target_id == row.id).limit(1))
+            values.update(usd_cents=row.gateway_amount if row.gateway_currency == "USD" else 0,
+                          rub_cents=row.gateway_amount if row.gateway_currency == "RUB" else 0,
+                          method=row.gateway_method, currency=row.gateway_currency)
+            if gateway:
+                values.update(provider=gateway.provider or "hosted", charged_amount=gateway.charged_amount,
+                              merchant_amount=gateway.merchant_amount, merchant_currency=gateway.merchant_currency,
+                              invoice_created=gateway.external_id is not None)
     else:
         scope, key = source.split("/", 1)
         row = await session.get(IdempotencyRecord, (scope, key))
@@ -157,19 +172,21 @@ async def financial_fact(session, kind, source):
         response = row.response
         values = dict(id="grant:" + source, customer_id=int(scope.rsplit(":", 1)[1]), is_test=":test:" in scope,
             provider="manual_sbp", kind="views", status="granted", units=response["units"],
-            usd_cents=0, stars=0, created_at=row.created_at, paid_at=None)
+            usd_cents=0, stars=0, rub_cents=0, method=None, currency=None, invoice_created=False,
+            charged_amount=None, merchant_amount=None, merchant_currency=None, created_at=row.created_at, paid_at=None)
     previous = await session.get(AnalyticsFinance, values["id"])
     if values["provider"] != "manual_sbp":
         total = await session.get(AnalyticsFinanceTotal, (values["is_test"], values["kind"], values["units"]))
         if total is None:
-            total = AnalyticsFinanceTotal(is_test=values["is_test"], kind=values["kind"], units=values["units"], paid=0, usd_cents=0, stars=0, review=0)
+            total = AnalyticsFinanceTotal(is_test=values["is_test"], kind=values["kind"], units=values["units"], paid=0, usd_cents=0, stars=0, rub_cents=0, review=0)
             session.add(total)
-        for sign, status, usd, stars in ((-1, previous.status, previous.usd_cents, previous.stars) if previous else (0, "", 0, 0),
-                                        (1, values["status"], values["usd_cents"], values["stars"])):
+        for sign, status, usd, stars, rub in ((-1, previous.status, previous.usd_cents, previous.stars, previous.rub_cents) if previous else (0, "", 0, 0, 0),
+                                        (1, values["status"], values["usd_cents"], values["stars"], values["rub_cents"])):
             if status == "paid":
                 total.paid += sign
                 total.usd_cents += sign * usd
                 total.stars += sign * stars
+                total.rub_cents += sign * rub
             if status in {"review", "invoice_unknown"}:
                 total.review += sign
     await session.execute(insert(AnalyticsFinance).values(**values).on_conflict_do_update(
@@ -217,7 +234,7 @@ async def publish_purchase_summary(session, financial_state, now):
     for realm in (False, True):
         rows = [r for r in totals if r.is_test == realm]
         summary = {"paid": sum(r.paid for r in rows), "revenue_usd": usd(sum(r.usd_cents for r in rows)),
-            "revenue_stars": sum(r.stars for r in rows), "review": sum(r.review for r in rows),
+            "revenue_stars": sum(r.stars for r in rows), "revenue_rub": usd(sum(r.rub_cents for r in rows)), "review": sum(r.review for r in rows),
             "summary_state": financial_state if len(totals) < 1000 else "partial",
             "popular": [{"kind": r.kind, "units": r.units, "orders": r.paid,
                          "revenue_usd": usd(r.usd_cents), "revenue_stars": r.stars}
@@ -336,16 +353,18 @@ async def product_data(session, days, is_test, now):
         "trial_views": totals["trial"], "first_payers": sum(start <= at <= now for at in first_paid.values()),
         "repeat_payers": sum(any(r.status in {"paid", "refunded"} and r.paid_at and r.paid_at >= start
                                  and r.paid_at > first_paid.get(user, now) for r in by_customer[user]) for user in payers),
-        "usd_cents": sum(r.usd_cents for r in net),
+        "usd_cents": sum(r.usd_cents for r in net), "rub_cents": sum(r.rub_cents for r in net),
         "stars": sum(r.stars for r in net), "refund_usd_cents": sum(r.usd_cents for r in paid if r.status == "refunded"),
-        "refund_stars": sum(r.stars for r in paid if r.status == "refunded"), "manual_grants": len(grants),
+        "refund_stars": sum(r.stars for r in paid if r.status == "refunded"), "refund_rub_cents": sum(r.rub_cents for r in paid if r.status == "refunded"), "manual_grants": len(grants),
         "manual_views": sum(r.units for r in grants), "retention": retention,
         "previous": {"new": sum(bool(p.first_seen and previous <= p.first_seen < start) for p in people),
                      "active": len({r.customer_id for r in activity if r.day < start_day and r.counts.get("active")})},
         "series": [{"date": key, **dict(value)} for key, value in sorted(series.items())]}
+    from .circles_payment_analytics import breakdown
     return {"overview": overview, "activation": {"activation": activation, "checkout": funnel,
-        "method_shown": {m: totals["method_" + m] for m in ("stars", "crypto", "sbp")},
-        "by_provider": [{"provider": provider, "orders": sum(r.provider == provider for r in paid)} for provider in ("telegram_stars", "crypto_pay")],
+        "payment_breakdown": breakdown(finance, start, now),
+        "method_shown": {m: totals["method_" + m] for m in ("stars", "crypto", "sbp", "card", "stripe", "cashcrypto")},
+        "by_provider": [{"provider": provider, "orders": sum(r.provider == provider for r in paid)} for provider in ("telegram_stars", "crypto_pay", "cispay", "bigpay")],
         "by_product": [{"kind": kind, "orders": sum(r.kind == kind for r in paid)} for kind in ("views", "clip", "author")]},
         "content": {"cohorts": cohorts, "totals": dict(totals), **leaderboard,
                     "active_days_per_user": round(sum(map(len, current_active.values())) / len(current_active), 2) if current_active else None,

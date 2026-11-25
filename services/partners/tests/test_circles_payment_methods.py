@@ -1,5 +1,6 @@
 import asyncio
 import json
+from datetime import timedelta
 from decimal import Decimal
 
 import pytest
@@ -17,6 +18,10 @@ pytestmark = pytest.mark.asyncio
 
 async def setup(app):
     sessions, settings, keys, clip, author, pack = await setup_stars(app)
+    settings.gateways_enabled = True
+    settings.gateway_methods = ["sbp"]
+    settings.gateway_bigpay_api_key = "sk_test_fake"
+    settings.gateway_rotation_epoch = utcnow() - timedelta(hours=8)
     async with sessions() as session, session.begin():
         (await session.get(Author, author)).price_cents = 700
         (await session.get(Author, author)).rub_price_cents = 10000
@@ -51,7 +56,7 @@ async def test_method_first_then_one_currency_and_idempotent_invoice(app, kind, 
     await tap(sessions, settings, keys, 301, route)
     first = await screen(sessions, keys)
     options = [button for button in buttons(first) if "circles:method:" in button.get("callback_data", "")]
-    assert [button["text"] for button in options] == ["Telegram Stars", "Crypto Pay", "СБП / рубли"]
+    assert [button["text"] for button in options] == ["Telegram Stars", "Crypto Pay", "СБП · ₽"]
     assert not any("circles:buy:" in button.get("callback_data", "") or "circles:pay:" in button.get("callback_data", "") for button in buttons(first))
     await tap(sessions, settings, keys, 301, f"method:{kind}:{method}:{0 if kind == 'views' else target}")
     quote = await screen(sessions, keys)
@@ -84,17 +89,26 @@ async def test_method_first_then_one_currency_and_idempotent_invoice(app, kind, 
 
 
 @pytest.mark.parametrize("kind", ["views", "clip", "author"])
-async def test_sbp_has_only_ruble_quotes_and_does_not_create_an_order(app, kind):
+async def test_sbp_has_only_ruble_quotes_and_creates_order_after_selection(app, kind):
     sessions, settings, keys, targets = await setup(app)
     target = 0 if kind == "views" else targets[kind]
     await tap(sessions, settings, keys, 301, f"method:{kind}:sbp:{target}")
     message = await screen(sessions,keys)
     assert "Stars" not in message["text"] and "USD" not in message["text"]
-    support = next(button for button in buttons(message) if "url" in button)
-    assert "gramlysup" in support["url"]
-    assert "₽" in support["text"] or "₽" in message["text"]
+    payment = next(button for button in buttons(message) if "circles:cash:" in button.get("callback_data", ""))
+    assert not any("url" in button for button in buttons(message))
+    assert any(token in payment["text"] + message["text"] for token in ("RUB", "₽"))
+    assert "комисси" in message["text"]
     async with sessions() as session:
         assert await session.scalar(select(func.count()).select_from(Order)) == 0
+    async with sessions() as session, session.begin():
+        from gramly_partners.circles_screen import finish_screen
+        user = await session.scalar(select(Customer))
+        await finish_screen(session, keys, user, user.screen["pending"]["id"], message["_circles_screen"], 17, "text", False)
+    await tap(sessions, settings, keys, 301, payment["callback_data"].removeprefix("circles:"))
+    async with sessions() as session:
+        order = await session.scalar(select(Order))
+        assert order.provider == "hosted" and order.gateway_currency == "RUB"
 
 
 @pytest.mark.parametrize("action,source_message,force", [("notice:random",222,True), ("random",222,True),

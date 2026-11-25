@@ -853,6 +853,14 @@ async def work(settings: Settings, *, stop: asyncio.Event | None = None) -> None
                 if not worked:
                     await pause(settings.worker_poll_seconds)
 
+        async def hosted_payments() -> None:
+            from gramly_gateways.runtime import loop as gateway_loop
+
+            from .circles_gateways import tick as gateway_tick
+            async def tick():
+                return await gateway_tick(sessions, settings, keyring, client)
+            await gateway_loop(stop, tick)
+
         async def financial() -> None:
             from . import payments
             while not stop.is_set():
@@ -953,7 +961,7 @@ async def work(settings: Settings, *, stop: asyncio.Event | None = None) -> None
             async with asyncio.TaskGroup() as tasks:
                 workers = [tasks.create_task(coro) for coro in (
                     analytics_writer(settings, stop, lambda: paused),
-                    diagnostics(), housekeeping(), financial(), domains(), dedicated("payment"),
+                    diagnostics(), housekeeping(), financial(), hosted_payments(), domains(), dedicated("payment"),
                     dedicated("media"), dedicated("operation"), dedicated("owner"), dedicated("reply"),
                     *(runner() for _ in range(max(1, settings.worker_concurrency - 1))))]
                 await stop.wait()

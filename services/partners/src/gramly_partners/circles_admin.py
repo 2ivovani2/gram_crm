@@ -226,7 +226,7 @@ async def customer_detail(customer_id: int, admin: AdminDep, session: SessionDep
 
 
 def order_json(row):
-    return mapping(row, "id customer_id kind units price_cents stars_amount provider status created_at paid_at last_error_code purchase target_id")
+    return mapping(row, "id customer_id kind units price_cents stars_amount gateway_amount gateway_currency gateway_method provider status created_at paid_at last_error_code purchase target_id")
 
 
 @router.get("/purchases")
@@ -420,7 +420,7 @@ async def save(request, admin, session, resource, item_id, body):
                 require_permission(admin, "pricing.manage")
         if resource == "authors":
             picture_id = values.get("photo_id", row.photo_id if row else None)
-            price = any(values.get(key, getattr(row, key, None)) for key in ("price_cents", "stars_price"))
+            price = any(values.get(key, getattr(row, key, None)) for key in ("price_cents", "stars_price", "rub_price_cents"))
             consent = values.get("resale_allowed", row.resale_allowed if row else False)
             contact = values.get("telegram_username", row.telegram_username if row else None)
             if picture_id:
@@ -433,7 +433,7 @@ async def save(request, admin, session, resource, item_id, body):
                 raise HTTPException(422, "Для продажи укажите @username автора")
         if resource == "packs":
             if body.published and not any(values.get(key, getattr(row, key, None))
-                                          for key in ("price_cents", "stars_price")):
+                                          for key in ("price_cents", "stars_price", "rub_price_cents")):
                 raise HTTPException(422, "Укажите цену")
             if row and (body.kind, body.units) != (row.kind, row.units):
                 raise HTTPException(409, "Для другого состава создайте новый пакет")

@@ -40,6 +40,12 @@
 - **Оплаты и инвойсы** is the payment ledger; **Настройки тарифов** configures pricing
   and links to paid invoices. A failed ledger request preserves existing rows and
   shows an error with retry instead of an empty financial history.
+- Hosted checkout follows method → tariff/amount → immutable invoice. External copy and
+  separate internal product ledgers follow `docs/implementation/payment-gateways-20261125.md`.
+  Circles payment analytics reuses `AdminSectionPanel`, the native filter selects and
+  the existing scrollable table. Provider/method filters stay in the URL; they only
+  filter prepared snapshots. Missing fee, merchant receipt or coverage remains unknown,
+  and RUB, USD and Stars are never combined into one total.
 
 ## Shared welcome advertising
 

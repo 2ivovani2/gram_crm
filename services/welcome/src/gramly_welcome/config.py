@@ -3,11 +3,12 @@ from __future__ import annotations
 from functools import lru_cache
 from ipaddress import IPv4Address
 
+from gramly_gateways.settings import GatewaySettings
 from pydantic import Field, field_validator
-from pydantic_settings import BaseSettings, SettingsConfigDict
+from pydantic_settings import SettingsConfigDict
 
 
-class Settings(BaseSettings):
+class Settings(GatewaySettings):
     model_config = SettingsConfigDict(env_prefix="WELCOME_", env_file=".env", extra="ignore")
 
     database_url: str = "postgresql+asyncpg://gramly_welcome:gramly_welcome@postgres:5432/gramly_welcome"

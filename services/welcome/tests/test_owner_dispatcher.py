@@ -615,14 +615,13 @@ async def test_captcha_callback_denies_foreign_bot_without_render_or_commit(monk
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("price", ["419.00", "735.50"])
-async def test_subscription_menu_compact_buttons_keep_dynamic_prices_and_callbacks(
+async def test_subscription_menu_selects_payment_method_before_prices(
     monkeypatch: pytest.MonkeyPatch, price: str,
 ) -> None:
     from decimal import Decimal
 
     from sqlalchemy.ext.asyncio import AsyncSession
 
-    from gramly_welcome.billing_offers import business_quote
     from gramly_welcome.models import Plan
 
     database = AsyncMock(spec=AsyncSession)
@@ -647,16 +646,12 @@ async def test_subscription_menu_compact_buttons_keep_dynamic_prices_and_callbac
     assert len(text) < 320
     assert "Business+ · $15 за 7 дней" in text and "приветственного бота и цепочки менеджером" in text
     assert "30/90/180/360" not in text and "5/10/15" not in text and "реклама" not in text
-    for row, months in zip(keyboard[:4], (1, 3, 6, 12), strict=True):
-        assert len(row) == 2
-        assert row[0].callback_data == f"pay:stars:{months}"
-        assert row[1].callback_data == f"pay:crypto:{months}"
-        assert str(business_quote(plan, months)["xtr"]) in row[0].text
-        assert owner_bot._subscription_amount(business_quote(plan, months)["rub"]) in row[1].text
-        assert all(button.text.startswith(f"{months} мес. · ") and len(button.text) <= 22 for button in row)
     buttons = {button.callback_data: button for row in keyboard for button in row}
-    assert buttons["pay:private"].text == "Business+ · $15 / нед."
-    assert "wallet:quote:business:1" in buttons and "menu:wallet" in buttons
+    assert buttons["paymethod:business:stars"].text == "Telegram Stars"
+    assert buttons["paymethod:business:crypto"].text == "Crypto Pay"
+    assert "paymethods:private_weekly" in buttons
+    assert "paymethod:business:wallet" in buttons and "menu:wallet" in buttons
+    assert not any((key or "").startswith("pay:") for key in buttons)
     database.commit.assert_not_awaited()
 
 

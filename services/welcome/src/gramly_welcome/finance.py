@@ -223,6 +223,7 @@ async def settle_payment(
     paid_asset: str | None,
     exchange_rate_rub: Decimal | None,
     verified_payload: dict[str, object] | None = None,
+    commit: bool = True,
 ) -> SettlementResult:
     # All methods serialize with wallet purchases before locking payment/subscription.
     await session.execute(select(WalletAccount.owner_id).join(Payment, Payment.owner_id == WalletAccount.owner_id)
@@ -267,7 +268,8 @@ async def settle_payment(
         payment.paid_at = paid_at
         from .campaigns import attribute_campaign_payment
         await attribute_campaign_payment(session, payment, paid_at=paid_at)
-        await session.commit()
+        if commit:
+            await session.commit()
         return SettlementResult(payment.id, False, Decimal("0.00"))
     subscription = await session.scalar(
         select(Subscription).where(Subscription.owner_id == payment.owner_id).with_for_update().execution_options(populate_existing=True)
@@ -375,7 +377,8 @@ async def settle_payment(
     from .campaigns import attribute_campaign_payment
 
     await attribute_campaign_payment(session, payment, paid_at=paid_at)
-    await session.commit()
+    if commit:
+        await session.commit()
     return SettlementResult(payment.id, False, commission)
 
 
@@ -551,7 +554,7 @@ async def complete_withdrawal(
 
 
 async def refund_payment(
-    session: AsyncSession, payment_id: int, *, reason: str, refunded_at: datetime | None = None
+    session: AsyncSession, payment_id: int, *, reason: str, refunded_at: datetime | None = None, commit: bool = True
 ) -> Payment:
     payment = await session.scalar(select(Payment).where(Payment.id == payment_id).with_for_update().execution_options(populate_existing=True))
     if payment is None or payment.status not in {"paid", "refunded"}:
@@ -577,7 +580,8 @@ async def refund_payment(
         )
     payment.status = "refunded"
     payment.refunded_at = refunded_at or datetime.now(UTC)
-    await session.commit()
+    if commit:
+        await session.commit()
     return payment
 
 

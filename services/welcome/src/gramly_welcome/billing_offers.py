@@ -3,6 +3,8 @@ from __future__ import annotations
 from decimal import ROUND_HALF_UP, Decimal
 from typing import Any
 
+from gramly_gateways import DESCRIPTION
+
 from .models import Payment, Plan
 
 BUSINESS_DISCOUNTS = {1: 0, 3: 5, 6: 10, 12: 15}
@@ -29,7 +31,7 @@ def stars_invoice_options(payment: Payment) -> dict[str, Any]:
     amount = int(getattr(payment, "original_amount", 0) or 0)
     from aiogram.types import LabeledPrice
     result: dict[str, Any] = {
-        "title": "GramlyHello Business", "description": f"Business на {days} дней.",
+        "title": DESCRIPTION, "description": DESCRIPTION,
         "payload": str(payment.checkout_token), "currency": "XTR",
         "prices": [LabeledPrice(label=f"Business · {days} дней", amount=amount)],
         "provider_token": "",
