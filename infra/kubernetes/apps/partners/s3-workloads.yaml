@@ -24,7 +24,7 @@ spec:
           image: docker.io/andrewgaul/s3proxy@sha256:c23f0c0b8231038ca333028c18ddcea3914d750459a27f072d178f45936af4ec
           command: [java, -Xmx256m, -XX:MaxDirectMemorySize=64m, -XX:ActiveProcessorCount=2, -DLOG_LEVEL=warn, -jar, /opt/s3proxy/s3proxy, --properties, /run/s3/media.properties, --properties, /run/s3/backup.properties, --properties, /run/s3/restore.properties, --properties, /run/s3/staging.properties]
           securityContext: {runAsUser: 10001, allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
-          resources: {requests: {cpu: 100m, memory: 256Mi}, limits: {cpu: 500m, memory: 512Mi}}
+          resources: {requests: {cpu: 100m, memory: 512Mi}, limits: {cpu: 500m, memory: 1Gi}}
           volumeMounts:
             - {name: credentials, mountPath: /run/s3, readOnly: true}
             - {name: java-tmp, mountPath: /tmp}

@@ -208,7 +208,7 @@ async def test_blocked_payment_tick_does_not_delay_fresh_owner_reply(runtime, mo
     provider_started, provider_release, provider_exited = asyncio.Event(), asyncio.Event(), asyncio.Event()
     reply_sent = asyncio.Event()
 
-    async def blocked_payment(*_args):
+    async def blocked_payment(*_args, **_kwargs):
         provider_started.set()
         try:
             await provider_release.wait()
