@@ -113,8 +113,8 @@ async def notify(session, settings, keyring, row, event):
     else:
         order.status = "review" if event == "review" else "expired" if event == "expired" else "cancelled"
         enqueue(session, keyring, None, user.telegram_id, "sendMessage", {"chat_id": user.telegram_id,
-            **payment_message("Оплата пока не подтверждена" if event == "review" else "Счёт недоступен",
-                "Платёж проверяется. Повторно платить не нужно.\nПомощь с оплатой — /paysupport." if event == "review"
+            **payment_message("Платёж проверяется" if event == "review" else "Счёт недоступен",
+                "Повторно платить не нужно.\nПомощь с оплатой — /paysupport." if event == "review"
                 else "Оплата не подтверждена. Выберите способ оплаты в магазине заново.", icon="info")})
     session.add(AnalyticsFinanceChange(kind="order", source=order.id))
 
