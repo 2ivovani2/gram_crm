@@ -374,3 +374,29 @@ async def test_real_screen_and_operator_callback_pipeline(app):
         assert payout.status == "paid" and payout.network_fee_micro == 1_500_000
         assert (await session.get(ReferralWallet, owner)).reserved == 0
     assert any("Выплата подтверждена" in p.get("text", "") for _, p in calls)
+
+
+async def test_paid_referral_notification_once_and_not_waiting_fx(app):
+    import json
+    sessions, settings, keys, owner, buyer, pack = await setup(app)
+    async with sessions() as session, session.begin():
+        (await session.get(Customer, owner)).opted_in = False
+        rate = await session.get(ReferralRate, True)
+        rate.source_at = utcnow() - timedelta(minutes=6)
+    ident = await sale(sessions, settings, keys, buyer, pack)
+    await settle(sessions, settings, keys)
+    async def notices():
+        async with sessions() as session:
+            rows = list(await session.scalars(select(Outbox).where(Outbox.chat_id == 301)))
+            return [p for r in rows if "Реферал оплатил покупку" in (p := json.loads(keys.decrypt(r.payload_ciphertext))).get("text", "")]
+    assert await notices() == []
+    async with sessions() as session, session.begin():
+        (await session.get(ReferralRate, True)).source_at = utcnow()
+        (await session.get(ReferralSale, ident)).due_at = utcnow()
+    await asyncio.gather(settle(sessions, settings, keys), settle(sessions, settings, keys))
+    await settle(sessions, settings, keys)
+    items = await notices()
+    assert len(items) == 1
+    assert "65%" in items[0]["text"] and "USDT" in items[0]["text"] and "МСК" in items[0]["text"]
+    assert "reader302" not in items[0]["text"] and "302" not in items[0]["text"]
+    assert items[0]["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "circles:referrals"

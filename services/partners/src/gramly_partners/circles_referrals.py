@@ -4,6 +4,7 @@ import re
 from datetime import UTC, datetime, timedelta
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
 from html import escape
+from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
 from sqlalchemy import select, text
@@ -157,6 +158,7 @@ async def settle_one(session, settings, keyring, now=None):
         .order_by(ReferralSale.due_at, ReferralSale.order_id).limit(1).with_for_update(skip_locked=True))
     if sale is None:
         return False
+    credited = False
     owner = await wallet(session, sale.inviter_id) if sale.inviter_id else None
     if sale.stage == "valuation":
         rates = await fresh_rate(session, sale.is_test, now)
@@ -179,7 +181,7 @@ async def settle_one(session, settings, keyring, now=None):
         previous = await session.scalar(select(ReferralSale.order_id).where(
             ReferralSale.customer_id == sale.customer_id, ReferralSale.inviter_id == sale.inviter_id,
             ReferralSale.stage != "valuation", ReferralSale.order_id != sale.order_id).limit(1)) if owner else None
-        await entry(session, key=f"sale:{sale.order_id}:credit", is_test=sale.is_test, kind="commission",
+        credited = await entry(session, key=f"sale:{sale.order_id}:credit", is_test=sale.is_test, kind="commission",
             owner=owner, order=sale.order_id, pending=sale.commission_micro,
             metrics={"sales": 1, "referred_sales": int(owner is not None), "first_payers": int(owner is not None and not previous),
                 "repeat_payments": int(owner is not None and bool(previous)),
@@ -219,6 +221,18 @@ async def settle_one(session, settings, keyring, now=None):
         await entry(session, key=f"sale:{sale.order_id}:release", is_test=sale.is_test, kind="available",
             owner=owner, order=sale.order_id, pending=-amount, balance=amount)
         sale.stage = "released"
+    if credited and owner:
+        earned = sale.commission_micro - sale.commission_micro * sale.refunded_amount // sale.base_amount
+        if earned > 0:
+            user = await session.get(Customer, owner.customer_id)
+            native = str(sale.base_amount) if sale.currency == "XTR" else format(Decimal(sale.base_amount) / 100, ".2f")
+            available = (f"Доступно с <b>{sale.hold_until.astimezone(ZoneInfo('Europe/Moscow')):%d.%m.%Y %H:%M} МСК</b>."
+                if sale.stage == "held" else "Срок ожидания завершён; заработок учтён в балансе.")
+            correction = " Возврат части оплаты уже учтён." if sale.refunded_amount else ""
+            notify(session, settings, keyring, user, "Реферал оплатил покупку",
+                f"Оплата: <b>{native} {'Stars' if sale.currency == 'XTR' else sale.currency}</b>.\n"
+                f"Ваш заработок · 65%: <b>{money(earned)} USDT</b>.{correction}\n\n{available}\n"
+                "<blockquote>При возврате покупки заработок корректируется. Подробности — в реферальном разделе.</blockquote>")
     sale.due_at = sale.hold_until if sale.stage == "held" else NEVER
     return True
 

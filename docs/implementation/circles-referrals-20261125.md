@@ -10,6 +10,8 @@ USDT TRC20, chosen amount worth at least 1500 RUB at request acceptance, snapsho
 
 Refunds append proportional cumulative reversals; no unrelated view/access debit. Requested payouts affected by a refund cancel and release; processing ones stay reserved for review. Already paid reversals become debt covered by future earnings, never someone else’s liability. Financial notices use the existing bot-scoped outbox; unknown delivery outcomes are not replayed. Operator capability binds only to a freshly verified permanent Telegram ID, never username alone.
 
+Each positively valued referral payment also enqueues one financial notification to its inviter in the same transaction as the commission. It shows the native base amount, exact 65% USDT earning, Moscow availability time and the durable cabinet button, without the buyer's profile or closed purchase content. Unknown FX delays the notification instead of inventing an amount; retries and two replicas cannot enqueue it twice. Reminder opt-out does not suppress financial receipts. A fully refunded payment valued only afterwards sends no misleading positive earning notice.
+
 ## UI owners
 
 Bot: circles_screen, existing verified emoji catalogue and Unicode fallback; receipts stay separate. Admin: existing Lumen Button, native selects/inputs, Confirm, useMutation/useResource, AdminSectionPanel/MetricCard/Segmented and current 21st-adapted ChartContainer/Recharts. No new dependency or generated component. Palette and fonts unchanged. Operational lists use bounded server paging, URL state and independent loading/error/empty/retry states. Financial actions are pessimistic and preserve draft on errors.
