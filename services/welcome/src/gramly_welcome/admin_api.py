@@ -531,7 +531,7 @@ def _iso(value: datetime | None) -> str | None:
 
 
 PAYMENT_STATUSES = {"created", "paid", "expired", "refunded", "failed"}
-PAYMENT_PROVIDERS = {"crypto_pay", "telegram_stars", "manual", "wallet"}
+PAYMENT_PROVIDERS = {"crypto_pay", "telegram_stars", "manual", "wallet", "hosted", "cispay", "bigpay"}
 
 
 def _payment_filters(
@@ -580,6 +580,7 @@ def _payment_filters(
 
 
 def _payment_row(payment: Payment, owner: Owner, plan: Plan) -> dict[str, object]:
+    hosted = payment.provider in {"hosted", "cispay", "bigpay"}
     return {
         "id": payment.id,
         "provider_invoice_id": payment.provider_invoice_id,
@@ -595,8 +596,8 @@ def _payment_row(payment: Payment, owner: Owner, plan: Plan) -> dict[str, object
         "invoice_url": payment.invoice_url,
         "period_days": payment.period_days,
         "offer": payment.offer,
-        "invoice_currency": (payment.purchase_snapshot or {}).get("fiat", "XTR" if payment.provider == "telegram_stars" else "RUB"),
-        "invoice_amount": (payment.purchase_snapshot or {}).get("amount", str(payment.original_amount) if payment.provider == "telegram_stars" else str(payment.amount_rub)),
+        "invoice_currency": payment.original_currency if hosted else (payment.purchase_snapshot or {}).get("fiat", "XTR" if payment.provider == "telegram_stars" else "RUB"),
+        "invoice_amount": str(payment.original_amount) if hosted else (payment.purchase_snapshot or {}).get("amount", str(payment.original_amount) if payment.provider == "telegram_stars" else str(payment.amount_rub)),
         "discount_percent": (payment.purchase_snapshot or {}).get("discount_percent", 0),
         "created_at": _iso(payment.created_at),
         "expires_at": _iso(payment.expires_at),
@@ -1124,11 +1125,12 @@ async def reconcile_payment(
     session: SessionDep,
     settings: SettingsDep,
 ) -> dict[str, object]:
-    payment = await session.scalar(
-        select(Payment).where(Payment.id == payment_id).with_for_update()
-    )
+    payment = await session.scalar(select(Payment).where(Payment.id == payment_id))
     if payment is None:
         raise HTTPException(status.HTTP_404_NOT_FOUND, "Payment not found")
+    if payment.provider not in {"hosted", "cispay", "bigpay"}:
+        payment = await session.scalar(select(Payment).where(Payment.id == payment_id).with_for_update())
+        assert payment is not None
     result = "unchanged"
     detail = ""
     try:
@@ -1147,6 +1149,20 @@ async def reconcile_payment(
             else:
                 payment.provider_payload = safe_invoice_snapshot(invoice)
                 detail = f"Crypto Pay status: {invoice.status}"
+        elif payment.provider in {"hosted", "cispay", "bigpay"}:
+            from .gateway_models import GatewayCheckout
+            checkout = await session.scalar(select(GatewayCheckout).where(
+                GatewayCheckout.target_kind == "subscription", GatewayCheckout.target_id == str(payment.id))
+                .with_for_update())
+            if checkout is None:
+                raise FinanceError("Gateway checkout is missing")
+            if checkout.status == "review":
+                raise FinanceError("Gateway checkout requires investigation; no new invoice was created")
+            if checkout.status in {"creating", "binding", "pending"}:
+                checkout.due_at = datetime.now(UTC)
+                result, detail = "queued", "Authenticated provider verification queued"
+            else:
+                detail = f"Gateway checkout status: {checkout.status}"
         elif payment.provider == "telegram_stars":
             snapshot_charge = str(payment.provider_payload.get("telegram_payment_charge_id") or "")
             trusted = bool(
@@ -1363,6 +1379,19 @@ async def owner_detail(owner_id: int, _admin: AdminDep, session: SessionDep) -> 
         ).all()
     )
     subscription, plan = subscription_row if subscription_row else (None, None)
+    private = await session.get(PrivateSubscription, owner_id)
+    now = datetime.now(UTC)
+    private_active = private is not None and private.starts_at <= now < private.ends_at
+    is_business = private_active or _subscription_is_business(subscription, plan)
+    owner_bots = select(ManagedBot.id).where(ManagedBot.owner_id == owner_id)
+    channel_count, contact_count, paid_total = (
+        await session.execute(select(
+            select(func.count(Channel.id)).where(Channel.bot_id.in_(owner_bots)).scalar_subquery(),
+            select(func.count(Contact.id)).where(Contact.bot_id.in_(owner_bots)).scalar_subquery(),
+            select(func.sum(Payment.amount_rub))
+            .where(Payment.owner_id == owner_id, Payment.status == "paid").scalar_subquery(),
+        ))
+    ).one()
     services = (await session.scalars(
         select(OwnerServiceActivity).where(OwnerServiceActivity.owner_id == owner_id)
     )).all()
@@ -1381,8 +1410,12 @@ async def owner_detail(owner_id: int, _admin: AdminDep, session: SessionDep) -> 
             "last_name": owner.last_name,
             "created_at": _iso(owner.created_at),
             "last_seen_at": _iso(owner.last_seen_at),
+            "plan": "business" if is_business else "free",
+            "plan_name": "Business" if is_business else "Free",
+            "usage": {"bots": len(bots), "channels": channel_count, "contacts": contact_count},
+            "paid_rub": str(paid_total if paid_total is not None else Decimal("0.00")),
         },
-        "private_subscription": private_payload(await session.get(PrivateSubscription, owner_id)),
+        "private_subscription": private_payload(private, now=now),
         "subscription": {
             "plan": plan.slug,
             "plan_name": plan.display_name,

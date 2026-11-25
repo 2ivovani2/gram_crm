@@ -7,6 +7,7 @@ name = "gramly-welcome"
 version = "0.1.0"
 requires-python = ">=3.11"
 dependencies = [
+  "gramly-gateways==0.1.0",
   "aiogram>=3.30,<4",
   "aiohttp>=3.14.3,<3.15",
   "alembic>=1.14,<2",
@@ -64,6 +65,7 @@ where = ["src"]
 [tool.pytest.ini_options]
 asyncio_mode = "auto"
 testpaths = ["tests"]
+pythonpath = ["../../shared", "src"]
 
 [tool.ruff]
 target-version = "py311"

@@ -26,7 +26,8 @@ def test_control_center_dashboard_links_to_filtered_owners_and_invoices() -> Non
     assert '<AdminSegmented className="period-control" label="Период аналитики" value={String(days)}' in dashboard
     assert 'onChange={value=>setDays(Number(value))}' in dashboard
     assert 'items={[7,30,90].map(value=>({value:String(value),label:`${value} дней`}))}' in dashboard
-    assert 'aria-pressed={item.value===value}' in segmented
+    assert 'aria-pressed={radio?undefined:item.value===value}' in segmented
+    assert 'aria-checked={radio?item.value===value:undefined}' in segmented
     assert 'onClick={()=>onChange(item.value)}' in segmented
 
 

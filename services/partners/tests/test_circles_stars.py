@@ -1,6 +1,6 @@
 import asyncio
 import json
-from urllib.parse import parse_qs, urlsplit
+from urllib.parse import urlsplit
 
 import pytest
 from sqlalchemy import func, select
@@ -122,9 +122,9 @@ async def test_stars_reject_old_quote_and_support_opens_telegram_draft(app):
     assert "Цена изменилась" in messages[0]["text"]
     assert "Цена изменилась" in messages[1]["text"]
     buttons = [button for row in messages[2]["reply_markup"]["inline_keyboard"] for button in row]
-    url = urlsplit(next(button["url"] for button in buttons if button["text"] == "Вопрос по СБП"))
-    assert (url.scheme, url.netloc, url.path) == ("https", "t.me", "/gramlysup")
-    assert "(10)" in parse_qs(url.query)["text"][0]
+    url = urlsplit(next(button["url"] for button in buttons if "url" in button))
+    assert (url.scheme, url.netloc, url.path) == ("https", "t.me", "/test_support")
+    assert not url.query
 
 
 async def test_stars_enabling_preserves_crypto_and_reopen_after_catalog_price_change(app):
@@ -165,7 +165,12 @@ async def test_stars_enabling_preserves_crypto_and_reopen_after_catalog_price_ch
 
 @pytest.mark.parametrize("stars", [True, False])
 async def test_views_shop_names_payment_methods_and_keeps_sbp_without_stars_price(app, stars):
+    from datetime import timedelta
     sessions, settings, keys, _, _, pack_id = await setup_stars(app)
+    settings.gateways_enabled = True
+    settings.gateway_methods = ["sbp"]
+    settings.gateway_bigpay_api_key = "sk_test_fake"
+    settings.gateway_rotation_epoch = utcnow() - timedelta(hours=8)
     settings.circles_stars_checkout_enabled = stars
     async with sessions() as session, session.begin():
         (await session.get(Pack, pack_id)).rub_price_cents = 19900
@@ -177,7 +182,7 @@ async def test_views_shop_names_payment_methods_and_keeps_sbp_without_stars_pric
         assert await session.scalar(select(func.count()).select_from(Order)) == 0
     buttons = [button for row in message["reply_markup"]["inline_keyboard"] for button in row]
     assert any(button["text"] == "Crypto Pay" for button in buttons)
-    assert any(button["text"] == "СБП / рубли" for button in buttons)
+    assert any(button["text"] == "СБП · ₽" for button in buttons)
     assert any(button["text"] == "Telegram Stars" for button in buttons) is stars
     assert not any("circles:buy:" in button.get("callback_data", "") for button in buttons)
     await tap(sessions, settings, keys, 301, f"method:views:{'stars' if stars else 'crypto'}:0")
@@ -199,9 +204,8 @@ async def test_views_shop_names_payment_methods_and_keeps_sbp_without_stars_pric
     support = next(button for button in buttons if "10 просмотров" in button["text"])
     assert "199.00 ₽" in support["text"]
     assert all(button.get("icon_custom_emoji_id") for button in buttons)
-    url = urlsplit(support["url"])
-    assert url.path == "/gramlysup" and "(10)" in parse_qs(url.query)["text"][0]
-    assert "Хочу оплатить по СБП" in parse_qs(url.query)["text"][0]
+    assert "circles:cash:" in support["callback_data"]
+    assert not any("url" in button for button in buttons)
     assert not any("25 просмотров" in button["text"] for button in buttons)
     assert not any("None" in button["text"] for button in buttons)
 
@@ -238,5 +242,5 @@ async def test_author_offer_and_purchased_bundle_hide_clip_names_and_counts(app)
     offer_buttons = [button for row in messages[1]["reply_markup"]["inline_keyboard"] for button in row]
     assert any("Telegram Stars" in button["text"] for button in offer_buttons)
     assert any("Crypto Pay" in button["text"] for button in offer_buttons)
-    assert any("СБП" in button["text"] for button in offer_buttons)
+    assert not any("СБП" in button["text"] for button in offer_buttons)
     assert "Открыть кружок 1" in json.dumps(messages[3], ensure_ascii=False)

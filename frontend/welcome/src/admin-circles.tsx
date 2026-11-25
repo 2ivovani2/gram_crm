@@ -10,7 +10,7 @@ const CirclesAnalytics = React.lazy(() => import("./circles-analytics"));
 type RecordRow = Record<string, unknown> & { id: number | string };
 type PageData = { items: RecordRow[]; page: number; has_more: boolean };
 type PurchaseData = PageData & {
-  paid: number|null; revenue_usd: string|null; revenue_stars?: number|null; review: number|null;
+  paid: number|null; revenue_usd: string|null; revenue_stars?: number|null; revenue_rub?:string|null; review: number|null;
   summary_state?:string; collected_at?:string|null; stale?:boolean;
   popular: { kind: string; units: number; orders: number; revenue_usd: string }[];
 };
@@ -60,7 +60,7 @@ function Orders({ items }: { items: RecordRow[] }) {
         <td>{row.id}</td><td>{purchase ? <details>
           <summary>{row.kind === "author" ? "Анкета" : "Кружок"} · {purchase.title}</summary>
           <ul>{purchase.clips.map(clip => <li key={clip.id}>{clip.title}</li>)}</ul>
-        </details> : `${kindLabel(row.kind)} · ${row.units}`}</td><td>{typeof row.stars_amount === "number" ? `${row.stars_amount} Stars` : amount(row.price_cents)}</td>
+        </details> : `${kindLabel(row.kind)} · ${row.units}`}</td><td>{typeof row.gateway_amount === "number" ? `${(row.gateway_amount/100).toFixed(2)} ${row.gateway_currency}` : typeof row.stars_amount === "number" ? `${row.stars_amount} Stars` : amount(row.price_cents)}</td>
         <td>{statuses[String(row.status)] || String(row.status)}
           {row.last_error_code ? <small>{String(row.last_error_code)}</small> : null}</td>
         <td>{displayDate(row.created_at)}</td>
@@ -210,7 +210,7 @@ function Purchases({ isTest }: { isTest: boolean }) {
         {data.collected_at?`Сводка на ${date(data.collected_at)} (Москва). `:"Первый снимок ещё не готов. "}Список операций актуальный.</p>}
       <dl className="partners-stats">
         <div><dt>Успешные оплаты</dt><dd>{data.summary_state&&data.summary_state!=="complete"?"—":data.paid??"—"}</dd></div>
-        <div><dt>Выручка</dt><dd>{data.summary_state&&data.summary_state!=="complete"?"—":data.revenue_usd??"—"} USD{Boolean(data.revenue_stars) && ` · ${data.revenue_stars} Stars`}</dd></div>
+        <div><dt>Выручка</dt><dd>{data.summary_state&&data.summary_state!=="complete"?"—":data.revenue_usd??"—"} USD{data.revenue_rub!=null&&` · ${data.summary_state!=="complete"?"—":data.revenue_rub} RUB`}{Boolean(data.revenue_stars) && ` · ${data.revenue_stars} Stars`}</dd></div>
         <div><dt>На сверке</dt><dd>{data.summary_state&&data.summary_state!=="complete"?"—":data.review??"—"}</dd></div>
       </dl>
       {!!data.popular.length && <details><summary>Популярные пакеты</summary><ul>

@@ -55,9 +55,13 @@ async def dashboard(callback: CallbackQuery, owner: Owner, state: FSMContext) ->
     await callback.answer()
 
 
-@router.callback_query(F.data == "wallet:topup")
+@router.callback_query(F.data.in_({"wallet:topup", "wallet:amounts"}))
 async def top_up_menu(callback: CallbackQuery) -> None:
     from .owner_bot import _callback_message
+    if callback.data == "wallet:topup":
+        from .gateway_ui import topup_methods
+        await topup_methods(callback)
+        return
     values = []
     for raw in get_settings().wallet_quick_amounts.split(","):
         try:
@@ -76,6 +80,7 @@ async def top_up_menu(callback: CallbackQuery) -> None:
 async def manual(callback: CallbackQuery, state: FSMContext) -> None:
     from .owner_bot import _callback_message
     await state.set_state(TopUpState.amount)
+    await state.update_data(gateway_method=None)
     await send(_callback_message(callback), "<b>Своя сумма пополнения</b>\n\n<blockquote>Введите сумму от 3 USDT, например <code>3,50</code>.</blockquote>", [[("Отмена", "menu:wallet")]])
     await callback.answer()
 
@@ -107,7 +112,14 @@ async def add(callback: CallbackQuery, owner: Owner) -> None:
 
 @router.message(TopUpState.amount, ~F.successful_payment)
 async def receive_amount(message: Message, owner: Owner, state: FSMContext) -> None:
-    if await invoice(message, owner, message.text or "", f"topup-message:{message.chat.id}:{message.message_id}"):
+    method = (await state.get_data()).get("gateway_method")
+    key = f"topup-message:{message.chat.id}:{message.message_id}"
+    if method:
+        from .gateway_ui import make_topup
+        success = await make_topup(message, owner, message.text or "", method, key)
+    else:
+        success = await invoice(message, owner, message.text or "", key)
+    if success:
         await state.clear()
 
 

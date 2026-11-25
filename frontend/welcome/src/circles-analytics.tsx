@@ -15,13 +15,18 @@ type Funnel = {key:string;users:number};
 type Catalogue = {authors:{total:number;active:number;inactive:number};
   clips:{total:number;active:number;inactive:number;draft:number;archived:number;hidden_author:number};categories:number};
 type Reactions = {likes:number;dislikes:number;rated_clips:number;clips:{id:number;title:string;author:string;likes:number;dislikes:number}[]};
+type PaymentMoney = {currency:string;nominal:number;charged:number|null;customer_fee:number|null;merchant:number|null};
+type PaymentBreakdown = {provider:string;method:string;attempts:number;invoices:number;paid:number;refunded:number;
+  failed:number;review:number;conversion:number|null;confirmation_p50_seconds:number|null;
+  confirmation_p95_seconds:number|null;confirmation_samples:number;money:PaymentMoney[]};
 type Data = {
   catalogue?:Catalogue|null; reactions?:Reactions|null;
   new?:number; active?:number; first_delivery?:number; trial_views?:number; first_payers?:number; repeat_payers?:number;
-  usd_cents?:number; stars?:number; refund_usd_cents?:number; refund_stars?:number; manual_grants?:number; manual_views?:number;
+  usd_cents?:number; rub_cents?:number; stars?:number; refund_usd_cents?:number; refund_rub_cents?:number; refund_stars?:number; manual_grants?:number; manual_views?:number;
   retention?:Record<string,Ratio>; previous?:{new:number;active:number}; series?:Point[];
   activation?:Funnel[]; checkout?:Funnel[]; method_shown?:Record<string,number>;
   by_provider?:{provider:string;orders:number}[]; by_product?:{kind:string;orders:number}[];
+  payment_breakdown?:PaymentBreakdown[];
   cohorts?:Cohort[]; totals?:Record<string,number>; clips?:Rank[]; authors?:Rank[]; categories?:Rank[];
   active_days_per_user?:number|null; deliveries_per_user?:number|null; random_users?:number; repeat_random_users?:number;
   values?:Record<string,number|null>; sample_sufficient?:boolean; sample_window_seconds?:number;
@@ -34,8 +39,35 @@ const screens = [{value:"overview",label:"Обзор"},{value:"activation",label
 const numbers = new Intl.NumberFormat("ru-RU",{maximumFractionDigits:2});
 const number = (value:number|null|undefined) => value == null ? "—" : numbers.format(value);
 const names:Record<string,string> = {new:"Новые пользователи",delivery:"Первый доставленный кружок",trial_exhausted:"Бесплатные просмотры использованы",
-  shop:"Открыли магазин",method:"Выбрали способ",invoice:"Создан счёт",paid:"Подтверждена оплата",stars:"Telegram Stars",crypto:"Crypto Pay",sbp:"СБП: показаны условия",
+  shop:"Открыли магазин",method:"Выбрали способ",invoice:"Создан счёт",paid:"Подтверждена оплата",stars:"Telegram Stars",crypto:"Crypto Pay",sbp:"СБП",
+  card:"Карта РФ",stripe:"Stripe",cashcrypto:"Криптовалюта",cispay:"cisPay",bigpay:"BigPay24",hosted:"Касса ещё не выбрана",
   telegram_stars:"Telegram Stars",crypto_pay:"Crypto Pay",views:"Просмотры",clip:"Кружок",author:"Комплект автора"};
+
+function PaymentReport({rows,reliable}:{rows:PaymentBreakdown[]|undefined;reliable:boolean}) {
+  const [provider,setProvider]=useUrlState<string>("circles_pay_provider","all");
+  const [method,setMethod]=useUrlState<string>("circles_pay_method","all");
+  const providers=[...new Set((rows||[]).map(r=>r.provider))];
+  const methods=[...new Set((rows||[]).map(r=>r.method))];
+  const filtered=(rows||[]).filter(r=>(provider==="all"||r.provider===provider)&&(method==="all"||r.method===method));
+  const value=(v:number|null|undefined,suffix="")=>reliable&&v!=null?`${number(v)}${suffix}`:"—";
+  const amounts=(row:PaymentBreakdown,key:"nominal"|"customer_fee"|"merchant")=>row.money.length ? row.money.map(m=><div key={m.currency}>{value(m[key]==null?null:m[key]!/(m.currency==="XTR"?1:100))} {m.currency==="XTR"?"Stars":m.currency}</div>) : "—";
+  return <AdminSectionPanel title="Платежи по кассам и способам" description="Заказы, созданные в выбранном периоде по Москве. Ручные выдачи не входят в денежные показатели.">
+    <div className="circles-payment-filters">
+      <label>Касса<select value={provider} onChange={e=>setProvider(e.target.value)}><option value="all">Все кассы</option>{providers.map(p=><option key={p} value={p}>{names[p]||p}</option>)}</select></label>
+      <label>Способ оплаты<select value={method} onChange={e=>setMethod(e.target.value)}><option value="all">Все способы</option>{methods.map(m=><option key={m} value={m}>{names[m]||m}</option>)}</select></label>
+    </div>
+    {!rows?<Empty>Снимок платежей через кассы ещё не готов.</Empty>:!filtered.length?<Empty>Платежей по выбранным фильтрам пока нет. Другие периоды и кассы могут содержать данные.</Empty>:
+      <div className="circles-table-scroll" role="region" aria-label="Платежи по кассам" tabIndex={0}><table>
+        <caption>Комиссии и поступления показываются только при наличии подтверждённых данных кассы. Оплаченная покупка может требовать проверки выдачи. Время — от запроса счёта до подтверждения сервисом; без такого времени показатель неизвестен.</caption>
+        <thead><tr><th>Касса / способ</th><th>Попытки / счета</th><th>Оплаты / возвраты</th><th>Конверсия</th><th>Ошибки / на проверке</th><th>Номинал оплат</th><th>Комиссия покупателя</th><th>К получению</th><th>Подтверждение p50 / p95</th></tr></thead>
+        <tbody>{filtered.map(row=><tr key={`${row.provider}:${row.method}`}><th scope="row">{names[row.provider]||row.provider}<br/>{names[row.method]||row.method}</th>
+          <td>{value(row.attempts)} / {value(row.invoices)}</td><td>{value(row.paid)} / {value(row.refunded)}</td><td>{value(row.conversion,"%")}</td>
+          <td>{value(row.failed)} / {value(row.review)}</td><td>{amounts(row,"nominal")}</td><td>{amounts(row,"customer_fee")}</td><td>{amounts(row,"merchant")}</td>
+          <td>{value(row.confirmation_p50_seconds," с")} / {value(row.confirmation_p95_seconds," с")}<br/><small>{value(row.confirmation_samples)} наблюдений</small></td></tr>)}</tbody>
+      </table></div>}
+    <p>Конверсия — подтверждённые оплаты / созданные счета этой группы; пока есть незавершённые операции, результат неизвестен. Возвраты относятся к исходным заказам. Номинал оплат исключает возвраты. Время — до подтверждения оплаты системой; p50/p95 доступны от 20 наблюдений. Разные валюты не складываются.</p>
+  </AdminSectionPanel>;
+}
 
 /** ChartContainer adapted from 21st @clevision/shadcn-studio-chart-component-01 (MIT). */
 function ChartContainer({children,label}:{children:React.ReactElement;label:string}) {
@@ -130,7 +162,7 @@ export default function CirclesAnalytics({isTest}:{isTest:boolean}) {
   const snapshot=resource.data, data=snapshot?.data, coverage=snapshot?.coverage;
   const stale=!!snapshot&&(snapshot.stale||!!snapshot.collected_at&&Date.now()-Date.parse(snapshot.collected_at)>1200000);
   const complete=coverage?.state==="complete" && !stale && coverage.period_complete===true;
-  const money=coverage?.financial_state==="complete";
+  const money=coverage?.financial_state==="complete"&&!stale;
   const ratesReliable=coverage?.state==="complete" && !stale;
   const ratio=(value:Ratio|null|undefined)=>ratesReliable && value?.percent!=null ? `${number(value.percent)}%` : "—";
   const difference=(current:number|undefined,prior:number|undefined)=>complete && coverage?.comparison_complete===true && current!=null && prior!=null ? `Предыдущий период: ${number(prior)} · изменение ${current-prior>0?"+":""}${number(current-prior)}` : "Сравнение появится после покрытия обоих периодов";
@@ -161,13 +193,15 @@ export default function CirclesAnalytics({isTest}:{isTest:boolean}) {
           detail={data.retention?.[`d${n}`]?.denominator ? `Зрелая когорта: ${number(data.retention[`d${n}`].denominator)} пользователей` : "Когорта ещё не созрела"}/>)}
       </div><Trend rows={data.series||[]}/>
       <AdminSectionPanel title="Оплаты и ручные начисления" description="Валюты не пересчитываются. СБП — выдача администратором, без подтверждённой суммы выручки.">
-        <div className="circles-money-grid"><div><span>Crypto Pay · без возвращённых заказов</span><strong>{money?number((data.usd_cents||0)/100):"—"} USD</strong></div>
+        <div className="circles-money-grid"><div><span>Покупки · без возвращённых заказов</span><strong>{money?number((data.usd_cents||0)/100):"—"} USD</strong></div>
+          <div><span>Покупки через кассы</span><strong>{money&&data.rub_cents!=null?number(data.rub_cents/100):"—"} RUB</strong></div>
           <div><span>Telegram Stars · без возвращённых заказов</span><strong>{money?number(data.stars):"—"} Stars</strong></div>
           <div><span>Ручные выдачи</span><strong>{money?number(data.manual_grants):"—"}</strong><small>{money?number(data.manual_views):"—"} просмотров</small></div></div>
         <p>Возвращённые заказы, оплаченные в выбранном периоде: {money?number((data.refund_usd_cents||0)/100):"—"} USD / {money?number(data.refund_stars):"—"} Stars.</p>
       </AdminSectionPanel>
     </>}
     {data&&section==="activation"&&<>
+      <PaymentReport rows={data.payment_breakdown} reliable={money}/>
       <div className="circles-insight-columns"><FunnelCard title="Первые 24 часа" rows={data.activation||[]} reliable={ratesReliable} detail="Только наблюдаемые новые пользователи, для которых завершились первые сутки."/>
         <FunnelCard title="От магазина до оплаты" rows={data.checkout||[]} reliable={ratesReliable&&money} detail="Окно 7 дней после первого открытия магазина; незрелые пользователи исключены."/></div>
       <AdminSectionPanel title="Способы и типы покупки" description="СБП означает показ условий. Внешний переход и банковскую оплату бот не подтверждает.">

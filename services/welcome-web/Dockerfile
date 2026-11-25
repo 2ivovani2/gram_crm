@@ -4,7 +4,7 @@ WORKDIR /src
 COPY package.json package-lock.json vite.welcome.config.js ./
 RUN npm ci
 COPY frontend/welcome ./frontend/welcome
-RUN npm run build:welcome
+RUN NODE_OPTIONS=--max-old-space-size=512 npm run build:welcome
 
 FROM nginxinc/nginx-unprivileged:1.27-alpine
 

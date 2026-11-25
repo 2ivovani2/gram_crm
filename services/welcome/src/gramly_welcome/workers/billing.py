@@ -293,6 +293,14 @@ async def worker_loop() -> None:
     loop = asyncio.get_running_loop()
     for event_signal in (signal.SIGTERM, signal.SIGINT):
         loop.add_signal_handler(event_signal, stopping.set)
+    import httpx
+    from gramly_gateways.runtime import loop as gateway_loop
+
+    from ..gateways import tick as gateway_tick
+    gateway_client = httpx.AsyncClient(follow_redirects=False, limits=httpx.Limits(max_connections=2))
+    async def gateway_work() -> bool:
+        return await gateway_tick(session_factory, gateway_client)
+    gateway_task = asyncio.create_task(gateway_loop(stopping, gateway_work))
     WORKER_ACTIVE.labels("billing").inc()
     try:
         while not stopping.is_set():
@@ -312,6 +320,9 @@ async def worker_loop() -> None:
             except TimeoutError:
                 pass
     finally:
+        stopping.set()
+        await gateway_task
+        await gateway_client.aclose()
         WORKER_ACTIVE.labels("billing").dec()
 
 

@@ -54,6 +54,7 @@ def render(environment: str, api_image: str, web_image: str, *, shared_pilot_clu
         # Names in shared namespaces must not replace production policy/rule objects.
         raw = raw.replace("name: welcome-web-to-partners\n", "name: welcome-web-to-partners-staging\n")
         raw = raw.replace("name: welcome-registry-from-partners\n", "name: welcome-registry-from-partners-staging\n")
+        raw = raw.replace("name: welcome-billing-to-partners-payments\n", "name: welcome-billing-to-partners-payments-staging\n")
     docs = [d for d in yaml.safe_load_all(raw) if d]
     if environment == "staging":
         docs = [d for d in docs if d["kind"] not in {"Cluster", "ObjectStore", "ScheduledBackup"}

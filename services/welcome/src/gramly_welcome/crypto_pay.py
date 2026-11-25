@@ -7,6 +7,7 @@ from decimal import Decimal, InvalidOperation
 from typing import Any
 
 import httpx
+from gramly_gateways import DESCRIPTION
 
 
 class CryptoPayError(RuntimeError):
@@ -76,7 +77,7 @@ class CryptoPayClient:
     async def create_usdt_invoice(self, *, amount: Decimal, payload: str) -> CryptoInvoice:
         result = await self._call("createInvoice", {
             "currency_type": "crypto", "asset": "USDT", "amount": format(amount, ".2f"),
-            "payload": payload, "description": "GramlyHello · пополнение баланса USDT",
+            "payload": payload, "description": DESCRIPTION,
             "allow_anonymous": False, "expires_in": 900,
         })
         if not isinstance(result, dict):

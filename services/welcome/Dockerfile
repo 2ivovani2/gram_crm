@@ -11,6 +11,7 @@ RUN addgroup --system --gid 10001 gramly \
     && adduser --system --uid 10001 --ingroup gramly --home /app gramly
 
 WORKDIR /app
+COPY shared ./shared
 COPY services/welcome/pyproject.toml ./
 COPY services/welcome/src ./src
 COPY services/welcome/assets ./assets
@@ -18,7 +19,7 @@ COPY services/crm/static/learning/00-hello-intro-v1.mp4 ./assets/learning/
 COPY services/welcome/alembic.ini ./
 COPY services/welcome/alembic ./alembic
 RUN python -m pip install --upgrade "pip>=26.2.1,<27" "setuptools>=84.1.0,<85" \
-    && python -m pip install .
+    && python -m pip install ./shared .
 
 USER 10001:10001
 EXPOSE 8080

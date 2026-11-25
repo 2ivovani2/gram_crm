@@ -398,7 +398,7 @@ async def history(session: AsyncSession, owner_id: int, filter_by: str = "all", 
 async def reconcile_top_up(session: AsyncSession, client: CryptoPayClient) -> bool:
     now = datetime.now(UTC)
     op = await session.scalar(select(WalletOperation).where(WalletOperation.kind == "top_up",
-        WalletOperation.status == "pending", or_(WalletOperation.checked_at.is_(None), WalletOperation.checked_at < now - timedelta(minutes=1)))
+        WalletOperation.status == "pending", WalletOperation.snapshot["gateway"].astext.is_(None), or_(WalletOperation.checked_at.is_(None), WalletOperation.checked_at < now - timedelta(minutes=1)))
         .order_by(WalletOperation.created_at).with_for_update(skip_locked=True).limit(1))
     if op is None:
         return False

@@ -116,6 +116,39 @@ test("missing first snapshot is unknown and never a zero-filled dashboard",async
   await expect(page.getByText("Покрытие периода подтверждено")).toHaveCount(0);
 });
 
+for (const width of [390,430,1440]) test(`gateway financial report keeps currencies and URL filters ${width}`,async({page})=>{
+  await page.setViewportSize({width,height:1000});
+  await setup(page);
+  await page.route("**/api/admin/v1/partners/circles/analytics/activation?**",route=>{
+    const data=snapshot("activation");
+    data.data.payment_breakdown=[
+      {provider:"cispay",method:"sbp",attempts:4,invoices:3,paid:2,refunded:1,failed:1,review:0,conversion:null,
+        confirmation_p50_seconds:null,confirmation_p95_seconds:null,confirmation_samples:2,
+        money:[{currency:"RUB",nominal:10000,customer_fee:600,merchant:10000}]},
+      {provider:"bigpay",method:"stripe",attempts:2,invoices:2,paid:2,refunded:0,failed:0,review:0,conversion:100,
+        confirmation_p50_seconds:null,confirmation_p95_seconds:null,confirmation_samples:2,
+        money:[{currency:"USD",nominal:500,customer_fee:null,merchant:null}]},
+    ];
+    return route.fulfill({json:data});
+  });
+  await page.goto(`${origin}/admin.html?section=GramlyPartners&circles_tab=${encodeURIComponent("Аналитика")}&circles_analytics=activation`);
+  const report=page.locator(".studio-panel").filter({has:page.getByRole("heading",{name:"Платежи по кассам и способам",exact:true})});
+  await expect(report.getByText("100 RUB",{exact:true}).first()).toBeVisible();
+  await expect(report.getByText("6 RUB",{exact:true})).toBeVisible();
+  await expect(report.getByText("5 USD",{exact:true})).toBeVisible();
+  await report.getByRole("combobox",{name:"Касса",exact:true}).selectOption("bigpay");
+  await expect(page).toHaveURL(/circles_pay_provider=bigpay/);
+  await expect(report.getByText("100 RUB",{exact:true})).toHaveCount(0);
+  await report.getByRole("combobox",{name:"Способ оплаты",exact:true}).selectOption("stripe");
+  await expect(page).toHaveURL(/circles_pay_method=stripe/);
+  await page.reload();
+  await expect(report.getByRole("combobox",{name:"Касса",exact:true})).toHaveValue("bigpay");
+  await expect(report.getByRole("combobox",{name:"Способ оплаты",exact:true})).toHaveValue("stripe");
+  await expect(report.getByText("5 USD",{exact:true})).toBeVisible();
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  await page.screenshot({path:`output/payment-gateways-20261125/report-${width}.png`,fullPage:true});
+});
+
 test("previous-period comparison requires its own complete coverage",async({page})=>{
   await setup(page);
   await page.route("**/api/admin/v1/partners/circles/analytics/**",route=>{

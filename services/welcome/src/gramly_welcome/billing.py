@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import cast
 
+from gramly_gateways import DESCRIPTION
 from sqlalchemy import delete, exists, or_, select
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -113,10 +114,10 @@ async def create_crypto_checkout(
     await session.commit()
     if offer == "private_weekly":
         invoice = await client.create_invoice(amount_rub=Decimal("15"), fiat="USD",
-            payload=str(payment.checkout_token), description="GramlyHello Business+ — 7 days")
+            payload=str(payment.checkout_token), description=DESCRIPTION)
     else:
         invoice = await client.create_invoice(amount_rub=payment.amount_rub,
-            payload=str(payment.checkout_token), description=f"GramlyHello Business — {days} days")
+            payload=str(payment.checkout_token), description=DESCRIPTION)
     payment.provider_invoice_id = invoice.invoice_id
     payment.invoice_url = invoice.mini_app_invoice_url if surface == "mini_app" else invoice.bot_invoice_url
     payment.provider_payload = {"currency_type": invoice.currency_type, "fiat": invoice.fiat, "surface": surface}
@@ -158,7 +159,7 @@ async def reconcile_one_expired_payment(
         select(Payment)
         .where(
             Payment.status == "created",
-            Payment.provider != "wallet",
+            Payment.provider.in_(("crypto_pay", "telegram_stars")),
             Payment.expires_at <= now,
             or_(Payment.reconcile_after.is_(None), Payment.reconcile_after <= now),
         )
@@ -228,7 +229,7 @@ async def purge_one_terminal_payment(session: AsyncSession) -> str | None:
         select(Payment)
         .where(
             Payment.status.in_(("expired", "failed")),
-            Payment.provider != "wallet",
+            Payment.provider.in_(("crypto_pay", "telegram_stars")),
             Payment.expires_at <= cutoff,
             ~exists(
                 select(FinancialLedgerEntry.id).where(

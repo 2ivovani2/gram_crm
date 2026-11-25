@@ -5,6 +5,7 @@ from hashlib import sha256
 from urllib.parse import urlsplit
 from uuid import UUID
 
+from gramly_gateways import DESCRIPTION
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
@@ -142,7 +143,7 @@ async def step(sessions, settings, crypto, keyring):
             if label is None:
                 label = f"{claimed.units} {KINDS[claimed.kind]}"
             raw = await crypto.create_invoice(usd(claimed.price_cents), PREFIX + claimed.id,
-                f"Кружочки · {label}", settings.payment_invoice_ttl_seconds)
+                DESCRIPTION, settings.payment_invoice_ttl_seconds)
             matches = [raw]
             invoices = matches
         else:
@@ -212,7 +213,7 @@ async def stars_invoice_step(sessions, settings, telegram, keyring):
         label = f"{claimed.units} {KINDS[claimed.kind]}"
     try:
         url = await telegram.call(settings.interface_bot_token, "createInvoiceLink", {
-            "title": "Кружочки", "description": label, "payload": STARS_PREFIX + claimed.id,
+            "title": DESCRIPTION, "description": DESCRIPTION, "payload": STARS_PREFIX + claimed.id,
             "provider_token": "", "currency": "XTR",
             "prices": [{"label": label, "amount": claimed.stars_amount}],
         })
