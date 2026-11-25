@@ -71,6 +71,16 @@ def emoji(role):
     return f'<tg-emoji emoji-id="{identifier}">{fallback}</tg-emoji>'
 
 
+def payment_message(title, detail, *, icon="balance"):
+    return {"text": f"{emoji(icon)} <b>{title}</b>\n\n{detail}", "parse_mode": "HTML"}
+
+
+def invoice_message(order_id, url, detail):
+    from .payments import _invoice_markup
+    return {**payment_message("Счёт", detail + "\n\nНажмите кнопку ниже, чтобы перейти к оплате."),
+            "_circles_invoice": order_id, "reply_markup": _invoice_markup(url)}
+
+
 def keyboard_button(label, icon=None, style=None):
     result = {"text": label}
     if icon:

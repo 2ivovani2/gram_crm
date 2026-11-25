@@ -399,6 +399,43 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                 return
             token = keyring.decrypt(bot.token_ciphertext)
         payload = json.loads(keyring.decrypt(row.payload_ciphertext))
+        invoice_order = payload.pop("_circles_invoice", None)
+        paid_order = payload.pop("_circles_paid", None)
+        payment_cleanup = payload.pop("_circles_payment_cleanup", [])
+        if invoice_order or paid_order:
+            from .circles_models import Customer, Order
+            payment_order = await session.scalar(select(Order).join(Customer, Customer.id == Order.customer_id).where(
+                Order.id == (invoice_order or paid_order), Customer.telegram_id == row.chat_id,
+                Order.is_test == (settings.payment_environment == "test"), Customer.is_test == Order.is_test
+            ).with_for_update(of=Order)) if settings.circles_enabled and row.bot_id is None else None
+            if (payment_order is None or (invoice_order and payment_order.status != "pending")
+                    or (paid_order and payment_order.status != "paid")):
+                finish_outbox(row, keyring, "cancelled")
+                return
+            if paid_order and payment_order.invoice_message_ids:
+                from .payments import enqueue as enqueue_operation
+                for message in payment_order.invoice_message_ids:
+                    enqueue_operation(session, keyring, None, row.chat_id, "deleteMessage", {
+                        "chat_id": row.chat_id, "message_id": message, "_circles_cleanup": True})
+                deletions = [item for item in session.new if isinstance(item, Outbox)]
+                await session.flush()
+                payment_cleanup = [item.id for item in deletions]
+                # Keep explicit dependencies: deletion is intentionally outside ordinary screen FIFO.
+                row.payload_ciphertext = keyring.encrypt(json.dumps({**payload,
+                    "_circles_payment_cleanup": payment_cleanup}))
+                payment_order.invoice_message_ids = None
+                row.status, row.lease_token, row.lease_until = "pending", None, None
+                row.due_at = utcnow() + timedelta(seconds=.1)
+                row.attempts -= 1
+                return
+        if payment_cleanup:
+            waiting = await session.scalar(select(Outbox.id).where(
+                Outbox.id.in_(payment_cleanup), Outbox.status.in_(("pending", "processing"))).limit(1))
+            if waiting:
+                row.status, row.lease_token, row.lease_until = "pending", None, None
+                row.due_at = utcnow() + timedelta(seconds=.1)
+                row.attempts -= 1
+                return
         circles_received = payload.pop("_circles_received_at", None)
         media_path = "plain"
         notice = None
@@ -655,8 +692,9 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
         raise
     message_id = result.get("message_id") if isinstance(result, dict) else None
     circles_send = screen is not None or keyboard_remove is not None
-    if method in SEND_METHODS and (circles_send or metadata or method == "sendDice") and type(message_id) is not int:
-        error_code = ("dice_message_id_missing" if method == "sendDice" else
+    if method in SEND_METHODS and (circles_send or metadata or invoice_order or method == "sendDice") and type(message_id) is not int:
+        error_code = ("circles_invoice_message_id_missing" if invoice_order else
+                      "dice_message_id_missing" if method == "sendDice" else
                       "circles_message_id_missing" if circles_send else "owner_message_id_missing")
         raise TelegramError(error_code, ambiguous=True)
     async with sessions() as session, session.begin():
@@ -664,6 +702,10 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                                    .with_for_update())
         if row is None:
             return
+        if invoice_order:
+            from .circles_models import Order
+            payment_order = await session.get(Order, invoice_order, with_for_update=True)
+            payment_order.invoice_message_ids = [*(payment_order.invoice_message_ids or []), message_id]
         if screen is not None:
             user = await screen_customer(session, settings, chat_id, screen, lock=True)
             if user is not None:

@@ -94,10 +94,10 @@ async def test_stars_settle_each_purchase_once(app, kind, amount):
         answers = [json.loads(keys.decrypt(row.payload_ciphertext)) for row in rows if row.method == "answerPreCheckoutQuery"]
         assert [answer["ok"] for answer in answers] == [False, False, False, True, False]
         texts = [json.loads(keys.decrypt(row.payload_ciphertext))["text"] for row in rows if row.method == "sendMessage"]
-        assert sum(text.startswith("Оплачено.") for text in texts) == 1
+        assert sum("Оплата подтверждена" in text for text in texts) == 1
         assert (await session.scalar(select(Customer.views))) == (10 if kind == "views" else 0)
         if kind != "views":
-            assert "@test_creator" in next(text for text in texts if text.startswith("Оплачено."))
+            assert "@test_creator" in next(text for text in texts if "Оплата подтверждена" in text)
         assert (await session.scalar(select(func.count()).select_from(ClipAccess))) == (kind != "views")
         assert (await session.scalar(select(func.count()).select_from(AuthorAccess))) == (kind == "author")
         receipts = list(await session.scalars(select(PaymentReceipt.status).order_by(PaymentReceipt.id)))

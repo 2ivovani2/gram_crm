@@ -89,7 +89,7 @@ async def test_two_replicas_credit_once_and_fee_does_not_buy_extra_views(app):
         assert order.gateway_amount == 5000 and order.price_cents is None
         rows = await session.scalars(select(Outbox).where(Outbox.method == "sendMessage"))
         texts = [json.loads(keyring.decrypt(r.payload_ciphertext)).get("text", "") for r in rows]
-        assert sum("Оплачено. Начислено 10" in text for text in texts) == 1
+        assert sum("Оплата подтверждена" in text and "10 просмотров" in text for text in texts) == 1
     assert sum(p.endswith("create_paylink") for p in calls) == 1
 
 

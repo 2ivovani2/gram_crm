@@ -492,7 +492,7 @@ async def test_direct_store_trials_and_immutable_purchases(app):
         async with sessions() as session:
             receipts = [json.loads(keyring.decrypt(row.payload_ciphertext)) for row in
                         await session.scalars(select(Outbox).where(Outbox.method == "sendMessage"))]
-            matching = [receipt for receipt in receipts if receipt.get("text", "").startswith("Оплачено.")
+            matching = [receipt for receipt in receipts if "Оплата подтверждена" in receipt.get("text", "")
                         and f"circles:bought:{order.id}" in json.dumps(receipt.get("reply_markup"))]
             assert len(matching) == 1
             assert "@PrivateContact" in matching[0]["text"]
