@@ -102,6 +102,7 @@ async def step(sessions: Any, settings: Any, Model: Any, client: Any, *, prefix:
                             # Optional settlement facts must not discard a known payable invoice.
                             current.merchant_amount = current.merchant_currency = None
                 current.lease = current.lease_until = None
+                await notify(session, current, "observed")
             return True
         elif row.status == "binding":
             raw = await gateways.bind(row.provider, row.external_id, row.method)
@@ -160,9 +161,21 @@ async def step(sessions: Any, settings: Any, Model: Any, client: Any, *, prefix:
                         await apply(session, current, "paid")
                         current.applied_at = now
                 elif status == "refunded":
-                    await apply(session, current, "refunded")
+                    # Keep the authenticated refund when product correction needs manual review.
+                    try:
+                        async with session.begin_nested():
+                            await apply(session, current, "refunded")
+                    except Exception as exc:
+                        logger.warning("gateway_refund_apply_failed class=%s", type(exc).__name__)
+                        current.status = "review"
+                        current.error = exc.code if isinstance(exc, GatewayError) else "fulfillment_requires_review"
+                        await notify(session, current, "review")
                 elif status in {"failed", "expired", "review"}:
                     await notify(session, current, status)
+                if (status != row.status or current.charged_amount != row.charged_amount
+                        or current.merchant_amount != row.merchant_amount
+                        or current.merchant_currency != row.merchant_currency):
+                    await notify(session, current, "observed")
             current.due_at = now if current.status == "paid" and current.applied_at is None else now + timedelta(seconds=30)
             current.lease = current.lease_until = None
     except GatewayError as exc:

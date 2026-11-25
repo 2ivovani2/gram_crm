@@ -80,6 +80,8 @@ class AnalyticsFinance(Base):
     provider: Mapped[str] = mapped_column(String(24))
     kind: Mapped[str] = mapped_column(String(8))
     status: Mapped[str] = mapped_column(String(24))
+    payment_status: Mapped[str | None] = mapped_column(String(24))
+    confirmed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     units: Mapped[int] = mapped_column(BigInteger)
     usd_cents: Mapped[int] = mapped_column(BigInteger, default=0)
     stars: Mapped[int] = mapped_column(BigInteger, default=0)

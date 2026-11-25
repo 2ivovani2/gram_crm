@@ -58,7 +58,7 @@ function PaymentReport({rows,reliable}:{rows:PaymentBreakdown[]|undefined;reliab
     </div>
     {!rows?<Empty>Снимок платежей через кассы ещё не готов.</Empty>:!filtered.length?<Empty>Платежей по выбранным фильтрам пока нет. Другие периоды и кассы могут содержать данные.</Empty>:
       <div className="circles-table-scroll" role="region" aria-label="Платежи по кассам" tabIndex={0}><table>
-        <caption>Комиссии и поступления показываются только при наличии подтверждённых данных кассы.</caption>
+        <caption>Комиссии и поступления показываются только при наличии подтверждённых данных кассы. Оплаченная покупка может требовать проверки выдачи. Время — от запроса счёта до подтверждения сервисом; без такого времени показатель неизвестен.</caption>
         <thead><tr><th>Касса / способ</th><th>Попытки / счета</th><th>Оплаты / возвраты</th><th>Конверсия</th><th>Ошибки / на проверке</th><th>Номинал оплат</th><th>Комиссия покупателя</th><th>К получению</th><th>Подтверждение p50 / p95</th></tr></thead>
         <tbody>{filtered.map(row=><tr key={`${row.provider}:${row.method}`}><th scope="row">{names[row.provider]||row.provider}<br/>{names[row.method]||row.method}</th>
           <td>{value(row.attempts)} / {value(row.invoices)}</td><td>{value(row.paid)} / {value(row.refunded)}</td><td>{value(row.conversion,"%")}</td>

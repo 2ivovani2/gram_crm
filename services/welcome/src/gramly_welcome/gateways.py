@@ -127,6 +127,8 @@ async def create(owner_id: int, method: str, *, key: str, months: int = 1, offer
 
 
 async def notify(session: AsyncSession, row: Any, event: str) -> None:
+    if event == "observed":
+        return
     from .private_subscriptions import queue_notice
     target: Any
     if row.target_kind == "wallet":

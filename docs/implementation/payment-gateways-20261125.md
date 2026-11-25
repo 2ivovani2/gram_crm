@@ -1,7 +1,7 @@
 # cisPay / BigPay24 — checklist
 
 Base: Forgejo main `0f39e03f50b67f3c56c94fd6b601331f07ef25dc`.
-No production changes or real payments have been made.
+No production application/schema changes or real payments have been made.
 
 - [x] Read public provider schemas; confirm currencies, signatures, fees and unknown-create limitations.
 - [x] Confirm separate product ledgers, customer-paid fees and seven-hour preference with fallback.
@@ -10,7 +10,8 @@ No production changes or real payments have been made.
 - [x] Hello subscription/wallet menus and Circles purchase menus.
 - [x] Remove manual SBP checkout; retain support and admin grants.
 - [x] Extend bounded Circles financial snapshots and analytics UI.
-- [ ] Local API/runtime/browser checks and CI.
+- [x] Local API/runtime/browser checks.
+- [ ] Green CI for the exact release revision.
 - [x] BigPay sandbox checks; cisPay has no sandbox available for this account.
 - [ ] Verify production baseline; release disabled; verify replicas; enable verified methods.
 - [ ] Observe ordinary traffic for at least 30 minutes.
@@ -120,3 +121,20 @@ CI completed the application/financial suites, then caught a manifest-rendering
 regression: the new Welcome billing egress rule retained its production name in
 staging output. The renderer now gives it the same staging suffix as its existing
 shared-namespace rules. This is an offline rendering correction; staging stays off.
+
+Fault-path financial verification found that a paid checkout under fulfillment
+review was omitted from money totals. Facts now retain product status separately
+from authenticated payment status. A bounded primary-key read of at most two
+immutable events supplies payment/refund evidence and service confirmation time.
+Financial changes are queued with new evidence, never on unchanged pending polls.
+A refund product correction runs inside a savepoint, so a business rejection rolls
+back its partial effects while the verified refund and review marker still commit.
+Legacy facts without a service-confirmation timestamp keep that latency unknown;
+period reports with missing payment timestamps are partial. The admin caption
+explains that paid purchases can still require fulfillment review.
+
+Latest fault-path checks:27 targeted cash/analytics tests and44 shared/Hello/FX
+tests passed; the preceding full Circles core run passed368 tests with one opt-in
+load check skipped. The fresh legacy upgrade preserved old finances, media and
+immutable journal protection. Strict mypy covered241 files, Ruff passed, Welcome
+build/TypeScript passed, and all12 Chromium analytics checks passed again.

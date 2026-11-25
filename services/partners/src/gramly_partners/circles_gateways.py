@@ -93,6 +93,9 @@ async def buy(session, settings, keyring, user, method, kind, ident, revision, *
 
 async def notify(session, settings, keyring, row, event):
     from .circles_analytics_models import AnalyticsFinanceChange
+    if event == "observed":
+        session.add(AnalyticsFinanceChange(kind="order", source=row.target_id))
+        return
     from .payments import _invoice_markup, enqueue
     order = await session.get(Order, row.target_id, with_for_update=True)
     user = await session.get(Customer, row.payer_id)

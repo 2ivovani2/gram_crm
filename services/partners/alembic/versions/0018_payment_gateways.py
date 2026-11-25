@@ -34,6 +34,8 @@ def upgrade():
                        ("charged_amount", sa.BigInteger()), ("merchant_amount", sa.BigInteger())]:
         op.add_column("circles_analytics_finance", sa.Column(name, kind))
     op.add_column("circles_analytics_finance", sa.Column("invoice_created", sa.Boolean(), nullable=False, server_default=sa.false()))
+    op.add_column("circles_analytics_finance", sa.Column("payment_status", sa.String(24)))
+    op.add_column("circles_analytics_finance", sa.Column("confirmed_at", sa.DateTime(timezone=True)))
     for table in tables(MetaData()):
         table.create(op.get_bind())
 

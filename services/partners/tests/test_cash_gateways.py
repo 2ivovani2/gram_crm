@@ -268,3 +268,101 @@ async def test_signed_cispay_relay_replay_and_refund_never_double_grant_or_make_
         assert (await session.scalar(select(Order))).status=="refunded"
         assert (await session.scalar(select(GatewayCheckout))).status=="refunded"
         assert await session.scalar(text("SELECT count(*) FROM gramly_gateway_event WHERE status IN ('paid','refunded')"))==2
+
+
+@pytest.mark.parametrize("refund_unexpected", [False, True])
+async def test_verified_money_survives_paid_and_refund_fulfillment_review(app, refund_unexpected):
+    from gramly_gateways import GatewayError
+    from gramly_gateways.runtime import step
+
+    from gramly_partners.circles_analytics_collect import financial_fact
+    from gramly_partners.circles_analytics_models import AnalyticsFinance, AnalyticsFinanceTotal
+    from gramly_partners.circles_gateways import notify
+    from gramly_partners.circles_payment_analytics import breakdown
+
+    sessions, settings, keys, user_id, pack_id = await setup(app)
+    settings.gateway_cispay_shop_id, settings.gateway_cispay_api_key = "test-shop", "cis_sec_fake"
+    settings.gateway_bigpay_api_key = ""
+    await intent(sessions, settings, keys, user_id, pack_id)
+    async with sessions() as session:
+        checkout_id = (await session.scalar(select(GatewayCheckout))).id
+    status = "PAID"
+    def handle(request):
+        if request.url.path.endswith("capabilities"):
+            return httpx.Response(200, json={"store_id":"test-shop", "is_active":True, "payment_methods":[
+                {"payment_method":"SBP", "is_active":True, "customer_fee_share_percent":10000}]})
+        if request.method == "POST":
+            return httpx.Response(201, json={"id":"cis-review", "order_id":"c_"+checkout_id, "amount":5000,
+                "payment_url":"https://cispay.app/pay/test", "charged_amount":5400})
+        return httpx.Response(200, json={"id":"cis-review", "order_id":"c_"+checkout_id, "amount":5000,
+            "currency":"RUB", "payment_method":"SBP", "is_sandbox":True, "status":status})
+    async def notification(session, row, event):
+        await notify(session, settings, keys, row, event)
+    async def rejected(session, row, event):
+        # A partial product mutation must roll back without erasing authenticated money evidence.
+        order = await session.get(Order, row.target_id)
+        order.units = 999
+        await session.flush()
+        if event == "refunded" and refund_unexpected:
+            raise ValueError("Synthetic product correction failure")
+        raise GatewayError("fulfillment_requires_review")
+    async with httpx.AsyncClient(transport=httpx.MockTransport(handle)) as client:
+        for _ in range(3):
+            await step(sessions, settings, GatewayCheckout, client, prefix="c_", notify=notification, apply=rejected)
+            await make_due(sessions)
+        async with sessions() as session, session.begin():
+            order = await session.scalar(select(Order))
+            await financial_fact(session, "order", order.id)
+            fact = await session.get(AnalyticsFinance, "order:"+order.id)
+            assert fact.payment_status == "paid" and fact.confirmed_at and order.status == "pending"
+        await step(sessions, settings, GatewayCheckout, client, prefix="c_", notify=notification, apply=rejected)
+        async with sessions() as session, session.begin():
+            order = await session.scalar(select(Order))
+            assert order.units == 10 and order.status == "review"
+            for _ in range(2):
+                await financial_fact(session, "order", order.id)
+            total = await session.get(AnalyticsFinanceTotal, (True, "views", 10))
+            assert (total.paid, total.rub_cents, total.review) == (1, 5000, 1)
+            checkout = await session.get(GatewayCheckout, checkout_id)
+            checkout.status, checkout.due_at = "pending", utcnow()
+        status = "REFUNDED"
+        await step(sessions, settings, GatewayCheckout, client, prefix="c_", notify=notification, apply=rejected)
+    async with sessions() as session, session.begin():
+        order = await session.scalar(select(Order))
+        checkout = await session.get(GatewayCheckout, checkout_id)
+        assert order.units == 10 and checkout.status == order.status == "review"
+        assert await session.scalar(text("SELECT count(*) FROM gramly_gateway_event WHERE status IN ('paid','refunded')")) == 2
+        for _ in range(2):
+            await financial_fact(session, "order", order.id)
+        fact = await session.get(AnalyticsFinance, "order:"+order.id)
+        assert fact.payment_status == "refunded" and fact.status == "review"
+        total = await session.get(AnalyticsFinanceTotal, (True, "views", 10))
+        assert (total.paid, total.rub_cents, total.review) == (0, 0, 1)
+        result = breakdown([fact], fact.created_at-timedelta(seconds=1), utcnow())[0]
+        assert (result["paid"], result["refunded"], result["review"]) == (1, 1, 1)
+        assert (await session.get(Customer, user_id)).views == 0
+
+
+async def test_unchanged_pending_poll_does_not_feed_the_analytics_queue(app):
+    from sqlalchemy import delete
+
+    from gramly_partners.circles_analytics_models import AnalyticsFinanceChange
+    sessions, settings, keys, user_id, pack_id = await setup(app)
+    await intent(sessions, settings, keys, user_id, pack_id)
+    def pending(request):
+        response = provider(request).json()
+        if request.url.path.endswith("check_status"):
+            response["status"] = "PENDING"
+        return httpx.Response(201, json=response)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(pending)) as client:
+        for _ in range(2):
+            await tick(sessions, settings, keys, client)
+            await make_due(sessions)
+        async with sessions() as session, session.begin():
+            await session.execute(delete(AnalyticsFinanceChange))
+        for _ in range(3):
+            await tick(sessions, settings, keys, client)
+            await make_due(sessions)
+    async with sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(AnalyticsFinanceChange)) == 0
+        assert (await session.scalar(select(GatewayCheckout))).status == "pending"
