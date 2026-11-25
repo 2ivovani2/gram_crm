@@ -34,6 +34,8 @@ from .config import Settings, get_settings
 from .content_models import ContentCycle
 from .crypto import TokenKeyring
 from .db import build_session_factory
+from .interface_transport import activated, interface_token, origin, owner_source, owner_sources
+from .interface_transport import retired as is_retired
 from .metrics import CIRCLES_RESPONSE, DELIVERY_LAG, LOOP_HEARTBEAT, OWNER_RESPONSE, observe_operation
 from .models import InboxEvent, ManagedBot, Media, Outbox, Owner, OwnerState, PayoutRequest, utcnow
 from .owner_ui import (
@@ -76,6 +78,8 @@ async def claim(sessions: async_sessionmaker[AsyncSession], model: Any, lease_se
     if stop is not None and stop.is_set():
         return None
     now = utcnow()
+    transport = getattr(sessions, "kw", {}).get("info", {}).get("transport_settings")
+    legacy_id = transport.legacy_interface_bot_id if transport else 0
     async with sessions() as session, session.begin():
         if model is Outbox:
             # A crash after Telegram accepted a send must never replay the business response blindly.
@@ -107,10 +111,11 @@ async def claim(sessions: async_sessionmaker[AsyncSession], model: Any, lease_se
             blocked = select(prior.id).where(
                 prior.id < Outbox.id, prior.chat_id == Outbox.chat_id,
                 prior.bot_id.is_not_distinct_from(Outbox.bot_id),
+                func.coalesce(prior.interface_bot_id, legacy_id) == func.coalesce(Outbox.interface_bot_id, legacy_id),
                 prior.method.in_(ORDERED_METHODS), prior.status.in_(["pending", "processing"]),
                 or_(~prior.circles_notice, Outbox.circles_notice, prior.status == "processing"),
             ).exists()
-            source = func.concat(func.coalesce(Outbox.bot_id, 0), ":", Outbox.chat_id)
+            source = func.concat(func.coalesce(Outbox.bot_id, 0), ":", func.coalesce(Outbox.interface_bot_id, legacy_id), ":", Outbox.chat_id)
             after = (cursors or {}).get("outbox", "")
             query = query.where(or_(Outbox.method.not_in(ORDERED_METHODS), ~blocked))
             query = query.order_by((Outbox.method != "answerPreCheckoutQuery"),
@@ -122,17 +127,17 @@ async def claim(sessions: async_sessionmaker[AsyncSession], model: Any, lease_se
             earlier = select(previous.id).where(
                 previous.id < InboxEvent.id, previous.source_key == InboxEvent.source_key,
                 previous.status.in_(["pending", "processing"]),
-                or_(InboxEvent.source_key != "owner",
+                or_(~owner_sources(InboxEvent.source_key),
                     previous.actor_telegram_id.is_not_distinct_from(InboxEvent.actor_telegram_id))).exists()
-            query = query.where(or_(~or_(InboxEvent.source_key == "owner", InboxEvent.source_key.like("operation:%")),
+            query = query.where(or_(~or_(owner_sources(InboxEvent.source_key), InboxEvent.source_key.like("operation:%")),
                                     ~earlier))
             if lane:
-                query = query.where(InboxEvent.source_key == "owner" if lane == "owner"
+                query = query.where(owner_sources(InboxEvent.source_key) if lane == "owner"
                                     else InboxEvent.source_key.like(f"{lane}:%"))
             after = (cursors or {}).get(lane or "all", "")
-            source = case((InboxEvent.source_key == "owner", func.concat("owner:", InboxEvent.actor_telegram_id)),
+            source = case((owner_sources(InboxEvent.source_key), func.concat(InboxEvent.source_key, ":", InboxEvent.actor_telegram_id)),
                           else_=InboxEvent.source_key)
-            priority = case((InboxEvent.source_key == "owner", 0),
+            priority = case((owner_sources(InboxEvent.source_key), 0),
                             (InboxEvent.source_key.like("operation:%"), 1), else_=2)
             query = query.order_by(*([priority] if lane is None else []),
                                    case((source > after, 0), else_=1),
@@ -144,9 +149,9 @@ async def claim(sessions: async_sessionmaker[AsyncSession], model: Any, lease_se
         row.lease_until = now + timedelta(seconds=lease_seconds)
         row.attempts += 1
         if model is InboxEvent and cursors is not None:
-            cursors[lane or "all"] = (f"owner:{row.actor_telegram_id}" if row.source_key == "owner" else row.source_key)
+            cursors[lane or "all"] = (f"{row.source_key}:{row.actor_telegram_id}" if owner_source(row.source_key) else row.source_key)
         elif model is Outbox and cursors is not None:
-            cursors["outbox"] = f"{row.bot_id or 0}:{row.chat_id}"
+            cursors["outbox"] = f"{row.bot_id or 0}:{row.interface_bot_id or legacy_id}:{row.chat_id}"
         return row.id, row.lease_token
 
 
@@ -158,6 +163,8 @@ async def retry(sessions: async_sessionmaker[AsyncSession], model: Any, identifi
                                    .with_for_update())
         if row is None:
             return
+        session.info["transport_settings"] = settings
+        session.info["interface_origin"] = origin(settings, row)
         row.last_error_code = exc.code
         row.lease_until, row.lease_token = None, None
         if exc.ambiguous:
@@ -175,7 +182,7 @@ async def retry(sessions: async_sessionmaker[AsyncSession], model: Any, identifi
                 session.info["owner_ui_request_id"] = None
             row.payload_ciphertext = keyring.encrypt("{}")
             row.finished_at = utcnow()
-            if (row.source_key == "owner" or row.source_key.startswith("operation:onboard:")) and settings.owner_allowed(row.actor_telegram_id):
+            if (owner_source(row.source_key) or row.source_key.startswith("operation:onboard:")) and settings.owner_allowed(row.actor_telegram_id):
                 await prepare_owner_notice(session, settings, row.actor_telegram_id)
                 enqueue(session, keyring, row.actor_telegram_id,
                         "⚠️ Не удалось завершить действие. Откройте /start и повторите попытку. Токен потребуется отправить заново.")
@@ -208,13 +215,13 @@ async def inbox_preflight(sessions, settings, telegram, keyring, identifier, lea
         if row is None:
             return None, None
         source, actor, bot_id = row.source_key, row.actor_telegram_id, row.bot_id
-        if settings.circles_enabled and (source == "owner" or source.startswith("operation:")):
+        if settings.circles_enabled and (owner_source(source) or source.startswith("operation:")):
             return None, None
         payload = json.loads(keyring.decrypt(row.payload_ciphertext))
-        if source == "owner" and settings.legal_documents_enabled and owner_message_command(payload) in LEGAL_COMMANDS:
+        if owner_source(source) and settings.legal_documents_enabled and owner_message_command(payload) in LEGAL_COMMANDS:
             return None, None
         force = False
-        if source == "owner" and actor:
+        if owner_source(source) and actor:
             state = await owner_state(session, actor)
             raw = (payload.get("callback_query") or {}).get("data")
             force = raw == "required-channel:check" or bool(state and (
@@ -223,7 +230,7 @@ async def inbox_preflight(sessions, settings, telegram, keyring, identifier, lea
         snapshot = ({"revision": bot.revision, "status": bot.status, "telegram_id": bot.telegram_id,
                      "token": keyring.decrypt(bot.token_ciphertext), "secret": bot.webhook_secret}
                     if bot and bot.token_ciphertext else None)
-    if source == "owner" and actor and settings.owner_allowed(actor):
+    if owner_source(source) and actor and settings.owner_allowed(actor):
         from .required_channel import check_membership
         return await check_membership(sessions, settings, telegram, actor, force=force), None
     if source.startswith("operation:onboard:") and payload.get("kind") == "connect_token":
@@ -274,11 +281,17 @@ async def process_inbox(sessions: async_sessionmaker[AsyncSession], settings: Se
                                    InboxEvent.lease_token == lease).with_for_update())
         if row is None:
             return
-        if row.actor_telegram_id is not None and row.source_key == "owner":
+        session.info["transport_settings"] = settings
+        session.info["interface_origin"] = origin(settings, row)
+        if settings.circles_enabled and owner_source(row.source_key) and is_retired(settings, row):
+            row.status, row.finished_at = "done", utcnow()
+            row.lease_token = row.lease_until = None
+            return
+        if row.actor_telegram_id is not None and owner_source(row.source_key):
             locked = await session.scalar(text("SELECT pg_try_advisory_xact_lock(:key)"),
-                                          {"key": lock_key(f"partners:owner:{row.actor_telegram_id}")})
+                                          {"key": lock_key(f"partners:{row.source_key}:{row.actor_telegram_id}")})
             earlier = await session.scalar(select(InboxEvent.id).where(
-                InboxEvent.source_key == "owner", InboxEvent.actor_telegram_id == row.actor_telegram_id,
+                InboxEvent.source_key == row.source_key, InboxEvent.actor_telegram_id == row.actor_telegram_id,
                 InboxEvent.id < row.id, InboxEvent.status.in_(["pending", "processing"]),
             ).limit(1))
             if not locked or earlier:
@@ -297,7 +310,7 @@ async def process_inbox(sessions: async_sessionmaker[AsyncSession], settings: Se
             except ValueError:
                 pass
         session.info["owner_operation_started_at"] = started_at.isoformat()
-        operation = ("owner" if row.source_key == "owner" else
+        operation = ("owner" if owner_source(row.source_key) else
                      "onboard" if row.source_key.startswith("operation:onboard:") else
                      payload.get("kind") if row.source_key.startswith("operation:") and payload.get("kind") in {"configure", "detach"} else
                      "payment" if row.source_key.startswith("payment:") else "client")
@@ -311,7 +324,7 @@ async def process_inbox(sessions: async_sessionmaker[AsyncSession], settings: Se
                                              ingress_is_test=ingress_is_test):
                 await process_update(session, settings, keyring, payload, bot_id=row.bot_id,
                                      ingress_is_test=ingress_is_test)
-        elif row.source_key == "owner" and settings.circles_enabled:
+        elif owner_source(row.source_key) and settings.circles_enabled:
             from .circles_bot import handle
 
             await handle(session, settings, keyring, row, payload)
@@ -319,7 +332,7 @@ async def process_inbox(sessions: async_sessionmaker[AsyncSession], settings: Se
             # Legacy onboarding intents remain stored for operator review.
             row.status, row.lease_token, row.lease_until = "dead", None, None
             return
-        elif row.source_key == "owner":
+        elif owner_source(row.source_key):
             session.info["owner_event_created_at"] = row.created_at.isoformat()
             await owner_event(session, settings, keyring, telegram, payload, membership)
         elif payload.get("kind") == "connect_token" and row.source_key.startswith("operation:onboard:"):
@@ -375,6 +388,31 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                                    .with_for_update())
         if row is None:
             return
+        session.info["transport_settings"] = settings
+        session.info["interface_origin"] = origin(settings, row)
+        if settings.circles_enabled and row.bot_id is None:
+            if is_retired(settings, row) and row.method != "answerPreCheckoutQuery":
+                historical = json.loads(keyring.decrypt(row.payload_ciphertext))
+                if row.method == "sendMessage" and historical.get("_circles_paid"):
+                    from .circles_models import Customer, Order
+                    from .interface_transport import payment_notice
+                    order = await session.get(Order, historical["_circles_paid"])
+                    user = await session.get(Customer, order.customer_id) if order and order.status == "paid" else None
+                    if user and user.telegram_id == row.chat_id:
+                        receipt = {key: value for key, value in historical.items() if key in {
+                            "chat_id", "text", "parse_mode", "reply_markup", "protect_content", "_circles_paid"}}
+                        payment_notice(session, settings, keyring, user, receipt)
+                row.status, row.last_error_code = "cancelled", "interface_retired"
+                row.lease_token = row.lease_until = None
+                return
+            if not is_retired(settings, row) and row.method not in {"answerPreCheckoutQuery", "answerCallbackQuery"}:
+                from .circles_models import Customer
+                recipient = await session.scalar(select(Customer).where(Customer.telegram_id == row.chat_id,
+                    Customer.is_test == (settings.payment_environment == "test")))
+                if recipient and not activated(settings, recipient):
+                    row.status, row.last_error_code = "waiting_start", "interface_not_started"
+                    row.lease_token = row.lease_until = None
+                    return
         bot = await session.get(ManagedBot, row.bot_id) if row.bot_id else None
         if bot and bot.status == "paused":
             finish_outbox(row, keyring, "cancelled")
@@ -383,7 +421,9 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
         if row.method in ORDERED_METHODS:
             earlier = await session.scalar(select(Outbox.id).where(
                 Outbox.id < row.id, Outbox.chat_id == row.chat_id,
-                Outbox.bot_id.is_not_distinct_from(row.bot_id), Outbox.method.in_(ORDERED_METHODS),
+                Outbox.bot_id.is_not_distinct_from(row.bot_id),
+                func.coalesce(Outbox.interface_bot_id, settings.legacy_interface_bot_id) == origin(settings, row),
+                Outbox.method.in_(ORDERED_METHODS),
                 Outbox.status.in_(["pending", "processing"]),
                 or_(~Outbox.circles_notice, row.circles_notice, Outbox.status == "processing")).limit(1))
             if earlier:
@@ -391,13 +431,17 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                 row.due_at = utcnow() + timedelta(seconds=.5)
                 row.attempts -= 1
                 return
-        token = settings.interface_bot_token
+        token = interface_token(settings, origin(settings, row)) if settings.circles_enabled else settings.interface_bot_token
         if row.bot_id:
             if bot is None or not bot.token_ciphertext or bot.status in {"detached", "detaching", "error"}:
                 row.status, row.last_error_code = "dead", "bot_unavailable"
                 row.lease_token, row.lease_until = None, None
                 return
             token = keyring.decrypt(bot.token_ciphertext)
+        if not token:
+            row.status, row.last_error_code = "dead", "interface_token_unavailable"
+            row.lease_token = row.lease_until = None
+            return
         payload = json.loads(keyring.decrypt(row.payload_ciphertext))
         invoice_order = payload.pop("_circles_invoice", None)
         paid_order = payload.pop("_circles_paid", None)
@@ -412,7 +456,7 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                     or (paid_order and payment_order.status != "paid")):
                 finish_outbox(row, keyring, "cancelled")
                 return
-            if paid_order and payment_order.invoice_message_ids:
+            if paid_order and payment_order.invoice_message_ids and origin(settings, payment_order) == origin(settings, row):
                 from .payments import enqueue as enqueue_operation
                 for message in payment_order.invoice_message_ids:
                     enqueue_operation(session, keyring, None, row.chat_id, "deleteMessage", {
@@ -510,7 +554,8 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
         cleanup = payload.pop("_circles_cleanup", False)
         if row.method in SEND_METHODS and (screen is not None or queued_method in SEND_METHODS):
             last_reply = select(func.max(Outbox.sent_at)).where(
-                Outbox.chat_id == row.chat_id, Outbox.bot_id.is_not_distinct_from(row.bot_id))
+                Outbox.chat_id == row.chat_id, Outbox.bot_id.is_not_distinct_from(row.bot_id),
+                func.coalesce(Outbox.interface_bot_id, settings.legacy_interface_bot_id) == origin(settings, row))
             if settings.circles_enabled and row.bot_id is None:
                 last_reply = last_reply.where(Outbox.method.in_(SEND_METHODS))
             last_sent = await session.scalar(last_reply)
@@ -702,6 +747,8 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                                    .with_for_update())
         if row is None:
             return
+        session.info["transport_settings"] = settings
+        session.info["interface_origin"] = origin(settings, row)
         if invoice_order:
             from .circles_models import Order
             payment_order = await session.get(Order, invoice_order, with_for_update=True)
@@ -789,7 +836,7 @@ async def update_metrics(sessions: async_sessionmaker[AsyncSession]) -> None:
             age_statuses = ("pending", "processing") if name in {"inbox", "outbox"} else statuses
             due = min((states[status][1] for status in age_statuses if status in states and states[status][1]), default=None)
             AGE.labels(name).set(max(0, (utcnow() - due).total_seconds()) if due else 0)
-        for name, model, predicate in (("owner", InboxEvent, InboxEvent.source_key == "owner"),
+        for name, model, predicate in (("owner", InboxEvent, owner_sources(InboxEvent.source_key)),
                                        ("reply", Outbox, REQUIRED_OWNER_REPLY),
                                        ("client", InboxEvent, InboxEvent.source_key.like("client:%")),
                                        ("required_delivery", Outbox, and_(Outbox.method == "sendVideoNote", REQUIRED_OUTBOX))):
@@ -810,7 +857,7 @@ async def work(settings: Settings, *, stop: asyncio.Event | None = None) -> None
     if not settings.interface_bot_token or not (settings.public_registration_enabled or settings.pilot_owner_ids):
         raise RuntimeError("Configure Partners owner bot and public registration or pilot allowlist before starting worker")
     sessions = build_session_factory(settings)
-    sessions.configure(info={"owner_ui_enabled": settings.owner_ui_enabled})
+    sessions.configure(info={"owner_ui_enabled": settings.owner_ui_enabled, "transport_settings": settings})
     engine = sessions.kw["bind"]
     pressure_since: float | None = None
     paused = True
@@ -845,7 +892,7 @@ async def work(settings: Settings, *, stop: asyncio.Event | None = None) -> None
                     async with sessions() as pressure_session:
                         threshold = utcnow() - timedelta(seconds=5)
                         owner_due = await pressure_session.scalar(select(InboxEvent.id).where(
-                            InboxEvent.source_key == "owner", InboxEvent.status.in_(["pending", "processing"]),
+                            owner_sources(InboxEvent.source_key), InboxEvent.status.in_(["pending", "processing"]),
                             InboxEvent.due_at < threshold).limit(1))
                         reply_due = await pressure_session.scalar(select(Outbox.id).where(
                             REQUIRED_OWNER_REPLY, Outbox.status.in_(["pending", "processing"]),

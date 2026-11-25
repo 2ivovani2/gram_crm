@@ -81,9 +81,12 @@ async def tick(sessions, settings, keyring):
     current = case((RandomSpin.stage == "dice", RandomSpin.dice_outbox_id),
                    (RandomSpin.stage == "text", RandomSpin.text_outbox_id), else_=RandomSpin.video_outbox_id)
     async with sessions() as session, session.begin():
+        session.info["transport_settings"] = settings
         candidates = (await session.execute(select(RandomSpin.id, RandomSpin.customer_id).join(Customer)
             .outerjoin(Outbox, Outbox.id == current).where(RandomSpin.stage.in_(ACTIVE),
                 Customer.is_test == (settings.payment_environment == "test"),
+                or_(Customer.interface_bot_id == settings.interface_bot_id,
+                    Customer.interface_bot_id.is_(None) if settings.interface_bot_id == settings.legacy_interface_bot_id else False),
                 or_(Outbox.id.is_(None), Outbox.status.not_in(("pending", "processing"))))
             .order_by(RandomSpin.created_at, RandomSpin.id).limit(20))).all()
         for identifier, customer_id in candidates:
@@ -94,6 +97,23 @@ async def tick(sessions, settings, keyring):
             spin = await session.get(RandomSpin, identifier)
             if spin.stage not in ACTIVE:
                 continue
+            from .interface_transport import activated, origin
+            if origin(settings, spin) != settings.interface_bot_id:
+                if not activated(settings, user):
+                    continue
+                # Access was granted before dice. Replace only a definitely unsent continuation.
+                rows = [await session.get(Outbox, ident) for ident in (spin.dice_outbox_id, spin.text_outbox_id, spin.video_outbox_id) if ident]
+                if spin.stage == "video" and rows and rows[-1].status == "sent":
+                    spin.stage = "done"
+                    return True
+                if any(row and row.status in {"processing", "unknown"} for row in rows):
+                    spin.stage = "unknown"
+                    return True
+                spin.interface_bot_id = settings.interface_bot_id
+                spin.stage = "text"
+                spin.text_outbox_id = None
+                session.info["transport_settings"] = settings
+                return True
             field = {"dice": "dice_outbox_id", "text": "text_outbox_id", "video": "video_outbox_id"}[spin.stage]
             item = await session.get(Outbox, getattr(spin, field)) if getattr(spin, field) else None
             if item and item.status in {"pending", "processing"}:

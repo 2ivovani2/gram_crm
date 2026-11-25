@@ -19,7 +19,8 @@ async def reconcile(settings: Settings, telegram: Telegram, *, apply: bool, avat
         raise ValueError("Telegram requires the configured HTTPS Partners origin")
     if avatar is not None and (not settings.circles_enabled or not apply or not avatar.is_file()):
         raise ValueError("Provide an existing PNG only with --apply in Circles mode")
-    expected = settings.public_webhook_base_url.rstrip("/") + "/webhooks/owner"
+    path = f"/webhooks/interfaces/{settings.interface_bot_id}" if settings.circles_enabled and settings.retired_interface_bot_id else "/webhooks/owner"
+    expected = settings.public_webhook_base_url.rstrip("/") + path
     me = await telegram.call(settings.interface_bot_token, "getMe")
     if settings.circles_enabled and (not settings.interface_bot_username or
             me.get("username", "").lower() != settings.interface_bot_username.lstrip("@").lower()):

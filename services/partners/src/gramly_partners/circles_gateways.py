@@ -46,6 +46,7 @@ def button(method, kind, ident, quote):
 
 async def buy(session, settings, keyring, user, method, kind, ident, revision, *, request_key):
     from .circles_bot import active_target, send
+    from .interface_transport import active_orders
     from .payments import enqueue
     if (not available(settings, method) or user.is_test != settings.gateway_test
             or settings.gateway_test != (settings.payment_environment == "test")
@@ -65,7 +66,7 @@ async def buy(session, settings, keyring, user, method, kind, ident, revision, *
         order = await active_target(session, user, kind, ident)
     else:
         order = await session.scalar(select(Order).where(Order.customer_id == user.id, Order.pack_id == ident,
-            Order.status.in_(("queued", "creating", "pending", "invoice_unknown", "review")))
+            active_orders(session), Order.status.in_(("queued", "creating", "pending", "invoice_unknown", "review")))
             .order_by(Order.created_at.desc()).limit(1))
     if order:
         if order.invoice_url:
@@ -101,6 +102,8 @@ async def notify(session, settings, keyring, row, event):
     user = await session.get(Customer, row.payer_id)
     if not order or not user or order.customer_id != user.id or order.is_test != row.is_test:
         raise GatewayError("purchase_owner_mismatch")
+    from .interface_transport import origin
+    session.info["interface_origin"] = origin(settings, order)
     order.last_error_code = row.error
     if event == "invoice":
         order.invoice_url, order.status = row.invoice_url, "pending"
@@ -133,13 +136,26 @@ async def apply(session, settings, keyring, row, event):
     elif event == "refunded" and order.status != "refunded":
         # Spent views and shared clip access cannot safely be subtracted from an unrelated purchase.
         order.status, order.last_error_code = "refunded", "refund_access_review"
-        from .payments import enqueue
-        enqueue(session, keyring, None, user.telegram_id, "sendMessage", {"chat_id": user.telegram_id,
+        from .interface_transport import payment_notice
+        payment_notice(session, settings, keyring, user, {"chat_id": user.telegram_id,
             "text": "По платежу зарегистрирован возврат. Корректировку покупки проверяет поддержка: /paysupport."})
     session.add(AnalyticsFinanceChange(kind="order", source=order.id))
 
 
 async def tick(sessions, settings, keyring, client):
+    from sqlalchemy import or_
+    async with sessions() as session, session.begin():
+        old = (await session.scalars(select(GatewayCheckout).join(Order, GatewayCheckout.target_id == Order.id)
+            .where(GatewayCheckout.target_kind == "circles", GatewayCheckout.status.in_(("queued", "fallback")),
+                GatewayCheckout.external_id.is_(None),
+                or_(GatewayCheckout.lease_until.is_(None), GatewayCheckout.lease_until < utcnow()),
+                (Order.interface_bot_id != settings.interface_bot_id) | (
+                    Order.interface_bot_id.is_(None) if settings.legacy_interface_bot_id != settings.interface_bot_id else False))
+            .limit(20).with_for_update(of=GatewayCheckout, skip_locked=True))).all() if settings.retired_interface_bot_id else []
+        for row in old:
+            row.status, row.error = "failed", "interface_retired"
+            order = await session.get(Order, row.target_id, with_for_update=True)
+            order.status, order.last_error_code = "cancelled", "interface_retired"
     async def notification(session, row, event):
         await notify(session, settings, keyring, row, event)
     async def fulfillment(session, row, event):

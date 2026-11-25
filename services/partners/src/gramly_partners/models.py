@@ -262,10 +262,13 @@ class InboxEvent(Base):
                      Index("partners_inbox_claim", "status", "due_at"),
                      Index("partners_owner_pending_order", "actor_telegram_id", "id",
                            postgresql_where=text("source_key = 'owner' AND status IN ('pending','processing')")),
+                     Index("partners_interface_pending_order", "source_key", "actor_telegram_id", "id",
+                           postgresql_where=text("source_key LIKE 'owner:%' AND status IN ('pending','processing')")),
                      Index("partners_client_pending_activity", "bot_id", "actor_telegram_id", "created_at",
                            postgresql_where=text("source_key LIKE 'client:%' AND status IN ('pending','processing')")),
                      Index("partners_inbox_retention", "finished_at", "id",
                            postgresql_where=text("status = 'done'")))
+    interface_bot_id: Mapped[int | None] = mapped_column(BigInteger)
     id: Mapped[int] = mapped_column(primary_key=True)
     source_key: Mapped[str] = mapped_column(String(128))
     update_id: Mapped[int] = mapped_column(BigInteger)
@@ -287,6 +290,8 @@ class Outbox(Base):
     __table_args__ = (Index("partners_outbox_claim", "status", "due_at"),
                      Index("partners_outbox_chat_pending", "bot_id", "chat_id", "id",
                            postgresql_where=text("status IN ('pending','processing')")),
+                     Index("partners_interface_waiting_start", "interface_bot_id", "chat_id", "id",
+                           postgresql_where=text("status = 'waiting_start'")),
                      UniqueConstraint("notification_state_id", "notification_generation",
                                       name="partners_outbox_notice_generation"),
                      CheckConstraint("(notification_state_id IS NULL AND notification_generation IS NULL) OR "
@@ -295,6 +300,7 @@ class Outbox(Base):
                      Index("partners_outbox_sent_retention", "sent_at", "id", postgresql_where=text("status = 'sent'")),
                      Index("partners_outbox_cancelled_retention", "created_at", "id",
                            postgresql_where=text("status = 'cancelled'")))
+    interface_bot_id: Mapped[int | None] = mapped_column(BigInteger)
     id: Mapped[int] = mapped_column(primary_key=True)
     bot_id: Mapped[int | None] = mapped_column(ForeignKey("partners_managed_bot.id", ondelete="RESTRICT"))
     chat_id: Mapped[int] = mapped_column(BigInteger)

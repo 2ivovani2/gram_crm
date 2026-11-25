@@ -52,7 +52,7 @@ def clock(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.parametrize(("path", "kind"), [
-    ("/webhooks/owner", "owner"), ("/webhooks/clients/8675309", "client"),
+    ("/webhooks/owner", "owner"), ("/webhooks/interfaces/654321", "owner"), ("/webhooks/clients/8675309", "client"),
     ("/webhooks/payments/crypto", "crypto"),
 ])
 @pytest.mark.parametrize("code", [200, 403, 503])

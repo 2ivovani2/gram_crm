@@ -20,6 +20,20 @@ class Settings(GatewaySettings):
     database_max_overflow: int = Field(default=0, ge=0, le=0)
     interface_bot_token: str = Field(default="", repr=False)
     interface_bot_username: str = ""
+    # Null origins in historical rows always resolve to this fixed predecessor.
+    retired_interface_bot_id: int = Field(default=0, ge=0)
+    retired_interface_bot_token: str = Field(default="", repr=False)
+    retired_interface_webhook_secret: str = Field(default="", repr=False)
+
+    @property
+    def interface_bot_id(self) -> int:
+        prefix = self.interface_bot_token.partition(":")[0]
+        return int(prefix) if prefix.isdecimal() else 0
+
+    @property
+    def legacy_interface_bot_id(self) -> int:
+        return self.retired_interface_bot_id or self.interface_bot_id
+
     interface_webhook_secret: str = Field(default="", repr=False)
     token_encryption_keys: str = Field(default="", repr=False)
     pilot_owner_ids: list[int] = Field(default_factory=list)
@@ -112,6 +126,12 @@ class Settings(GatewaySettings):
 
     @model_validator(mode="after")
     def payment_transport(self):
+        if self.retired_interface_bot_id:
+            old_prefix = self.retired_interface_bot_token.partition(":")[0]
+            if (not self.circles_enabled or not old_prefix.isdecimal()
+                    or int(old_prefix) != self.retired_interface_bot_id
+                    or len(self.retired_interface_webhook_secret) < 32):
+                raise ValueError("Configure the original Circles bot and its webhook secret together")
         if self.gateways_enabled and (self.gateway_test != (self.payment_environment == "test")
                 or self.gateway_test != self.telegram_test_environment):
             raise ValueError("Hosted payment environment must match Telegram transport")
