@@ -18,6 +18,9 @@ METHODS = {"sbp": ("СБП · ₽", "balance"), "card": ("Карта РФ · ₽
            "stripe": ("Карта Stripe · USD", "shop"), "cashcrypto": ("Криптовалюта · USD", "invite")}
 CODES = {"s": "sbp", "d": "card", "t": "stripe", "u": "cashcrypto"}
 KINDS = {"v": "views", "r": "reveals", "c": "clip", "a": "author"}
+USD_MINIMUM_METHODS = {"stripe", "cashcrypto"}
+USD_MINIMUM_CENTS = 100
+USD_MINIMUM_NOTICE = "Для этого способа оплаты доступны тарифы от 1.00 USD. Выберите другой тариф или способ оплаты."
 
 
 async def offer(session, kind, ident, method):
@@ -73,9 +76,15 @@ async def buy(session, settings, keyring, user, method, kind, ident, revision, *
             enqueue(session, keyring, None, user.telegram_id, "sendMessage", {
                 "chat_id": user.telegram_id, **invoice_message(order.id, order.invoice_url, "Счёт на эту покупку уже готов.")})
         else:
-            send(session, keyring, user.telegram_id, "Счёт уже создаётся или проверяется. Повторно платить не нужно.")
+            message = (USD_MINIMUM_NOTICE + "\nРанее начатая заявка остаётся на сверке."
+                       if method in USD_MINIMUM_METHODS and quote[0] < USD_MINIMUM_CENTS
+                       else "Счёт уже создаётся или проверяется. Повторно платить не нужно.")
+            send(session, keyring, user.telegram_id, message)
         return
     amount, currency, purchase = quote
+    if method in USD_MINIMUM_METHODS and amount < USD_MINIMUM_CENTS:
+        send(session, keyring, user.telegram_id, USD_MINIMUM_NOTICE)
+        return
     order = Order(customer_id=user.id, pack_id=ident if kind in {"views", "reveals"} else None,
         kind=kind, target_id=ident if kind in {"clip", "author"} else None,
         purchase=purchase if kind in {"clip", "author"} else None,
