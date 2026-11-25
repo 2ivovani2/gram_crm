@@ -10,9 +10,10 @@ from sqlalchemy import select
 from .billing_offers import BUSINESS_DISCOUNTS, business_quote
 from .commercial import feature_flag_enabled, payment_method_ready
 from .config import get_settings
-from .crypto_pay import CryptoPayClient, CryptoPayError
+from .crypto_pay import CryptoPayError
 from .db import independent_session
 from .finance import FinanceError
+from .gateway_rates import rate as cached_rate
 from .models import Owner, Plan
 
 router = Router(name="hosted-payment-ui")
@@ -69,12 +70,11 @@ async def periods(callback: CallbackQuery, owner: Owner) -> None:
                if method in {"crypto", "wallet"} else available(settings, method))
     rows = []
     if allowed:
-        client = CryptoPayClient(settings.crypto_pay_api_token, settings.crypto_pay_api_base_url)
         rate = Decimal(0)
         if method in METHODS and (offer == "private_weekly" or method in {"stripe", "cashcrypto"}):
             try:
-                rate = await client.usd_rub_rate()
-            except (CryptoPayError, ArithmeticError):
+                rate = cached_rate("RUB") / cached_rate("USD")
+            except (GatewayError, ArithmeticError):
                 allowed = False
         for months, quote in quotes:
             if not allowed:

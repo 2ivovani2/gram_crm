@@ -7,7 +7,6 @@ import uuid
 from datetime import UTC, datetime, timedelta
 from decimal import Decimal
 from typing import Any
-from unittest.mock import AsyncMock
 
 import httpx
 import pytest
@@ -35,11 +34,7 @@ async def checkout_context(monkeypatch: pytest.MonkeyPatch) -> Any:
         gateway_bigpay_api_key="sk_test_fake", gateway_rotation_epoch=datetime.now(UTC)-timedelta(hours=8))
     monkeypatch.setattr(gateways, "get_settings", lambda: settings)
     monkeypatch.setattr(gateways, "independent_session", sessions)
-    crypto = AsyncMock()
-    async def rate(source: str, target: str) -> Decimal:
-        return Decimal("90") if target == "RUB" else Decimal("1.02")
-    crypto.exchange_rate.side_effect = rate
-    monkeypatch.setattr(gateways, "CryptoPayClient", lambda *args: crypto)
+    monkeypatch.setattr(gateways, "rate", lambda currency: Decimal("90") if currency == "RUB" else Decimal("1.02"))
     async with sessions() as session, session.begin():
         owner = Owner(telegram_id=-(uuid.uuid4().int % 1_000_000_000_000))
         session.add(owner)

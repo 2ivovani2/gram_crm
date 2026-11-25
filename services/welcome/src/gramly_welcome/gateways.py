@@ -12,9 +12,9 @@ from sqlalchemy import or_, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from .config import get_settings
-from .crypto_pay import CryptoPayClient
 from .db import independent_session
 from .gateway_models import GatewayCheckout, GatewaySignal
+from .gateway_rates import rate
 from .models import Payment, WalletOperation
 
 router = APIRouter()
@@ -32,18 +32,11 @@ async def webhook(request: Request) -> dict[str, bool]:
     return {"accepted": True}
 
 
-async def quote_currency(amount: Decimal, currency: str, client: CryptoPayClient, *, from_usdt: bool = False) -> int:
+def quote_currency(amount: Decimal, currency: str, *, from_usdt: bool = False) -> int:
     if from_usdt:
-        rate = await client.exchange_rate("USDT", currency)
-        if not rate.is_finite() or rate <= 0:
-            raise GatewayError("exchange_rate_unavailable")
-        converted = amount * rate
+        converted = amount * rate(currency)
     elif currency == "USD":
-        rub = await client.exchange_rate("USDT", "RUB")
-        usd = await client.exchange_rate("USDT", "USD")
-        if not rub.is_finite() or rub <= 0 or not usd.is_finite() or usd <= 0:
-            raise GatewayError("exchange_rate_unavailable")
-        converted = amount * usd / rub
+        converted = amount * rate("USD") / rate("RUB")
     else:
         converted = amount
     return minor(converted.quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
@@ -59,7 +52,6 @@ async def create(owner_id: int, method: str, *, key: str, months: int = 1, offer
     settings = get_settings()
     if not available(settings, method):
         raise GatewayError("method_unavailable")
-    client = CryptoPayClient(settings.crypto_pay_api_token, settings.crypto_pay_api_base_url)
     currency = "RUB" if method in {"sbp", "card"} else "USD"
     intent = {"offer": offer, "months": months, "top_up": str(money(top_up, top_up=True)) if top_up is not None else None}
     async with independent_session() as session:
@@ -82,20 +74,18 @@ async def create(owner_id: int, method: str, *, key: str, months: int = 1, offer
         else:
             value = money(top_up, top_up=True)
             snapshot = {"wallet_usdt": str(value)}
-    # Rate requests never hold a database connection or a financial row lock.
+    # Owner actions themselves hold a transaction: only read the fresh in-process FX cache here.
     if top_up is not None:
-        amount = await quote_currency(value, currency, client, from_usdt=True)
+        amount = quote_currency(value, currency, from_usdt=True)
     elif offer == "private_weekly":
-        usd_rate = await client.exchange_rate("USDT", "USD")
-        if not usd_rate.is_finite() or usd_rate <= 0:
-            raise GatewayError("exchange_rate_unavailable")
+        usd_rate = rate("USD")
         base_usdt = Decimal("15") / usd_rate
-        amount = await quote_currency(base_usdt, currency, client, from_usdt=True)
-        rub_amount = Decimal(await quote_currency(base_usdt, "RUB", client, from_usdt=True)) / 100
+        amount = quote_currency(base_usdt, currency, from_usdt=True)
+        rub_amount = Decimal(quote_currency(base_usdt, "RUB", from_usdt=True)) / 100
         snapshot = {**snapshot, "manager_owner_id": manager, "period_days": 7, "offer": offer}
     else:
         rub_amount = Decimal(snapshot["rub"])
-        amount = await quote_currency(rub_amount, currency, client)
+        amount = quote_currency(rub_amount, currency)
     snapshot = {**snapshot, "request": intent}
     async with independent_session() as session, session.begin():
         await account(session, owner_id)

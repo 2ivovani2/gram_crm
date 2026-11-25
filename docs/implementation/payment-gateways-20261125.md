@@ -98,3 +98,11 @@ New aiogram versions return BotFullInfo from getMe; the connection flow normaliz
 the four existing identity fields to User for its unchanged repository contract.
 All15 owner connection tests pass, including the normalized identity assertion.
 Final Ruff and whitespace checks pass. Production rollout remains gated on CI.
+
+Owner actions hold an outer transaction even when a helper closes its own session.
+Hosted-price FX now comes only from an in-process snapshot refreshed by a separate
+owner-worker coroutine every60 seconds; rates older than120 seconds fail closed.
+Neither tariff rendering nor quote creation calls the exchange-rate API. USDT/USD
+is still taken from the provider, never assumed equal. Six cache/quote tests and
+the six gateway financial regressions pass; strict mypy covers241 files. The
+refresher adds no SQL connections or tables and remains idle while gateways are off.

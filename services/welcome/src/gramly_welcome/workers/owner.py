@@ -282,12 +282,15 @@ async def serve() -> None:
                 await asyncio.sleep(2)
         OWNER_HEARTBEAT.labels("reply" if replies else "action", str(index)).set(0)
 
+    from ..gateway_rates import serve as refresh_gateway_rates
+
     try:
         await asyncio.gather(
             *(consumer(i) for i in range(get_settings().owner_concurrency)),
             *(consumer(i, replies=True) for i in range(2)),
             metrics_loop(),
             approval_consumer(),
+            refresh_gateway_rates(stopping),
         )
     finally:
         server.shutdown()
