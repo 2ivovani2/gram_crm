@@ -466,7 +466,7 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                 Order.id == (invoice_order or paid_order), Customer.telegram_id == row.chat_id,
                 Order.is_test == (settings.payment_environment == "test"), Customer.is_test == Order.is_test
             ).with_for_update(of=Order)) if settings.circles_enabled and row.bot_id is None else None
-            if (payment_order is None or (invoice_order and payment_order.status != "pending")
+            if (payment_order is None or (invoice_order and (payment_order.status != "pending" or payment_order.cancelled_at))
                     or (paid_order and payment_order.status != "paid")):
                 finish_outbox(row, keyring, "cancelled")
                 return
@@ -767,6 +767,11 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
             from .circles_models import Order
             payment_order = await session.get(Order, invoice_order, with_for_update=True)
             payment_order.invoice_message_ids = [*(payment_order.invoice_message_ids or []), message_id]
+            if payment_order.cancelled_at:
+                from .circles_checkout import remove_buttons
+                from .circles_models import Customer
+                payment_user = await session.get(Customer, payment_order.customer_id)
+                remove_buttons(session, keyring, payment_user, payment_order, [message_id])
         if screen is not None:
             user = await screen_customer(session, settings, chat_id, screen, lock=True)
             if user is not None:

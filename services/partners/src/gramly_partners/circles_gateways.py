@@ -48,8 +48,8 @@ def button(method, kind, ident, quote):
 
 
 async def buy(session, settings, keyring, user, method, kind, ident, revision, *, request_key):
-    from .circles_bot import active_target, send
-    from .interface_transport import active_orders
+    from .circles_bot import send
+    from .circles_checkout import replace_open
     from .payments import enqueue
     if (not available(settings, method) or user.is_test != settings.gateway_test
             or settings.gateway_test != (settings.payment_environment == "test")
@@ -66,13 +66,16 @@ async def buy(session, settings, keyring, user, method, kind, ident, revision, *
         if await paid_target(session, user, kind, ident):
             send(session, keyring, user.telegram_id, "Покупка уже доступна в истории.")
             return
-        order = await active_target(session, user, kind, ident)
-    else:
-        order = await session.scalar(select(Order).where(Order.customer_id == user.id, Order.pack_id == ident,
-            active_orders(session), Order.status.in_(("queued", "creating", "pending", "invoice_unknown", "review")))
-            .order_by(Order.created_at.desc()).limit(1))
+    key = f"circles:{user.id}:{request_key}"
+    prior = await session.scalar(select(GatewayCheckout).where(GatewayCheckout.idempotency_key == key))
+    if prior and (prior.payer_id != user.id or prior.method != method or prior.snapshot.get("target") != ident
+                  or prior.snapshot.get("kind") != kind or prior.is_test != user.is_test):
+        raise GatewayError("idempotency_mismatch")
+    order = await session.get(Order, prior.target_id) if prior else None
     if order:
-        if order.invoice_url:
+        if order.cancelled_at or order.status in {"paid", "refunded", "cancelled", "expired"}:
+            send(session, keyring, user.telegram_id, "Этот счёт уже закрыт. Выберите тариф в магазине заново.")
+        elif order.invoice_url:
             enqueue(session, keyring, None, user.telegram_id, "sendMessage", {
                 "chat_id": user.telegram_id, **invoice_message(order.id, order.invoice_url, "Счёт на эту покупку уже готов.")})
         else:
@@ -83,7 +86,22 @@ async def buy(session, settings, keyring, user, method, kind, ident, revision, *
         return
     amount, currency, purchase = quote
     if method in USD_MINIMUM_METHODS and amount < USD_MINIMUM_CENTS:
-        send(session, keyring, user.telegram_id, USD_MINIMUM_NOTICE)
+        from .interface_transport import active_orders
+        legacy = await session.scalar(select(Order).where(Order.customer_id == user.id,
+            Order.is_test == user.is_test, active_orders(session), Order.provider == "hosted",
+            Order.gateway_method == method, Order.kind == kind, Order.cancelled_at.is_(None),
+            Order.status.in_(("queued", "creating", "pending", "invoice_unknown", "review")),
+            Order.pack_id == ident if kind in {"views", "reveals"} else Order.target_id == ident)
+            .order_by(Order.created_at.desc()).limit(1))
+        if legacy and legacy.invoice_url:
+            enqueue(session, keyring, None, user.telegram_id, "sendMessage", {"chat_id": user.telegram_id,
+                **invoice_message(legacy.id, legacy.invoice_url, "Ранее созданный счёт остаётся доступен.")})
+        else:
+            send(session, keyring, user.telegram_id, USD_MINIMUM_NOTICE + (
+                "\nРанее начатая заявка остаётся на сверке." if legacy else ""))
+        return
+    if not await replace_open(session, keyring, user):
+        send(session, keyring, user.telegram_id, "Предыдущий платёж уже обрабатывается. Повторите действие через несколько секунд.")
         return
     order = Order(customer_id=user.id, pack_id=ident if kind in {"views", "reveals"} else None,
         kind=kind, target_id=ident if kind in {"clip", "author"} else None,
@@ -94,7 +112,7 @@ async def buy(session, settings, keyring, user, method, kind, ident, revision, *
         expires_at=utcnow() + timedelta(seconds=settings.payment_invoice_ttl_seconds))
     session.add(order)
     await session.flush()
-    await checkout_intent(session, GatewayCheckout, key=f"circles:{user.id}:{request_key}",
+    await checkout_intent(session, GatewayCheckout, key=key,
         target_kind="circles", target_id=order.id, payer_id=user.id, method=method, amount=amount,
         currency=currency, is_test=user.is_test, snapshot={"kind": kind, "target": ident, "quote": purchase},
         expires_at=order.expires_at)
@@ -117,6 +135,8 @@ async def notify(session, settings, keyring, row, event):
     if event == "invoice":
         order.invoice_url, order.status = row.invoice_url, "pending"
         order.provider_invoice_id = row.id
+        if order.cancelled_at:
+            return
         total = (f"К оплате с комиссией: <b>{Decimal(row.charged_amount) / 100:.2f} {row.currency}</b>." if row.charged_amount is not None
                  else "Итоговую сумму с комиссией покажет платёжный сервис.")
         enqueue(session, keyring, None, user.telegram_id, "sendMessage", {"chat_id": user.telegram_id,
@@ -124,7 +144,8 @@ async def notify(session, settings, keyring, row, event):
                 f"Тариф: <b>{row.amount // 100}.{row.amount % 100:02d} {row.currency}</b>.\n{total}")})
     else:
         order.status = "review" if event == "review" else "expired" if event == "expired" else "cancelled"
-        enqueue(session, keyring, None, user.telegram_id, "sendMessage", {"chat_id": user.telegram_id,
+        if not order.cancelled_at:
+            enqueue(session, keyring, None, user.telegram_id, "sendMessage", {"chat_id": user.telegram_id,
             **payment_message("Платёж проверяется" if event == "review" else "Счёт недоступен",
                 "Повторно платить не нужно.\nПомощь с оплатой — /paysupport." if event == "review"
                 else "Оплата не подтверждена. Выберите способ оплаты в магазине заново.", icon="info")})

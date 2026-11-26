@@ -343,6 +343,7 @@ def offer_revision(price, purchase, *, stars=False):
 async def active_target(session, user, kind, ident):
     return await session.scalar(select(Order).where(
         Order.customer_id == user.id, Order.kind == kind, Order.target_id == ident,
+        Order.cancelled_at.is_(None),
         active_orders(session), Order.status.in_(("queued", "creating", "pending", "invoice_unknown", "review")),
         or_(Order.provider.in_(("crypto_pay", "hosted")), Order.expires_at > utcnow(), Order.status == "review"))
         .order_by(Order.created_at.desc()).limit(1))
@@ -409,15 +410,7 @@ async def show_offer(session, keyring, user, kind, ident, *, note="", page=0, st
     if not any(button[1] == f"method:{kind}:{method}:{ident}" for row in choices for button in row):
         await show_offer(session, keyring, user, kind, ident, note="Этот способ оплаты пока недоступен.")
         return
-    if active and active.provider != ("telegram_stars" if stars else "crypto_pay"):
-        if active.invoice_url:
-            enqueue(session, keyring, None, user.telegram_id, "sendMessage", {"chat_id": user.telegram_id,
-                **invoice_message(active.id, active.invoice_url, "Счёт на эту покупку уже готов.")})
-        send(session, keyring, user.telegram_id, "У вас уже есть счёт на это предложение. Откройте его или обратитесь в /paysupport.",
-             [[("Другой способ оплаты", f"offer:{kind}:{ident}")], *rows])
-        return
-    offer = ((active.stars_amount if stars else active.price_cents, active.purchase)
-             if active else await sale_offer(session, kind, ident, stars=stars))
+    offer = await sale_offer(session, kind, ident, stars=stars)
     if not offer:
         send(session, keyring, user.telegram_id, "Покупка пока недоступна.", rows)
         return
@@ -434,7 +427,8 @@ async def show_offer(session, keyring, user, kind, ident, *, note="", page=0, st
             f"pay:{kind}:{ident}:{'s' if stars else 'c'}{offer_revision(price, purchase, stars=stars)}", "stars" if stars else "purchases", "success")], *rows])
 
 
-async def buy_direct(session, settings, keyring, user, kind, ident, ticket):
+async def buy_direct(session, settings, keyring, user, kind, ident, ticket, *, request_key=None):
+    from .circles_checkout import replace_open
     from .circles_payments import stars_enabled
 
     order = await active_target(session, user, kind, ident)
@@ -452,19 +446,18 @@ async def buy_direct(session, settings, keyring, user, kind, ident, ticket):
         send(session, keyring, user.telegram_id, "Оплата пока недоступна.")
         return
     provider = "telegram_stars" if stars else "crypto_pay"
-    if order:
-        amount = order.stars_amount if stars else order.price_cents
-        if order.provider != provider or offer_revision(amount, order.purchase, stars=stars) != ticket:
-            await show_offer(session, keyring, user, kind, ident, note="У вас уже есть счёт на это предложение.", method=method)
-            return
-        if order.status == "review":
-            send(session, keyring, user.telegram_id, "Заказ на сверке. Поддержка: /paysupport")
-        elif order.invoice_url and order.expires_at > utcnow() and order.status == "pending":
-            enqueue(session, keyring, None, user.telegram_id, "sendMessage", {
-                "chat_id": user.telegram_id,
-                **invoice_message(order.id, order.invoice_url, f"К оплате: <b>{price_label(amount, stars=stars)}</b>.")})
+    scope = f"circles:direct-checkout:{settings.interface_bot_id}:{user.id}:{kind}:{ident}:{provider}"
+    request = sha256(str(request_key or ticket).encode()).hexdigest()
+    receipt = await session.get(IdempotencyRecord, (scope, request))
+    if receipt:
+        original = await session.get(Order, receipt.response["order_id"])
+        if original.cancelled_at or original.status in {"paid", "refunded", "cancelled", "expired"}:
+            send(session, keyring, user.telegram_id, "Этот счёт уже закрыт. Откройте магазин заново.")
+        elif original.invoice_url:
+            enqueue(session, keyring, None, user.telegram_id, "sendMessage", {"chat_id": user.telegram_id,
+                **invoice_message(original.id, original.invoice_url, "Счёт на эту покупку уже готов.")})
         else:
-            send(session, keyring, user.telegram_id, "Подготавливаем или проверяем счёт.")
+            send(session, keyring, user.telegram_id, "Подготавливаем счёт. Ссылка появится здесь.")
         return
     offer = await sale_offer(session, kind, ident, stars=stars)
     if not offer or offer_revision(*offer, stars=stars) != ticket:
@@ -480,10 +473,16 @@ async def buy_direct(session, settings, keyring, user, kind, ident, ticket):
            await paid_target(session, user, "author", purchase["author_id"])):
         send(session, keyring, user.telegram_id, "Уже куплено.", [[("Мои покупки", "purchases:0")]])
         return
-    session.add(Order(customer_id=user.id, kind=kind, target_id=ident, purchase=purchase,
+    if not await replace_open(session, keyring, user):
+        send(session, keyring, user.telegram_id, "Предыдущий платёж уже обрабатывается. Повторите действие через несколько секунд.")
+        return
+    order = Order(customer_id=user.id, kind=kind, target_id=ident, purchase=purchase,
                       units=len(purchase["clips"]), provider=provider, is_test=user.is_test,
                       price_cents=None if stars else price, stars_amount=price if stars else None,
-                      expires_at=utcnow() + timedelta(seconds=settings.payment_invoice_ttl_seconds)))
+                      expires_at=utcnow() + timedelta(seconds=settings.payment_invoice_ttl_seconds))
+    session.add(order)
+    await session.flush()
+    session.add(IdempotencyRecord(scope=scope, key=request, request_hash=ticket, response={"order_id": order.id}))
     send(session, keyring, user.telegram_id, "Подготавливаем счёт. Ссылка появится здесь.")
 
 
@@ -597,6 +596,7 @@ def pack_attempt(amount, *, stars=False):
 
 
 async def buy(session, settings, keyring, user, pack_id, attempt):
+    from .circles_checkout import replace_open
     from .circles_payments import stars_enabled
 
     stars = attempt.startswith("s")
@@ -612,7 +612,7 @@ async def buy(session, settings, keyring, user, pack_id, attempt):
         return
     if original and (original.pack_id != pack_id or original.provider != provider):
         return
-    if original and (original.status in {"paid", "cancelled", "expired", "review", "refunded"}
+    if original and (original.cancelled_at is not None or original.status in {"paid", "cancelled", "expired", "review", "refunded"}
                      or stars and original.expires_at <= utcnow()):
         send(session, keyring, user.telegram_id, "Этот счёт уже обработан.", [[("Открыть магазин", "shop:views:0")]])
         return
@@ -629,14 +629,11 @@ async def buy(session, settings, keyring, user, pack_id, attempt):
         await shop(session, keyring, user, "views", note="Цена изменилась. Выберите пакет ещё раз.",
                    direct=True, method="stars" if stars else "crypto")
         return
-    order = original or await session.scalar(select(Order).where(Order.customer_id == user.id, Order.pack_id == pack.id,
-        active_orders(session), Order.status.in_(("queued", "creating", "pending", "invoice_unknown")),
-        or_(Order.provider.in_(("crypto_pay", "hosted")), Order.expires_at > utcnow())).order_by(Order.created_at.desc())
-        .limit(1))
-    if order and order.provider != provider:
-        send(session, keyring, user.telegram_id, "У вас уже есть счёт на этот пакет. Поддержка: /paysupport")
-        return
+    order = original
     if not order:
+        if not await replace_open(session, keyring, user):
+            send(session, keyring, user.telegram_id, "Предыдущий платёж уже обрабатывается. Повторите действие через несколько секунд.")
+            return
         order = Order(customer_id=user.id, pack_id=pack.id, kind=pack.kind, units=pack.units, provider=provider,
             price_cents=None if stars else amount, stars_amount=amount if stars else None, is_test=user.is_test,
             expires_at=utcnow() + timedelta(seconds=settings.payment_invoice_ttl_seconds))
@@ -673,6 +670,8 @@ async def list_screen(session, keyring, user, action, page):
         elif action == "purchases":
             stars = item.provider == "telegram_stars"
             status = item.status
+            if item.cancelled_at and status not in {"paid", "refunded"}:
+                status = "cancelled"
             if stars and status in {"queued", "pending"} and item.expires_at <= utcnow():
                 status = "expired"
             state = {"paid": "Оплачен", "expired": "Истёк", "cancelled": "Отменён",
@@ -758,7 +757,7 @@ async def handle(session, settings, keyring, event, update):
         if (not state.get("message_id") or version != state.get("version")
                 or callback_message_id != state["message_id"] or in_progress):
             return
-    elif callback and state.get("message_id") and action not in {"bought", "reminder", "notice", "random", "referrals", "refadmin"}:
+    elif callback and state.get("message_id") and action not in {"bought", "reminder", "notice", "random", "referrals", "refadmin", "cancelinvoice"}:
         # Old scheduled notifications could link directly to «Смотреть кружки».
         keyboard = (message or {}).get("reply_markup", {}).get("inline_keyboard")
         single_button = keyboard and len(keyboard) == 1 and len(keyboard[0]) == 1
@@ -773,7 +772,7 @@ async def handle(session, settings, keyring, event, update):
             and (not callback or message.get("video_note"))):
         return
 
-    external = callback and not version and raw.removeprefix("circles:").split(":", 1)[0] in {"notice", "random", "bought", "reminder", "referrals", "refadmin"}
+    external = callback and not version and raw.removeprefix("circles:").split(":", 1)[0] in {"notice", "random", "bought", "reminder", "referrals", "refadmin", "cancelinvoice"}
     request = {"customer": user, "settings": settings,
                "force_send": bool(not callback and command == "/start" or external and callback_message_id != state.get("message_id"))}
     session.info["circles_screen"] = request
@@ -801,7 +800,15 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
     if action in {"menu", "close", "home", "randomcancel"}:
         user.screen = {**user.screen, "random_return": False, "random_confirm": None, "referral_input": None}
         action = "menu"
-    if action.startswith("ref") or action == "invite" and (settings.circles_referrals_enabled or settings.circles_referrals_started_at):
+    if action == "cancelinvoice" and len(args) == 1:
+        from .circles_checkout import cancel
+        result = await cancel(session, keyring, user, args[0])
+        detail = {"closed": "Счёт закрыт. Можно выбрать новый способ оплаты. Если платёж уже отправлен, его сверка продолжится.",
+                  "paid": "Оплата уже подтверждена или обрабатывается. Покупка сохранена.",
+                  "busy": "Платёж сейчас обрабатывается. Повторите отмену через несколько секунд."}.get(result, "Счёт недоступен или уже обрабатывается.")
+        send(session, keyring, user.telegram_id, detail,
+             [[("Выбрать способ оплаты", "shop:views:0", "shop", None)]])
+    elif action.startswith("ref") or action == "invite" and (settings.circles_referrals_enabled or settings.circles_referrals_started_at):
         from .circles_referral_bot import route
         await route(session, settings, keyring, user, action, args)
     elif action in {"random", "spin"}:
@@ -823,7 +830,7 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
         code, kind_code, target, revision = args
         if code in CODES and kind_code in CASH_KINDS and target.isdecimal() and 0 < int(target) <= 2**31 - 1:
             await cash_buy(session, settings, keyring, user, CODES[code], CASH_KINDS[kind_code], int(target), revision,
-                           request_key=str(session.info.get("circles_analytics_source") or version))
+                           request_key=f"screen:{version}:{code}:{kind_code}:{target}:{revision}")
     elif action == "notices" and args in (["on"], ["off"]):
         user.opted_in = args == ["on"]
         user.idle_due = user.last_activity_at + timedelta(minutes=IDLE_NOTICE_MINUTES) if user.opted_in else None
@@ -852,7 +859,7 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
             page = min(number(args[2]), 999) if len(args) == 3 else 0
             await show_offer(session, keyring, user, args[0], target_id, page=page, stars=stars)
         elif len(args) == 3:
-            await buy_direct(session, settings, keyring, user, args[0], target_id, args[2])
+            await buy_direct(session, settings, keyring, user, args[0], target_id, args[2], request_key=version or None)
     elif direct and action == "bought" and args:
         order = await session.get(Order, args[0])
         if order and order.customer_id == user.id and order.status == "paid" and order.purchase:

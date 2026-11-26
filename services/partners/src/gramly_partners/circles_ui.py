@@ -78,8 +78,11 @@ def payment_message(title, detail, *, icon="balance"):
 
 def invoice_message(order_id, url, detail):
     from .payments import _invoice_markup
+    buttons = _invoice_markup(url)
+    buttons["inline_keyboard"].append([{**keyboard_button("Отменить", "close", "danger"),
+                                       "callback_data": f"circles:cancelinvoice:{order_id}"}])
     return {**payment_message("Счёт", detail + "\n\nНажмите кнопку ниже, чтобы перейти к оплате."),
-            "_circles_invoice": order_id, "reply_markup": _invoice_markup(url)}
+            "_circles_invoice": order_id, "reply_markup": buttons}
 
 
 def keyboard_button(label, icon=None, style=None):

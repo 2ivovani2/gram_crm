@@ -128,3 +128,19 @@ def test_timeout_is_ambiguous_and_does_not_create_again():
             assert error.value.ambiguous
     asyncio.run(check())
     assert len(calls) == 1
+
+
+def test_cispay_preference_is_strict_for_supported_methods_and_keeps_stripe():
+    from types import SimpleNamespace
+
+    from gramly_gateways.runtime import available, providers
+    settings = SimpleNamespace(gateway_cispay_preferred=True, gateways_enabled=True,
+        gateway_methods=['sbp', 'card', 'cashcrypto', 'stripe'], gateway_rotation_epoch=EPOCH,
+        gateway_cispay_shop_id=SHOP, gateway_cispay_api_key='fake-cis',
+        gateway_bigpay_api_key='sk_test_fake', gateway_test=True)
+    assert all(providers(settings, method) == ('cispay',) for method in ['sbp', 'card', 'cashcrypto'])
+    assert providers(settings, 'stripe') == ('bigpay',)
+    assert all(available(settings, method) for method in settings.gateway_methods)
+    settings.gateway_cispay_api_key = ''
+    assert not available(settings, 'sbp')
+    assert available(settings, 'stripe')

@@ -9,6 +9,7 @@ class GatewaySettings(BaseSettings):
     gateway_rotation_epoch: datetime | None = None
     gateway_test: bool = True
     gateway_methods: list[str] = Field(default_factory=list)
+    gateway_cispay_preferred: bool = False
     gateway_cispay_shop_id: str = ""
     gateway_cispay_api_key: str = Field(default="", repr=False)
     gateway_bigpay_api_key: str = Field(default="", repr=False)

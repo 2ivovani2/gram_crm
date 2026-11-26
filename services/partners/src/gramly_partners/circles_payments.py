@@ -104,7 +104,7 @@ def show_invoice(session, keyring, user, order, raw):
     parsed = urlsplit(url) if isinstance(url, str) else None
     if not parsed or parsed.scheme != "https" or parsed.netloc != "t.me" or not parsed.path.strip("/"):
         raise CryptoPayError("crypto_pay_invoice_url_invalid", ambiguous=True)
-    if not order.invoice_url:
+    if not order.invoice_url and not order.cancelled_at:
         settings = session.info.get("transport_settings")
         sender = order.interface_bot_id or (settings.legacy_interface_bot_id if settings else None)
         enqueue(session, keyring, None, user.telegram_id, "sendMessage", {
@@ -165,6 +165,12 @@ async def step(sessions, settings, crypto, keyring):
         else:
             invoices = await crypto.invoices(invoice_id=claimed.provider_invoice_id, offset=claimed.reconcile_offset)
             matches = [item for item in invoices if item.get("payload") == PREFIX + claimed.id]
+        provider_cancelled = False
+        if (claimed.cancelled_at and len(matches) == 1 and matches[0].get("status") == "active"
+                and invoice_matches(claimed, matches[0], is_test=is_test)):
+            provider_cancelled = await crypto.call("deleteInvoice", {"invoice_id": int(reference(matches[0]))})
+            if provider_cancelled is not True:
+                raise CryptoPayError("invoice_cancellation_unconfirmed", ambiguous=True)
         async with sessions() as session, session.begin():
             session.info["transport_settings"] = settings
             order = await locked_order(session, claimed)
@@ -174,6 +180,9 @@ async def step(sessions, settings, crypto, keyring):
             if order.status in {"paid", "review"}:
                 return True
             order.due_at = utcnow() + timedelta(seconds=settings.payment_poll_seconds)
+            if provider_cancelled:
+                order.status, order.provider_invoice_id = "cancelled", reference(matches[0])
+                return True
             if not matches:
                 order.status = "invoice_unknown"
                 order.reconcile_offset = claimed.reconcile_offset + 100 if len(invoices) == 100 else 0
@@ -221,7 +230,7 @@ async def stars_invoice_step(sessions, settings, telegram, keyring):
         order = await locked_order(session, claimed)
         if not order:
             return True
-        if origin(settings, order) != settings.interface_bot_id or order.expires_at <= utcnow() or not stars_enabled(settings) or (
+        if order.cancelled_at or origin(settings, order) != settings.interface_bot_id or order.expires_at <= utcnow() or not stars_enabled(settings) or (
             order.is_test != settings.telegram_test_environment
         ):
             order.status = "expired" if order.expires_at <= utcnow() else "cancelled"
@@ -252,6 +261,9 @@ async def stars_invoice_step(sessions, settings, telegram, keyring):
             order.status = "expired"
             return True
         user = await session.get(Customer, order.customer_id)
+        if order.cancelled_at:
+            order.status, order.invoice_url = "cancelled", url
+            return True
         order.status, order.invoice_url, order.last_error_code = "pending", url, None
         enqueue(session, keyring, None, user.telegram_id, "sendMessage", {
             "chat_id": user.telegram_id, **invoice_message(order.id, url, f"К оплате: <b>{order.stars_amount} Stars</b>."),
@@ -307,7 +319,7 @@ async def process_stars_update(session, settings, keyring, update, *, bot_id, in
         query_id = query.get("id")
         if not isinstance(query_id, str) or not 0 < len(query_id) <= 128:
             return True
-        accepted = (valid and stars_enabled(settings) and order.status == "pending"
+        accepted = (valid and stars_enabled(settings) and order.status == "pending" and not order.cancelled_at
                     and order.expires_at > utcnow() and order.checkout_query_id in (None, query_id))
         if accepted and order.checkout_query_id is None and not await stars_quote_current(session, order):
             order.status, order.last_error_code = "cancelled", "stars_quote_changed"

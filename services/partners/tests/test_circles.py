@@ -157,7 +157,7 @@ async def test_replayed_checkout_and_verified_payment_credit_only_once(app):
     await tap(sessions, settings, keyring, 301, f"dislike:{clip}")
     await tap(sessions, settings, keyring, 301, "reveals:0")
     async with sessions() as session:
-        assert await session.scalar(select(func.count()).select_from(Order)) == 1
+        assert await session.scalar(select(func.count()).select_from(Order).where(Order.cancelled_at.is_(None))) == 1
         assert await session.scalar(select(Order.price_cents)) == 750
         assert await session.scalar(select(Customer.views)) == 9
         assert await session.scalar(select(Customer.reveals)) == 0
@@ -459,7 +459,7 @@ async def test_direct_store_trials_and_immutable_purchases(app):
     await asyncio.gather(*(tap(sessions, settings, keyring, 301, f"buy:{pack_id}:{circles_bot.pack_attempt(750)}")
                            for _ in range(2)))
     async with sessions() as session:
-        order = (await session.scalars(select(Order).where(Order.kind == "views"))).one()
+        order = (await session.scalars(select(Order).where(Order.kind == "views", Order.cancelled_at.is_(None)))).one()
         assert (order.pack_id, order.units) == (pack_id, 10)
     raw = {"invoice_id": 811, "payload": circles_payments.PREFIX + order.id, "currency_type": "fiat",
            "fiat": "USD", "amount": str(Decimal(order.price_cents) / 100), "status": "paid",

@@ -9,7 +9,7 @@ from uuid import uuid4
 from sqlalchemy import or_, select
 from sqlalchemy.dialects.postgresql import insert
 
-from .client import GatewayError, Gateways, candidates, checkout_url, minor
+from .client import METHODS, GatewayError, Gateways, candidates, checkout_url, minor
 from .schema import utcnow
 
 logger = logging.getLogger(__name__)
@@ -25,7 +25,13 @@ def configured(settings: Any, provider: str) -> bool:
 def available(settings: Any, method: str) -> bool:
     if not settings.gateways_enabled or method not in settings.gateway_methods or settings.gateway_rotation_epoch is None:
         return False
-    return any(configured(settings, p) for p in candidates(method, settings.gateway_rotation_epoch))
+    return any(configured(settings, p) for p in providers(settings, method))
+
+
+def providers(settings: Any, method: str) -> tuple[str, ...]:
+    if getattr(settings, "gateway_cispay_preferred", False):
+        return ("cispay",) if method in METHODS["cispay"] else ("bigpay",) if method in METHODS["bigpay"] else ()
+    return candidates(method, settings.gateway_rotation_epoch)
 
 
 def clients(settings: Any, client: Any) -> Gateways:
@@ -63,8 +69,9 @@ async def step(sessions: Any, settings: Any, Model: Any, client: Any, *, prefix:
                 row.status, row.error = "failed", "checkout_disabled_or_expired"
                 await notify(session, row, "failed")
                 return True
-            row.provider = row.provider if row.status == "fallback" else next(
-                p for p in candidates(row.method, settings.gateway_rotation_epoch) if configured(settings, p))
+            choices = providers(settings, row.method)
+            row.provider = row.provider if row.status == "fallback" and row.provider in choices else next(
+                p for p in choices if configured(settings, p))
             row.status = "creating"
             creating = True
         else:
@@ -185,7 +192,7 @@ async def step(sessions: Any, settings: Any, Model: Any, client: Any, *, prefix:
                 return True
             current.error = exc.code
             if creating and exc.unavailable and not exc.ambiguous:
-                fallback = [p for p in candidates(row.method, settings.gateway_rotation_epoch)
+                fallback = [p for p in providers(settings, row.method)
                             if p != row.provider and configured(settings, p)]
                 if fallback and row.attempts == 1:
                     # A definitive rejection happened before creating a payable invoice.

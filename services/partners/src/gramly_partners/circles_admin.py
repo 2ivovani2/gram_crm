@@ -325,7 +325,11 @@ async def customer_detail(customer_id: int, admin: AdminDep, session: SessionDep
 
 
 def order_json(row):
-    return mapping(row, "id customer_id kind units price_cents stars_amount gateway_amount gateway_currency gateway_method provider status created_at paid_at last_error_code purchase target_id")
+    result = mapping(row, "id customer_id kind units price_cents stars_amount gateway_amount gateway_currency gateway_method provider status created_at paid_at cancelled_at last_error_code purchase target_id")
+    result["financial_status"] = row.status
+    if row.cancelled_at and row.status not in {"paid", "refunded"}:
+        result["status"] = "cancelled"
+    return result
 
 
 @router.get("/purchases")

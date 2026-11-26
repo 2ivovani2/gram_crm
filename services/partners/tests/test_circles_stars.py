@@ -86,7 +86,12 @@ async def test_stars_settle_each_purchase_once(app, kind, amount):
     await asyncio.gather(handle(payment("test-charge"), 7), handle(payment("new-charge"), 8))
 
     async with sessions() as session:
-        order = (await session.scalars(select(Order))).one()
+        orders = list(await session.scalars(select(Order)))
+        settled = [row for row in orders if row.status == "paid"]
+        assert len(settled) == 1
+        order = settled[0]
+        assert all(row.cancelled_at and row.status == "cancelled" and not row.provider_invoice_id
+                   for row in orders if row.id != order.id)
         assert (order.provider, order.stars_amount, order.price_cents, order.status) == ("telegram_stars", amount, None, "paid")
         assert order.checkout_query_id == "approved"
         assert order.last_error_code == "stars_payment_needs_review"
@@ -105,8 +110,8 @@ async def test_stars_settle_each_purchase_once(app, kind, amount):
 
     await handle(payment("test-charge", event="refunded_payment"), 9)
     async with sessions() as session:
-        assert await session.scalar(select(Order.status)) == "refunded"
-        assert await session.scalar(select(Order.last_error_code)) == "refund_access_review"
+        assert await session.scalar(select(Order.status).where(Order.id == order.id)) == "refunded"
+        assert await session.scalar(select(Order.last_error_code).where(Order.id == order.id)) == "refund_access_review"
 
 
 async def test_stars_reject_old_quote_and_support_opens_telegram_draft(app):
