@@ -216,7 +216,7 @@ async def test_sql_hotpath_measurements(app):
     clip, _, _, _ = await catalog(sessions)
     async with sessions() as session, session.begin():
         for actor in range(610, 615):
-            user = await customer(session, {"id": actor}, True, utcnow(), "", direct=True)
+            user = await customer(session, {"id": actor}, True, utcnow(), "", keyring=keys, direct=True)
             user.views = 5
             if actor == 614:
                 session.add(ClipAccess(customer_id=user.id, clip_id=clip))

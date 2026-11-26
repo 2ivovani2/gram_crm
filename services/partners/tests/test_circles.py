@@ -286,7 +286,7 @@ async def test_scheduled_reminders_follow_moscow_slots(app, monkeypatch):
     async with sessions() as session, session.begin():
         session.add(NoticeConfig(id=1, enabled=True, interval_hours=4, message="Загляни в кружочки"))
         user = await circles_bot.customer(session, {"id": 301}, settings.payment_environment == "test",
-                                          day - timedelta(hours=5), "", direct=True)
+                                          day - timedelta(hours=5), "", keyring=keyring, direct=True)
         assert user.opted_in and user.idle_due == user.last_activity_at + timedelta(minutes=2)
         user.idle_due = None
         assert user.daily_due == day
@@ -548,7 +548,7 @@ async def test_reactivation_skips_recent_activity_blocked_chats_and_duplicates(a
     async with sessions() as session, session.begin():
         session.add(NoticeConfig(id=1, enabled=True, interval_hours=3, message="Вернись"))
         for ident, hours, blocked in ((301, 4, False), (302, 2, False), (303, 4, True)):
-            user = await circles_bot.customer(session, {"id": ident}, True, slot - timedelta(hours=hours), "", direct=True)
+            user = await circles_bot.customer(session, {"id": ident}, True, slot - timedelta(hours=hours), "", keyring=keyring, direct=True)
             user.delivery_blocked, user.idle_due = blocked, None
             user.daily_due = slot.replace(hour=14)
     assert await circles_notices.tick(sessions, settings, keyring)
@@ -614,7 +614,7 @@ async def test_active_screen_removes_replaced_messages_and_preserves_access(app,
 
     async def legacy_screen(actor, state):
         async with sessions() as session, session.begin():
-            user = await circles_bot.customer(session, {"id": actor}, True, utcnow(), "", direct=True)
+            user = await circles_bot.customer(session, {"id": actor}, True, utcnow(), "", keyring=keyring, direct=True)
             user.screen = {key: value for key, value in state.items() if key != "reply_keyboard_removed"}
             user.screen = {**user.screen, "kind": "welcome"}
 

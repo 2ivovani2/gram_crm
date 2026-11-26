@@ -116,6 +116,72 @@ async def test_referrer_is_first_start_only_and_no_extra_trials(app):
         assert (await session.get(Customer, buyer)).trial_remaining == 2
 
 
+async def joined_notices(sessions, keys):
+    import json
+    async with sessions() as session:
+        rows = list(await session.scalars(select(Outbox).where(Outbox.chat_id == 301).order_by(Outbox.id)))
+        return [(row, payload) for row in rows
+                if "У вас новый реферал" in (payload := json.loads(keys.decrypt(row.payload_ciphertext))).get("text", "")]
+
+
+async def test_join_notification_once_for_concurrent_and_repeated_starts(app):
+    sessions, settings, keys, owner, _, _ = await setup(app)
+    assert len(await joined_notices(sessions, keys)) == 1
+    await asyncio.gather(*(tap(sessions, settings, keys, 303, text=f"/start ref_{owner}") for _ in range(2)))
+    await tap(sessions, settings, keys, 303, text=f"/start ref_{owner}")
+    notices = await joined_notices(sessions, keys)
+    assert len(notices) == 2
+    payload = notices[-1][1]
+    assert payload["parse_mode"] == "HTML" and "<tg-emoji" in payload["text"] and "<b>65%</b>" in payload["text"]
+    assert "303" not in payload["text"] and "reader" not in payload["text"]
+    assert payload["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "circles:referrals"
+
+
+@pytest.mark.parametrize("case", ["existing", "self", "invalid", "other_realm", "disabled", "opted_out", "blocked"])
+async def test_join_notification_only_for_eligible_new_referrals(app, case):
+    sessions, settings, keys, owner, _, _ = await setup(app)
+    actor, referral = (301 if case == "self" else 303), owner
+    if case == "existing":
+        await tap(sessions, settings, keys, actor)
+    if case == "invalid":
+        referral = 999999
+    async with sessions() as session, session.begin():
+        inviter = await session.get(Customer, owner)
+        if case == "other_realm":
+            inviter.is_test = False
+        if case == "opted_out":
+            inviter.opted_in = False
+        if case == "blocked":
+            inviter.delivery_blocked = True
+    if case == "disabled":
+        settings.circles_referrals_enabled = False
+    await tap(sessions, settings, keys, actor, text=f"/start ref_{referral}")
+    assert len(await joined_notices(sessions, keys)) == 1
+
+
+async def test_join_notice_and_referral_roll_back_together(app):
+    from gramly_partners.circles_bot import customer
+    sessions, settings, keys, owner, _, _ = await setup(app)
+    with pytest.raises(RuntimeError, match="rollback"):
+        async with sessions() as session, session.begin():
+            await customer(session, {"id": 303}, True, utcnow(), f"ref_{owner}", keyring=keys, direct=True)
+            raise RuntimeError("rollback")
+    assert len(await joined_notices(sessions, keys)) == 1
+    async with sessions() as session:
+        assert await session.scalar(select(Customer.id).where(Customer.telegram_id == 303)) is None
+    await tap(sessions, settings, keys, 303, text=f"/start ref_{owner}")
+    assert len(await joined_notices(sessions, keys)) == 2
+
+
+async def test_join_notice_waits_for_inviter_start_in_current_bot(app):
+    from test_interface_transport import move
+    sessions, settings, keys, owner, _, _ = await setup(app)
+    move(sessions, settings)
+    await tap(sessions, settings, keys, 303, text=f"/start ref_{owner}")
+    rows = [(r, p) for r, p in await joined_notices(sessions, keys) if r.interface_bot_id == settings.interface_bot_id]
+    assert len(rows) == 1 and rows[0][0].status == "waiting_start"
+
+
 async def test_duplicate_fulfillment_creates_one_obligation(app):
     sessions, settings, keys, owner, buyer, pack = await setup(app)
     ident = await sale(sessions, settings, keys, buyer, pack)

@@ -85,7 +85,7 @@ def visible():
     return (Clip.published_at.is_not(None), Clip.archived_at.is_(None), Author.published.is_(True))
 
 
-async def customer(session, actor, is_test, at, ref, *, direct=False, interval=4):
+async def customer(session, actor, is_test, at, ref, *, keyring, direct=False, interval=4):
     ident = actor["id"]
     inviter = None
     if ref.startswith("ref_") and (inviter_id := number(ref[4:])):
@@ -102,9 +102,15 @@ async def customer(session, actor, is_test, at, ref, *, direct=False, interval=4
     if created is not None:
         if inviter and transport and transport.circles_referrals_enabled:
             from .circles_referral_models import ReferralParticipant
-            from .circles_referrals import entry
+            from .circles_referrals import entry, notify
             session.add(ReferralParticipant(customer_id=user.id, inviter_id=inviter, is_test=is_test, joined_at=at))
             await entry(session, key=f"joined:{user.id}", is_test=is_test, kind="joined", customer_id=user.id, metrics={"invited": 1})
+            inviter_user = await session.get(Customer, inviter)
+            if inviter_user.opted_in and not inviter_user.delivery_blocked:
+                notify(session, transport, keyring, inviter_user, "У вас новый реферал",
+                    "По вашей ссылке зарегистрировался новый пользователь.\n\n"
+                    "С его подтверждённых покупок вам начисляется <b>65%</b>. "
+                    "Подробности — в реферальном разделе.")
         if transport is not None:
             from .circles_models import CustomerBotState
             session.add(CustomerBotState(customer_id=user.id, interface_bot_id=transport.interface_bot_id,
@@ -741,7 +747,8 @@ async def handle(session, settings, keyring, event, update):
     notice_config = await session.get(NoticeConfig, 1) if direct else None
     interval = (notice_config.interval_hours if notice_config else 4) if direct else None
     user = await customer(session, actor, settings.payment_environment == "test", event.created_at,
-                          argument.strip() if command == "/start" and not callback else "", direct=direct, interval=interval)
+                          argument.strip() if command == "/start" and not callback else "", keyring=keyring,
+                          direct=direct, interval=interval)
     state = user.screen
     from .circles_referral_bot import input_route
     referral_input = await input_route(session, settings, keyring, user, message_text, callback, command)
