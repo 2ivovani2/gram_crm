@@ -305,3 +305,29 @@ async def test_paid_feed_can_open_trial_again_and_keep_it_permanently(app):
         assert access.access_kind == "permanent" and access.reaction == 1
         assert await session.scalar(select(func.count()).select_from(ClipAccess)) == 1
         assert await session.scalar(select(func.count()).select_from(Outbox).where(Outbox.method == "sendVideoNote")) == 2
+
+
+async def test_failed_trial_restores_allowance_even_after_concurrent_purchase(app):
+    sessions, settings, keys, clip, _ = await setup(app)
+    await tap(sessions, settings, keys, 301)
+    await tap(sessions, settings, keys, 301, "next")
+    async with sessions() as session, session.begin():
+        user = await session.scalar(select(Customer))
+        access = await session.get(ClipAccess, (user.id, clip))
+        access.access_kind = "permanent"
+        row = await session.get(Outbox, access.trial_outbox_id)
+        row.status = "dead"
+        await circles_trial.failed(session, row, keys)
+        await circles_trial.failed(session, row, keys)
+        assert user.trial_remaining == 1 and user.views == 0
+        assert access.access_kind == "permanent"
+
+
+async def test_rollout_old_flag_cannot_make_prepared_trial_permanent(app):
+    sessions, settings, keys, _, _ = await setup(app)
+    await tap(sessions, settings, keys, 301)
+    settings.circles_trial_enabled = False
+    await tap(sessions, settings, keys, 301, "next")
+    async with sessions() as session:
+        assert await session.scalar(select(Customer.trial_remaining)) == 1
+        assert await session.scalar(select(func.count()).select_from(ClipAccess)) == 0

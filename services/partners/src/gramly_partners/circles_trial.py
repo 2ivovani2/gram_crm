@@ -121,7 +121,7 @@ async def failed(session, row, keyring):
         return
     user = await session.get(Customer, ident, with_for_update=True)
     access = await session.get(ClipAccess, (ident, payload.get("circles_clip_id")))
-    if (user and access and access.access_kind == "trial" and access.trial_outbox_id == row.id
+    if (user and access and access.trial_outbox_id == row.id
             and not access.trial_delivered_at and not access.trial_restored):
         user.trial_remaining += 1
         access.trial_restored = True

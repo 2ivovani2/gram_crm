@@ -233,6 +233,13 @@ async def view(session, keyring, user, clip_id=None, *, author_id=None, direct=F
     if access is not None and access.access_kind == "trial":
         access = None
     settings = session.info.get("transport_settings")
+    if direct and settings and not settings.circles_trial_enabled and user.trial_remaining and not access:
+        from .circles_trial import rank_key
+        from .maintenance import ReportSnapshot
+        # Prepared ranking marks the rollout: an old flag must never create a permanent free grant.
+        if await session.get(ReportSnapshot, rank_key(user.is_test)):
+            send(session, keyring, user.telegram_id, "Пробный кружок временно недоступен. Попробуйте позже.")
+            return
     single_trial = bool(direct and settings and settings.circles_trial_enabled and user.trial_remaining and not access)
     if single_trial:
         if settings.circles_trial_paused:
