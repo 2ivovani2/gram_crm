@@ -107,11 +107,35 @@ class Clip(Base):
 
 class ClipAccess(Base):
     __tablename__ = "circles_clip_access"
-    __table_args__ = (CheckConstraint("reaction IN (-1,0,1)", name="circles_clip_access_reaction_check"), Index("circles_clip_access_reaction", "clip_id", "reaction"))
+    __table_args__ = (CheckConstraint("reaction IN (-1,0,1)", name="circles_clip_access_reaction_check"),
+                      CheckConstraint("access_kind IN ('permanent','trial')", name="circles_access_kind"),
+                      Index("circles_trial_pending", "customer_id", "trial_outbox_id", postgresql_where=text("access_kind = 'trial' AND trial_delivered_at IS NULL AND NOT trial_restored")), Index("circles_clip_access_reaction", "clip_id", "reaction"))
     customer_id: Mapped[int] = mapped_column(ForeignKey("circles_customer.id"), primary_key=True)
     clip_id: Mapped[int] = mapped_column(ForeignKey("circles_clip.id"), primary_key=True)
     accessed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     reaction: Mapped[int] = mapped_column(default=0)
+    access_kind: Mapped[str] = mapped_column(String(16), default="permanent", server_default="permanent")
+    trial_outbox_id: Mapped[int | None]
+    trial_offer_outbox_id: Mapped[int | None]
+    trial_message_id: Mapped[int | None] = mapped_column(BigInteger)
+    trial_delivered_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    trial_expires_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    trial_restored: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+
+
+class TrialRank(Base):
+    __tablename__ = "circles_trial_rank"
+    __table_args__ = (
+        Index("circles_trial_rank_top", "is_test", text("likes DESC"), "sort_order", "clip_id"),
+        Index("circles_trial_rank_author", "is_test", "author_id", text("likes DESC"), "sort_order", "clip_id"),
+        Index("circles_trial_rank_category", "is_test", "category", text("likes DESC"), "sort_order", "clip_id"),
+    )
+    is_test: Mapped[bool] = mapped_column(primary_key=True)
+    clip_id: Mapped[int] = mapped_column(primary_key=True)
+    author_id: Mapped[int]
+    category: Mapped[str] = mapped_column(String(8))
+    sort_order: Mapped[int]
+    likes: Mapped[int]
 
 
 class AuthorAccess(Base):

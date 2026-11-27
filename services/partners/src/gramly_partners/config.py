@@ -49,6 +49,8 @@ class Settings(GatewaySettings):
     circles_checkout_enabled: bool = False
     circles_stars_checkout_enabled: bool = False
     circles_random_enabled: bool = False
+    circles_trial_enabled: bool = False
+    circles_trial_paused: bool = False
     circles_analytics_enabled: bool = False
     circles_referrals_enabled: bool = False
     circles_referrals_started_at: datetime | None = None

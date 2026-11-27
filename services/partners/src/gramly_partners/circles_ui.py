@@ -59,7 +59,7 @@ ACTION_ICONS = {
     "profile": "profile", "feed": "feed", "tasks": "tasks", "task": "lock", "claim": "tasks",
     "shop": "shop", "purchases": "purchases", "reveals": "authors", "invite": "invite",
     "notices": "notice", "on": "notice", "off": "close", "close": "close", "support": "support",
-    "faq": "info", "rules": "info", "reminder": "open", "menu": "menu",
+    "faq": "info", "rules": "info", "reminder": "open", "menu": "menu", "trialbuy": "purchases",
     "random": "random", "spin": "random", "randomcancel": "close",
     "referrals": "invite", "refhistory": "purchases", "refpayments": "balance", "refwithdraw": "balance",
     "buy": "shop", "pay": "shop", "offer": "shop", "bought": "purchases", "skip": "next",

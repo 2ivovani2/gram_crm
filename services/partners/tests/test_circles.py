@@ -449,7 +449,7 @@ async def test_direct_store_trials_and_immutable_purchases(app):
         assert await session.scalar(select(func.count()).select_from(TaskClaim)) == 0
         messages = [json.loads(keyring.decrypt(row.payload_ciphertext)) for row in
                     await session.scalars(select(Outbox).where(Outbox.method == "sendMessage"))]
-        assert any("Бесплатных просмотров осталось: 2" in msg["text"] for msg in messages)
+        assert any("Пробных кружков осталось: 2" in msg["text"] for msg in messages)
         assert any("У вас закончились просмотры" in msg["text"] for msg in messages)
         assert all("PrivateContact" not in msg["text"] for msg in messages)
 

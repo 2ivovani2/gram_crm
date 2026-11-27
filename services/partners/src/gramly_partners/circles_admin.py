@@ -317,7 +317,7 @@ async def customer_detail(customer_id: int, admin: AdminDep, session: SessionDep
         query = select(Order).where(Order.customer_id == user.id).order_by(Order.created_at.desc(), Order.id)
         return list_result(await page_rows(session, query, page), page, order_json)
     query = (select(ClipAccess, Clip.title).join(Clip, Clip.id == ClipAccess.clip_id)
-             .where(ClipAccess.customer_id == user.id).order_by(ClipAccess.accessed_at.desc(), ClipAccess.clip_id)
+             .where(ClipAccess.customer_id == user.id, ClipAccess.access_kind == "permanent").order_by(ClipAccess.accessed_at.desc(), ClipAccess.clip_id)
              .offset((page - 1) * PAGE).limit(PAGE + 1))
     rows = (await session.execute(query)).all()
     return list_result(rows, page, lambda row: {"clip_id": row[0].clip_id, "title": row[1],

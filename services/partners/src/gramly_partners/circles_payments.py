@@ -74,7 +74,7 @@ async def fulfill(session, keyring, user, order, paid, provider_invoice_id, *, s
     if order.purchase:
         await session.execute(insert(ClipAccess).values([
             {"customer_id": user.id, "clip_id": item["id"]} for item in order.purchase["clips"]
-        ]).on_conflict_do_nothing())
+        ]).on_conflict_do_update(index_elements=[ClipAccess.customer_id, ClipAccess.clip_id], set_={"access_kind": "permanent"}))
         if order.kind == "author":
             await session.execute(insert(AuthorAccess).values(customer_id=user.id, author_id=order.target_id)
                                   .on_conflict_do_nothing())

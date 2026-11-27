@@ -30,6 +30,8 @@ type Data = {
   activation?:Funnel[]; checkout?:Funnel[]; method_shown?:Record<string,number>;
   by_provider?:{provider:string;orders:number}[]; by_product?:{kind:string;orders:number}[];
   payment_breakdown?:PaymentBreakdown[];
+  trial_ranking?:{source_at:string;age_seconds:number}|null;
+  trial_conversion?:{hours:number;cohort:number;funnel:Funnel[];revenue_per_new:Record<string,string|null>;refunded_orders:number;blocked_users:number}[];
   cohorts?:Cohort[]; totals?:Record<string,number>; clips?:Rank[]; authors?:Rank[]; categories?:Rank[];
   active_days_per_user?:number|null; deliveries_per_user?:number|null; random_users?:number; repeat_random_users?:number;
   values?:Record<string,number|null>; sample_sufficient?:boolean; sample_window_seconds?:number;
@@ -41,7 +43,8 @@ const screens = [{value:"overview",label:"Обзор"},{value:"activation",label
   {value:"content",label:"Удержание и контент"},{value:"quality",label:"Качество работы"},{value:"referrals",label:"Рефералы и финансы"}];
 const numbers = new Intl.NumberFormat("ru-RU",{maximumFractionDigits:2});
 const number = (value:number|null|undefined) => value == null ? "—" : numbers.format(value);
-const names:Record<string,string> = {new:"Новые пользователи",delivery:"Первый доставленный кружок",trial_exhausted:"Бесплатные просмотры использованы",
+const names:Record<string,string> = {new:"Новые пользователи",delivery:"Первый доставленный кружок",trial_exhausted:"Пробные кружки использованы",
+  trial_delivery:"Доставлен пробный кружок",trial_offer:"Доставлено предложение",trial_cta:"Нажали «Все кружки автора»",
   shop:"Открыли магазин",method:"Выбрали способ",invoice:"Создан счёт",paid:"Подтверждена оплата",stars:"Telegram Stars",crypto:"Crypto Pay",sbp:"СБП",
   card:"Карта РФ",stripe:"Stripe",cashcrypto:"Криптовалюта",cispay:"cisPay",bigpay:"BigPay24",hosted:"Касса ещё не выбрана",
   telegram_stars:"Telegram Stars",crypto_pay:"Crypto Pay",views:"Просмотры",clip:"Кружок",author:"Комплект автора"};
@@ -129,11 +132,11 @@ function Trend({rows}:{rows:Point[]}) {
           <YAxis allowDecimals={false} width={40} tickLine={false} axisLine={false}/>
           <Tooltip labelFormatter={value=>String(value)} contentStyle={{borderRadius:12,borderColor:"var(--control-line)"}}/>
           <Bar dataKey="delivery" name="Доставлено кружков" fill="var(--circles-chart-primary)" radius={[4,4,0,0]} isAnimationActive={false}/>
-          <Bar dataKey="trial" name="Бесплатных открытий" fill="var(--circles-chart-secondary)" radius={[4,4,0,0]} isAnimationActive={false}/>
+          <Bar dataKey="trial" name="Пробных кружков" fill="var(--circles-chart-secondary)" radius={[4,4,0,0]} isAnimationActive={false}/>
         </BarChart>
       </ChartContainer>
       <details className="circles-chart-table"><summary>Данные графика таблицей</summary><div className="circles-table-scroll" tabIndex={0}>
-        <table><caption>Доставки и бесплатные открытия</caption><thead><tr><th>Дата</th><th>Доставлено</th><th>Бесплатные открытия</th></tr></thead>
+        <table><caption>Доставки и пробные кружки</caption><thead><tr><th>Дата</th><th>Доставлено</th><th>Пробные кружки</th></tr></thead>
           <tbody>{rows.map(row=><tr key={row.date}><th scope="row">{row.date}</th><td>{number(row.delivery||0)}</td><td>{number(row.trial||0)}</td></tr>)}</tbody></table>
       </div></details>
     </>}
@@ -228,7 +231,7 @@ export default function CirclesAnalytics({isTest}:{isTest:boolean}) {
         <AdminMetricCard label="Новые пользователи" value={number(data.new)} detail={difference(data.new,data.previous?.new)} tone="brand"/>
         <AdminMetricCard label="Активные пользователи" value={number(data.active)} detail={difference(data.active,data.previous?.active)}/>
         <AdminMetricCard label="Первый кружок доставлен" value={number(data.first_delivery)} detail="Успешный ответ Telegram"/>
-        <AdminMetricCard label="Бесплатные открытия" value={number(data.trial_views)} detail="Без случайного кружка"/>
+        <AdminMetricCard label="Пробные кружки" value={number(data.trial_views)} detail="Без случайного кружка"/>
         <AdminMetricCard label="Оплатили впервые" value={money?number(data.first_payers):"—"} detail={money?"Подтверждённые платежи":"Идёт сверка финансовой истории"}/>
         <AdminMetricCard label="Оплатили повторно" value={money?number(data.repeat_payers):"—"} detail="Пользователи с повторной оплатой в периоде"/>
         {[1,7,30].map(n=><AdminMetricCard key={n} label={`Возвращаемость D${n}`} value={ratio(data.retention?.[`d${n}`])}
@@ -244,6 +247,16 @@ export default function CirclesAnalytics({isTest}:{isTest:boolean}) {
     </>}
     {data&&section==="activation"&&<>
       <PaymentReport rows={data.payment_breakdown} reliable={money}/>
+      <p className="muted">Рейтинг для пробного кружка: {data.trial_ranking?`срез ${date(data.trial_ranking.source_at)} · возраст ${number(Math.round(data.trial_ranking.age_seconds/60))} мин`:"полный срез ещё не готов"}.</p>
+      <div className="circles-insight-columns">{data.trial_conversion?.map(row=><FunnelCard key={row.hours}
+        title={`Пробный кружок → покупка · ${row.hours===24?"24 часа":"7 дней"}`}
+        rows={row.funnel} reliable={ratesReliable&&money&&row.cohort>0}
+        detail="Только новые пользователи с новой политикой и полным окном наблюдения. Ступени последовательные; пропуски сбора ограничивают достоверность."/>)}</div>
+      {data.trial_conversion?.map(row=><AdminSectionPanel key={row.hours} title={`Результат когорты · ${row.hours===24?"24 часа":"7 дней"}`}
+        description="Оплаченный номинал за вычетом полных возвратов на нового пользователя. Валюты раздельно; комиссии и причинный эффект не оценены. Незрелые когорты не включены.">
+        <div className="circles-money-grid">{[["RUB","rub_cents",100],["USD","usd_cents",100],["Stars","stars",1]].map(([label,key,scale])=><div key={String(key)}><span>{label} / нового пользователя</span><strong>{ratesReliable&&money&&row.revenue_per_new[String(key)]!=null?number(Number(row.revenue_per_new[String(key)])/Number(scale)):"—"}</strong></div>)}
+          <div><span>Возвратов / блокировок бота</span><strong>{ratesReliable&&money&&row.cohort?`${number(row.refunded_orders)} / ${number(row.blocked_users)}`:"—"}</strong></div></div>
+      </AdminSectionPanel>)}
       <div className="circles-insight-columns"><FunnelCard title="Первые 24 часа" rows={data.activation||[]} reliable={ratesReliable} detail="Только наблюдаемые новые пользователи, для которых завершились первые сутки."/>
         <FunnelCard title="От магазина до оплаты" rows={data.checkout||[]} reliable={ratesReliable&&money} detail="Окно 7 дней после первого открытия магазина; незрелые пользователи исключены."/></div>
       <AdminSectionPanel title="Способы и типы покупки" description="СБП означает показ условий. Внешний переход и банковскую оплату бот не подтверждает.">

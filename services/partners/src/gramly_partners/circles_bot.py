@@ -2,7 +2,7 @@
 from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from html import escape
-from json import dumps
+from json import dumps, loads
 from re import compile as regex
 from uuid import uuid4
 from zoneinfo import ZoneInfo
@@ -94,7 +94,8 @@ async def customer(session, actor, is_test, at, ref, *, keyring, direct=False, i
     transport = session.info.get("transport_settings")
     created = await session.scalar(insert(Customer).values(telegram_id=ident, is_test=is_test,
         interface_bot_id=transport.interface_bot_id if transport else None,
-        inviter_id=inviter, last_activity_at=at, opted_in=direct, trial_remaining=2 if direct else 0,
+        inviter_id=inviter, last_activity_at=at, opted_in=direct,
+        trial_remaining=(1 if transport and transport.circles_trial_enabled else 2) if direct else 0,
         screen={"reply_keyboard_removed": True}).on_conflict_do_nothing(
         index_elements=[Customer.telegram_id, Customer.is_test]).returning(Customer.id))
     user = (await session.scalars(select(Customer).where(Customer.telegram_id == ident,
@@ -117,6 +118,8 @@ async def customer(session, actor, is_test, at, ref, *, keyring, direct=False, i
                                          started_at=at, snapshot={}))
         from .circles_analytics import stage
         stage(session, user, "new", at=at)
+        if direct and transport and transport.circles_trial_enabled:
+            stage(session, user, "trial_policy", at=at)
     settings = session.info.get("transport_settings")
     if settings is not None:
         from .interface_transport import activate
@@ -227,6 +230,27 @@ def pager(route, page, count):
 
 async def view(session, keyring, user, clip_id=None, *, author_id=None, direct=False, stars=False, after_id=None):
     access = await session.get(ClipAccess, (user.id, clip_id)) if clip_id else None
+    if access is not None and access.access_kind == "trial":
+        access = None
+    settings = session.info.get("transport_settings")
+    single_trial = bool(direct and settings and settings.circles_trial_enabled and user.trial_remaining and not access)
+    if single_trial:
+        if settings.circles_trial_paused:
+            send(session, keyring, user.telegram_id, "Пробный кружок временно недоступен. Попробуйте позже.")
+            return
+        from .circles_trial import best_clip
+        active_trial = await session.scalar(select(Outbox.id).join(ClipAccess, ClipAccess.trial_outbox_id == Outbox.id).where(
+            ClipAccess.customer_id == user.id, ClipAccess.access_kind == "trial",
+            ClipAccess.trial_delivered_at.is_(None), ClipAccess.trial_restored.is_(False), Outbox.status.in_(("pending", "processing", "unknown"))).limit(1))
+        if active_trial:
+            return
+        target = await session.get(Clip, clip_id) if clip_id else None
+        selected = await best_clip(session, user, author_id or (target.author_id if target else None))
+        if selected is None:
+            send(session, keyring, user.telegram_id, "Пробный кружок пока недоступен. Попробуйте позже или выберите другую анкету.",
+                 [[("Другие анкеты", "authors:0")]])
+            return
+        clip_id = selected.id
     query = select(Clip).join(Author)
     if access is None:
         query = query.where(*visible())
@@ -261,18 +285,26 @@ async def view(session, keyring, user, clip_id=None, *, author_id=None, direct=F
             user.views -= 1
         else:
             await shop(session, keyring, user, "views",
-                       note="У вас закончились просмотры. Приобретите ещё, чтобы продолжить.", direct=direct, stars=stars)
+                       note="Пробный кружок использован. У вас закончились просмотры. Приобретите ещё, чтобы продолжить.", direct=direct, stars=stars)
             return
         user.qualified_at = user.qualified_at or utcnow()
-        access = ClipAccess(customer_id=user.id, clip_id=clip.id)
-        session.add(access)
+        access = await session.get(ClipAccess, (user.id, clip.id))
+        if access is None:
+            access = ClipAccess(customer_id=user.id, clip_id=clip.id)
+            session.add(access)
+        access.access_kind = "trial" if single_trial else "permanent"
+        if single_trial:
+            access.trial_restored = False
         await session.flush()
     from .circles_analytics import stage
     stage(session, user, "view", clip_id=clip.id, author_id=clip.author_id)
     enqueue_screen(session, keyring, user.telegram_id, "sendVideoNote", {
         "chat_id": user.telegram_id, "circles_clip_id": clip.id, "customer_id": user.id,
-        "reply_markup": await clip_markup(session, user, clip, access.reaction, direct=direct),
+        "reply_markup": {"inline_keyboard": []} if single_trial else await clip_markup(session, user, clip, access.reaction, direct=direct),
     })
+    if single_trial:
+        await session.flush()
+        access.trial_outbox_id = session.info["circles_screen"]["row"].id
 
 
 async def clip_markup(session, user, clip, reaction, *, direct=False):
@@ -363,6 +395,8 @@ async def show_offer(session, keyring, user, kind, ident, *, note="", page=0, st
         return
     rows = [[("Анкета автора", f"author:{author.id}"), ("Следующий кружок", f"skip:{clip.id}")]] if clip else []
     access = clip and await session.get(ClipAccess, (user.id, ident))
+    if access and access.access_kind == "trial":
+        access = None
     if clip and (await paid_target(session, user, "clip", ident) or (
             access and await paid_target(session, user, "author", author.id))):
         if author.resale_allowed and author.telegram_username:
@@ -472,7 +506,8 @@ async def buy_direct(session, settings, keyring, user, kind, ident, ticket, *, r
         return
     price, purchase = offer
     covered = await session.scalar(select(func.count()).select_from(ClipAccess).where(
-        ClipAccess.customer_id == user.id, ClipAccess.clip_id.in_([item["id"] for item in purchase["clips"]])))
+        ClipAccess.customer_id == user.id, ClipAccess.access_kind == "permanent",
+        ClipAccess.clip_id.in_([item["id"] for item in purchase["clips"]])))
     owned = covered == len(purchase["clips"])
     prior = await paid_target(session, user, kind, ident)
     if (prior and (kind == "clip" or owned)) or (kind == "clip" and owned and
@@ -521,7 +556,7 @@ async def author_screen(session, keyring, user, author_id, *, reveal=False, page
         if access and photo_id and len(author.profile) > 380:
             rows.append([("Полное описание", f"profiletext:{author.id}")])
         opened = set(await session.scalars(select(ClipAccess.clip_id).join(Clip).where(
-            ClipAccess.customer_id == user.id, Clip.author_id == author.id))) if paid else set()
+            ClipAccess.customer_id == user.id, ClipAccess.access_kind == "permanent", Clip.author_id == author.id))) if paid else set()
         if offer := await sale_offer(session, "author", author.id, stars=bool(author.stars_price),
                                      rubles=not author.stars_price and not author.price_cents):
             if not paid or any(clip["id"] not in opened for clip in offer[1]["clips"]):
@@ -579,7 +614,8 @@ async def task_progress(session, user, task):
     if task.kind == "streak":
         return user.streak
     if task.kind == "clips":
-        return await session.scalar(select(func.count()).select_from(ClipAccess).where(ClipAccess.customer_id == user.id))
+        return await session.scalar(select(func.count()).select_from(ClipAccess).where(
+            ClipAccess.customer_id == user.id, ClipAccess.access_kind == "permanent"))
     return await session.scalar(select(func.count()).select_from(Customer).where(
         Customer.inviter_id == user.id, Customer.qualified_at.is_not(None)))
 
@@ -661,7 +697,7 @@ async def list_screen(session, keyring, user, action, page):
     query = {
         "reveals": select(Author).join(AuthorAccess).where(AuthorAccess.customer_id == user.id)
                                 .order_by(Author.id.desc()),
-        "history": select(Clip).join(ClipAccess).where(ClipAccess.customer_id == user.id)
+        "history": select(Clip).join(ClipAccess).where(ClipAccess.customer_id == user.id, ClipAccess.access_kind == "permanent")
                                .order_by(ClipAccess.accessed_at.desc(), Clip.id.desc()),
         "purchases": select(Order).where(Order.customer_id == user.id).order_by(Order.created_at.desc(), Order.id),
         "tasks": select(Task).where(Task.published).order_by(Task.id),
@@ -883,6 +919,10 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
                    author_id=value if action == "more" else None, direct=direct, stars=stars, after_id=value if action == "skip" else None)
     elif action in {"author", "reveal"} and value:
         await author_screen(session, keyring, user, value, reveal=action == "reveal", direct=direct, stars=stars)
+    elif action == "trialbuy" and value:
+        from .circles_analytics import stage
+        stage(session, user, "trial_cta", author_id=value)
+        await show_offer(session, keyring, user, "author", value)
     elif action in {"like", "dislike"} and value:
         access = await session.get(ClipAccess, (user.id, value))
         clip = await session.scalar(select(Clip).join(Author).where(Clip.id == value, *visible()))
@@ -894,9 +934,20 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
             await session.flush()
             if callback_message_id:
                 buttons = await clip_markup(session, user, clip, access.reaction, direct=direct)
+                if saved := user.screen.get("trial_offer_markup"):
+                    saved = loads(dumps(saved))
+                    saved["inline_keyboard"][-2] = buttons["inline_keyboard"][0]
+                    for row in saved["inline_keyboard"]:
+                        for button in row:
+                            if "callback_data" in button:
+                                button["callback_data"] = button["callback_data"].partition("~")[0]
+                    buttons = saved
+                if version:
+                    version_markup(buttons, version)
+                if user.screen.get("trial_offer_markup"):
+                    user.screen = {**user.screen, "trial_offer_markup": buttons}
                 enqueue(session, keyring, None, user.telegram_id, "editMessageReplyMarkup", {
-                    "chat_id": user.telegram_id, "message_id": callback_message_id,
-                    "reply_markup": version_markup(buttons, version) if version else buttons,
+                    "chat_id": user.telegram_id, "message_id": callback_message_id, "reply_markup": buttons,
                 })
     elif action in {"feed", "filter", "alt_feed"}:
         from .circles_models import Category
@@ -940,7 +991,7 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
                  f"Награда: {task.reward} {KINDS[task.reward_kind]}" + (" · получена" if done else ""),
                  [[("Задания", "tasks:0")]])
     elif direct and action == "profile":
-        remaining = f"Бесплатных просмотров осталось: {user.trial_remaining}" if user.trial_remaining else "История и покупки"
+        remaining = f"Пробных кружков осталось: {user.trial_remaining}" if user.trial_remaining else "Пробный доступ использован. История и покупки"
         remaining += f"\nМои просмотры: <b>{user.views}</b>"
         if user.reveals:
             remaining += f"\nРанее выдано раскрытий: {user.reveals}."
@@ -973,7 +1024,9 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
         details = ("Просмотр нового кружка стоит один просмотр. Полная анкета стоит одно раскрытие. "
                    "Повторный доступ бесплатный. Просмотры и раскрытия можно получить в магазине или за задания.")
         if direct:
-            details = ("Первые два новых кружка бесплатны для новых пользователей. Новые кружки открываются за просмотры из магазина. "
+            details = ("Для знакомства доступен пробный кружок. Остаток указан в профиле. "
+                       "Новый пробный доступ не сохраняется в «Мои кружки»; видео удаляется через минуту или при уходе с экрана. "
+                       "Новые кружки открываются за просмотры из магазина. "
                        "Анкеты и повторные просмотры бесплатны. Контакт и комплект кружков можно купить отдельно.")
         if action == "rules":
             details += f"\n\n{legal_document_links()}"
@@ -992,7 +1045,7 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
             footer += f"\n\n{legal_document_links()}"
         viewing = "Первый просмотр списывает один просмотр, повторный бесплатный"
         if direct:
-            viewing = f"Бесплатных просмотров осталось: {user.trial_remaining}"
+            viewing = f"Пробных кружков осталось: {user.trial_remaining}. Пробное видео доступно минуту и не сохраняется в историю."
         greeting = f'Привет, <a href="tg://user?id={user.telegram_id}">{name}</a>!' if name else "Привет!"
         send(session, keyring, user.telegram_id,
              f"{emoji('welcome')} <b>{greeting} Я — бот «Кружочки»</b>\n\n"
@@ -1013,10 +1066,13 @@ async def list_bundle(session, keyring, user, order, page):
          rows)
 
 
-async def delivery_media(session, settings, chat_id, payload):
+async def delivery_media(session, settings, chat_id, payload, *, outbox_id=None):
     from .models import Media
 
     return await session.scalar(select(Media).join(Clip, Clip.media_id == Media.id).join(Author)
         .join(ClipAccess, ClipAccess.clip_id == Clip.id).join(Customer, Customer.id == ClipAccess.customer_id)
         .where(Clip.id == payload.get("circles_clip_id"), Customer.id == payload.get("customer_id"),
-            Customer.telegram_id == chat_id, Customer.is_test == (settings.payment_environment == "test")))
+            Customer.telegram_id == chat_id, Customer.is_test == (settings.payment_environment == "test"),
+            or_(ClipAccess.access_kind == "permanent", and_(ClipAccess.access_kind == "trial",
+                ClipAccess.trial_outbox_id == outbox_id if outbox_id is not None else False,
+                ClipAccess.trial_delivered_at.is_(None), ClipAccess.trial_restored.is_(False)))))

@@ -10,6 +10,7 @@ const snapshot=(section)=>({status:"ready",collected_at:now,source_at:now,covera
     previous:{new:100,active:180},retention:{d1:{numerator:50,denominator:100,percent:50}},
     series:[{date:"2026-11-19",delivery:50,trial:20},{date:"2026-11-20",delivery:70,trial:30}]}:
   section==="activation"?{activation:[{key:"new",users:100},{key:"delivery",users:70},{key:"trial_exhausted",users:50}],
+    trial_conversion:[{hours:24,cohort:100,funnel:[{key:"new",users:100},{key:"trial_delivery",users:70},{key:"trial_offer",users:65},{key:"trial_cta",users:30},{key:"invoice",users:25},{key:"paid",users:20}],revenue_per_new:{rub_cents:"150",usd_cents:"10",stars:"2"},refunded_orders:1,blocked_users:2}],
     checkout:[{key:"shop",users:50},{key:"method",users:40},{key:"invoice",users:30},{key:"paid",users:20}],method_shown:{stars:30,crypto:20,sbp:10},by_provider:[],by_product:[]}:
   section==="content"?{catalogue,reactions,cohorts:[{date:"2026-11-10",users:10,d1:{numerator:5,denominator:10,percent:50},d7:null,d30:null}],
     totals:{spin:4,random_confirm:8,random_delivery:4,empty:2},clips:[{id:7,delivery:8,open:4,like:2}],authors:[],categories:[],random_users:3,repeat_random_users:1}:
@@ -56,6 +57,10 @@ for(const width of [390,430,1440])test(`analytics filters, truthful metrics and 
   const tabs=page.getByRole("group",{name:"Экран аналитики"});
   await tabs.getByRole("button",{name:"Активация и оплата",exact:true}).click();
   await expect(page.getByRole("heading",{name:"Первые 24 часа",exact:true})).toBeVisible();
+  await expect(page.getByRole("heading",{name:"Пробный кружок → покупка · 24 часа",exact:true})).toBeVisible();
+  await expect(page.getByText("Нажали «Все кружки автора»",{exact:true})).toBeVisible();
+  await page.screenshot({path:`output/circles-single-trial-20261127/activation-${width}.png`,fullPage:true});
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
   await tabs.getByRole("button",{name:"Удержание и контент",exact:true}).click();
   await expect(page.getByRole("heading",{name:"Возвращаемость по когортам"})).toBeVisible();
   const ratings=page.locator(".studio-panel").filter({has:page.getByRole("heading",{name:"Оценки кружков сейчас",exact:true})});

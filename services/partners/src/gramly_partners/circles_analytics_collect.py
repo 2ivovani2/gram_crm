@@ -3,6 +3,7 @@ import asyncio
 import logging
 from collections import Counter, defaultdict
 from datetime import datetime, time, timedelta
+from decimal import Decimal
 from time import monotonic
 from zoneinfo import ZoneInfo
 
@@ -60,7 +61,7 @@ async def catalogue_data(session):
         "categories": await session.scalar(select(func.count()).select_from(Category))}
 
 
-async def reaction_data(session, is_test):
+async def reaction_data(session, is_test, *, publish_trial=False):
     rows = (await session.execute(select(ClipAccess.clip_id, ClipAccess.reaction).join(Customer)
         .where(Customer.is_test == is_test, ClipAccess.reaction != 0).limit(50_001))).all()
     if len(rows) > 50_000:
@@ -68,6 +69,9 @@ async def reaction_data(session, is_test):
     counts = defaultdict(Counter)
     for clip, reaction in rows:
         counts[clip]["likes" if reaction == 1 else "dislikes"] += 1
+    if publish_trial:
+        from .circles_trial import publish_rank
+        await publish_rank(session, is_test, counts)
     top = sorted(counts, key=lambda clip: (-counts[clip]["likes"], -sum(counts[clip].values()), clip))[:20]
     labels = {clip: (title, author) for clip, title, author in (await session.execute(
         select(Clip.id, Clip.title, Author.name).join(Author).where(Clip.id.in_(top)))).all()} if top else {}
@@ -273,6 +277,53 @@ async def report_rows(session, query, budget):
     return rows
 
 
+def trial_conversion(people, finance, now):
+    """Mature observed policy cohorts only; missing behavior is not reconstructed."""
+    orders = defaultdict(list)
+    for row in finance:
+        if row.provider != "manual_sbp":
+            orders[row.customer_id].append(row)
+    result = []
+    for hours in (24, 168):
+        cohort = [p for p in people if p.first_seen and p.firsts.get("trial_policy")
+                  and p.first_seen + timedelta(hours=hours) <= now]
+        counts = Counter(new=len(cohort))
+        money = Counter()
+        refunds = blocks = 0
+        for person in cohort:
+            beginning, end = person.first_seen, person.first_seen + timedelta(hours=hours)
+            cursor = beginning
+            for kind in ("trial_delivery", "trial_offer", "trial_cta", "invoice", "paid"):
+                if kind == "invoice":
+                    dates = [r.created_at for r in orders[person.customer_id] if r.invoice_created]
+                elif kind == "paid":
+                    first_paid = min((r.paid_at for r in orders[person.customer_id]
+                                      if r.paid_at and payment_status(r) in {"paid", "refunded"}), default=None)
+                    dates = [first_paid] if first_paid else []
+                else:
+                    dates = [at] if (at := parse_time(person.firsts.get(kind))) else []
+                at = min((at for at in dates if cursor <= at < end), default=None)
+                if at is None:
+                    break
+                counts[kind] += 1
+                cursor = at
+            blocked = parse_time(person.firsts.get("blocked"))
+            blocks += bool(blocked and beginning <= blocked < end)
+            for row in orders[person.customer_id]:
+                if row.paid_at and beginning <= row.paid_at < end and payment_status(row) in {"paid", "refunded"}:
+                    if payment_status(row) == "refunded":
+                        refunds += 1
+                    else:
+                        money.update(usd_cents=row.usd_cents, rub_cents=row.rub_cents, stars=row.stars)
+        result.append({"hours": hours, "cohort": len(cohort),
+            "funnel": [{"key": kind, "users": counts[kind]} for kind in
+                       ("new", "trial_delivery", "trial_offer", "trial_cta", "invoice", "paid")],
+            "revenue_per_new": {kind: str(Decimal(money[kind]) / len(cohort)) if cohort else None
+                                for kind in ("rub_cents", "usd_cents", "stars")},
+            "refunded_orders": refunds, "blocked_users": blocks})
+    return result
+
+
 async def product_data(session, days, is_test, now):
     budget = [0]
     end_day = now.astimezone(MOSCOW).date() + timedelta(days=1)
@@ -379,8 +430,12 @@ async def product_data(session, days, is_test, now):
                      "active": len({r.customer_id for r in activity if r.day < start_day and r.counts.get("active")})},
         "series": [{"date": key, **dict(value)} for key, value in sorted(series.items())]}
     from .circles_payment_analytics import breakdown
+    from .circles_trial import rank_key
+    ranking = await session.get(ReportSnapshot, rank_key(is_test))
     return {"overview": overview, "activation": {"activation": activation, "checkout": funnel,
         "payment_breakdown": breakdown(finance, start, now),
+        "trial_conversion": trial_conversion(cohort_people, finance, now),
+        "trial_ranking": {"source_at": ranking.collected_at.isoformat(), "age_seconds": max(0, (now - ranking.collected_at).total_seconds())} if ranking else None,
         "method_shown": {m: totals["method_" + m] for m in ("stars", "crypto", "sbp", "card", "stripe", "cashcrypto")},
         "by_provider": [{"provider": provider, "orders": sum(r.provider == provider for r in paid)} for provider in ("telegram_stars", "crypto_pay", "cispay", "bigpay")],
         "by_product": [{"kind": kind, "orders": sum(r.kind == kind for r in paid)} for kind in ("views", "clip", "author")]},
@@ -531,8 +586,11 @@ async def collect(sessions, client, settings, *, now=None):
             try:
                 async with lock_session.begin():
                     await limits(lock_session)
-                    reactions = await reaction_data(lock_session, settings.payment_environment == "test")
-            except (DBAPIError, ValueError):
+                    reactions = await reaction_data(lock_session, settings.payment_environment == "test", publish_trial=True)
+            except (DBAPIError, TimeoutError):
+                logger.warning("circles_trial_ranking_deferred")
+                return False
+            except ValueError:
                 logger.warning("circles_analytics_reactions_unavailable")
             for is_test in (False, True):
                 from .circles_referral_analytics import period_report

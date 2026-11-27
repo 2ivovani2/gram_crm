@@ -26,6 +26,7 @@ BUFFER = Gauge("partners_circles_analytics_buffer_events", "Bounded behavior buf
 BOOT = uuid4().hex
 BOOT_AT = utcnow()
 KINDS = frozenset({"new", "active", "view", "open", "trial", "trial_exhausted", "delivery", "like", "dislike",
+                   "trial_policy", "trial_delivery", "trial_offer", "trial_cta", "blocked",
                    "shop", "method", "support", "author", "empty", "random_confirm", "spin", "random_delivery"})
 queue = deque()
 size = 0

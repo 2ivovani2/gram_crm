@@ -276,7 +276,7 @@ async def test_optional_catalogue_timeout_and_reaction_cap_preserve_other_fresh_
         return False
     async def slow_catalogue(session):
         await session.execute(text("SELECT pg_sleep(0.7)"))
-    async def capped(*_):
+    async def capped(*_, **kwargs):
         raise ValueError("analytics_reaction_working_set_limit")
     monkeypatch.setattr(worker, "hello_busy", healthy)
     monkeypatch.setattr(collector, "catalogue_data", slow_catalogue)

@@ -188,6 +188,9 @@ async def retry(sessions: async_sessionmaker[AsyncSession], model: Any, identifi
             row.due_at = utcnow() + timedelta(seconds=max(exc.retry_after, min(300, 2**row.attempts)) + random.random())
         else:
             row.status = "dead"
+        if model is Outbox and settings.circles_enabled:
+            from .circles_trial import failed
+            await failed(session, row, keyring)
         if model is InboxEvent and row.status == "dead":
             try:
                 session.info["owner_ui_request_id"] = (json.loads(keyring.decrypt(row.payload_ciphertext)).get("request_id")
@@ -392,7 +395,7 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
         if "circles_clip_id" in payload and bot is None:
             from .circles_bot import delivery_media
 
-            return await delivery_media(session, settings, chat_id, payload) if settings.circles_enabled else None
+            return await delivery_media(session, settings, chat_id, payload, outbox_id=identifier) if settings.circles_enabled else None
         from .buyer import media_for_delivery
 
         return await media_for_delivery(session, settings, bot, chat_id, payload)
@@ -557,6 +560,9 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
             if row.bot_id is not None or not settings.circles_enabled or user is None:
                 finish_outbox(row, keyring, "cancelled")
                 return
+            if screen.get("trial_offer") and user.screen.get("pending", {}).get("id") != identifier:
+                finish_outbox(row, keyring, "cancelled")
+                return
             row.method, screen_kind, screen_protected = prepare_screen(user.screen, payload, screen)
         keyboard_remove = payload.pop("_circles_keyboard_remove", None)
         if keyboard_remove is not None:
@@ -598,6 +604,9 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
         if method == "sendVideoNote":
             media = await allowed_media(session, bot, chat_id, payload)
             if media is None:
+                from .circles_trial import failed
+                row.status = "cancelled"
+                await failed(session, row, keyring)
                 finish_outbox(row, keyring, "cancelled")
                 return
     # Remote I/O owns only its lease, never a DB transaction or checked-out DB connection.
@@ -627,6 +636,9 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                 item = await receipt.scalar(select(Outbox).where(
                     Outbox.id == identifier, Outbox.lease_token == lease).with_for_update())
                 if item:
+                    from .circles_trial import failed
+                    item.status = "cancelled"
+                    await failed(receipt, item, keyring)
                     finish_outbox(item, keyring, "cancelled")
             return False
         return True
@@ -683,6 +695,9 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                             row = await receipt_session.scalar(select(Outbox).where(
                                 Outbox.id == identifier, Outbox.lease_token == lease).with_for_update())
                             if row:
+                                from .circles_trial import failed
+                                row.status = "cancelled"
+                                await failed(receipt_session, row, keyring)
                                 finish_outbox(row, keyring, "cancelled")
                         return
                     if bot is not None:
@@ -744,6 +759,14 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                 await session.execute(update(Customer).where(
                     Customer.id == notice["customer_id"], Customer.notice_revision == notice["revision"]
                 ).values(delivery_blocked=True, idle_due=None, daily_due=None))
+        if exc.code == "telegram_forbidden" and (screen or notice):
+            from .circles_analytics import stage
+            from .circles_models import Customer
+            async with sessions() as session, session.begin():
+                blocked = await session.get(Customer, (screen or notice)["customer_id"])
+                if blocked:
+                    session.info["circles_analytics_enabled"] = settings.circles_analytics_enabled
+                    stage(session, blocked, "blocked", key=f"blocked:{identifier}")
         if metadata:
             OWNER_RESPONSE.labels("failed").observe(max(0, (utcnow() - created_at).total_seconds()))
         if method == "sendVideoNote":
@@ -775,8 +798,13 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
         if screen is not None:
             user = await screen_customer(session, settings, chat_id, screen, lock=True)
             if user is not None:
-                await finish_screen(session, keyring, user, identifier, screen, message_id or payload["message_id"],
-                                    screen_kind, screen_protected)
+                session.info["circles_analytics_enabled"] = settings.circles_analytics_enabled
+                from .circles_trial import delivered
+                trial = screen_kind == "video" and await delivered(
+                    session, settings, keyring, user, payload.get("circles_clip_id"), identifier, message_id, screen)
+                if not trial:
+                    await finish_screen(session, keyring, user, identifier, screen, message_id or payload["message_id"],
+                                        screen_kind, screen_protected)
                 if screen_kind == "video":
                     from .circles_analytics import stage
                     session.info["circles_analytics_enabled"] = settings.circles_analytics_enabled
@@ -784,6 +812,11 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                     stage(session, user, "delivery", key=f"outbox:{identifier}", clip_id=clip_id)
                     if screen.get("random_operation"):
                         stage(session, user, "random_delivery", key=f"spin:{screen['random_operation']}", clip_id=clip_id)
+                if screen.get("trial_offer"):
+                    from .circles_analytics import stage
+                    session.info["circles_analytics_enabled"] = settings.circles_analytics_enabled
+                    stage(session, user, "trial_offer", key=f"trial-offer:{identifier}", clip_id=screen["trial_offer"])
+                    user.screen = {**user.screen, "trial_offer_markup": payload.get("reply_markup", {})}
         if keyboard_remove is not None:
             user = await screen_customer(session, settings, chat_id, keyboard_remove, lock=True)
             if user is not None:

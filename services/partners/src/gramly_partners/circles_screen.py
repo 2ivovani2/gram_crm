@@ -33,6 +33,9 @@ def enqueue_screen(session, keyring, chat_id, method, payload):
                 "started_at": session.info.get("owner_operation_started_at")}
     if request.get("random_operation"):
         metadata["random_operation"] = request["random_operation"]
+    for key in ("trial_offer", "trial_video_message_id"):
+        if key in request:
+            metadata[key] = request[key]
     row = Outbox(chat_id=chat_id, method=method,
                  payload_ciphertext=keyring.encrypt(json.dumps({**payload, "_circles_screen": metadata})))
     session.add(row)
@@ -66,9 +69,13 @@ def prepare_screen(state, payload, metadata):
 async def finish_screen(session, keyring, user, row_id, metadata, message_id, kind, protected):
     state = user.screen
     old_id = state.get("message_id")
-    if old_id and old_id != message_id:
+    if old_id and old_id != message_id and old_id != metadata.get("trial_video_message_id"):
         enqueue(session, keyring, None, user.telegram_id, "deleteMessage",
                 {"chat_id": user.telegram_id, "message_id": old_id, "_circles_cleanup": True})
+    if not metadata.get("trial_offer") and (trial_video := state.get("trial_video_message_id")):
+        enqueue(session, keyring, None, user.telegram_id, "deleteMessage",
+                {"chat_id": user.telegram_id, "message_id": trial_video, "_circles_cleanup": True})
+        state = {k: v for k, v in state.items() if k != "trial_video_message_id"}
 
     # Already queued screens may still carry cleanup for legacy reply buttons.
     inputs = [metadata.get("input_id")]
@@ -82,6 +89,8 @@ async def finish_screen(session, keyring, user, row_id, metadata, message_id, ki
                     {"chat_id": user.telegram_id, "message_id": input_id})
     state = {**state, "message_id": message_id, "kind": kind, "protected": protected,
              "version": metadata["version"], "pending": pending}
+    if not metadata.get("trial_offer"):
+        state.pop("trial_offer_markup", None)
     if metadata.get("inline_only") and not state.get("reply_keyboard_removed"):
         attempt = state.get("reply_keyboard_remove_id")
         status = await session.scalar(select(Outbox.status).where(Outbox.id == attempt)) if attempt else None
