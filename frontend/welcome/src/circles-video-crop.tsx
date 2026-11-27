@@ -40,9 +40,13 @@ export function CircleVideoCrop({file,value,onChange,disabled=false}:{file:File;
       change({...start.crop,x:width>1?clamp(start.crop.x-(event.clientX-start.x)/(size*(width-1))):0.5,
         y:height>1?clamp(start.crop.y-(event.clientY-start.y)/(size*(height-1))):0.5});
     }} onPointerUp={()=>{drag.current=null;}} onPointerCancel={()=>{drag.current=null;}}>
-      {url&&<video key={url} ref={video} src={url} muted playsInline preload="metadata" aria-label="Выбор области исходного видео"
+      {url&&<video key={url} ref={video} src={url} muted playsInline preload="auto" aria-label="Выбор области исходного видео"
         style={{width:`${width*100}%`,height:`${height*100}%`,left:`${-(width-1)*crop.x*100}%`,top:`${-(height-1)*crop.y*100}%`}}
-        onLoadedMetadata={event=>setDimensions([event.currentTarget.videoWidth,event.currentTarget.videoHeight])}
+        onLoadedMetadata={event=>{
+          const node=event.currentTarget;setDimensions([node.videoWidth,node.videoHeight]);
+          // Safari may load metadata without painting a frame until the first seek.
+          if(Number.isFinite(node.duration)&&node.duration>0)node.currentTime=Math.min(.1,node.duration/2);
+        }}
         onError={()=>setFailed(true)} onPlay={()=>setPlaying(true)} onPause={()=>setPlaying(false)} onEnded={()=>setPlaying(false)}/>}
       <div className="circles-crop-guide" aria-hidden="true"/>
     </div>

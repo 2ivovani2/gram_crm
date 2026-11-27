@@ -183,6 +183,7 @@ for(const width of [390,430,1440])test(`single upload chooses area and invalidat
   const editor=page.getByRole('dialog');
   await editor.getByLabel('Выбрать видео',{exact:true}).setInputFiles(new URL('./fixtures/circle-crop.mp4',import.meta.url).pathname);
   const zoom=editor.getByRole('slider',{name:/Масштаб/});await expect(zoom).toBeEnabled();await zoom.focus();await zoom.press('End');
+  await expect.poll(()=>editor.getByLabel('Выбор области исходного видео').evaluate(v=>v.readyState)).toBeGreaterThanOrEqual(2);
   await editor.getByRole('button',{name:'Загрузить и обработать',exact:true}).click();
   await expect(editor.getByText('Готово к проверке')).toBeVisible();expect(JSON.parse(paths[0])).toEqual({x:.5,y:.5,zoom:4});
   await zoom.focus();await zoom.press('Home');
