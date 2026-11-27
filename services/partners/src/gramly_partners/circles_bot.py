@@ -260,7 +260,8 @@ async def view(session, keyring, user, clip_id=None, *, author_id=None, direct=F
         query = query.where(Clip.id == clip_id)
     else:
         query = query.where(~select(ClipAccess.clip_id).where(
-            ClipAccess.clip_id == Clip.id, ClipAccess.customer_id == user.id).exists())
+            ClipAccess.clip_id == Clip.id, ClipAccess.customer_id == user.id,
+            ClipAccess.access_kind == "permanent").exists())
         if author_id is None and user.gender != "all":
             query = query.where(Author.gender == user.gender)
         if after_id and (previous := await session.get(Clip, after_id)):

@@ -284,3 +284,24 @@ async def test_navigation_removes_only_original_trial_message(app):
         assert any(p["message_id"]==77 for p in cleanups)
         assert all(p["message_id"]!=78 for p in cleanups)
         assert "trial_video_message_id" not in user.screen
+
+
+async def test_paid_feed_can_open_trial_again_and_keep_it_permanently(app):
+    sessions, settings, keys, clip, _ = await setup(app)
+    await tap(sessions, settings, keys, 301)
+    await tap(sessions, settings, keys, 301, "next")
+    async with sessions() as session, session.begin():
+        user = await session.scalar(select(Customer))
+        user.views, user.screen = 1, {"reply_keyboard_removed": True}
+        access = await session.get(ClipAccess, (user.id, clip))
+        access.trial_delivered_at, access.reaction = utcnow(), 1
+        row = await session.get(Outbox, access.trial_outbox_id)
+        row.status = "sent"
+    await tap(sessions, settings, keys, 301, "next")
+    async with sessions() as session:
+        user = await session.scalar(select(Customer))
+        access = await session.get(ClipAccess, (user.id, clip))
+        assert (user.views, user.trial_remaining) == (0, 0)
+        assert access.access_kind == "permanent" and access.reaction == 1
+        assert await session.scalar(select(func.count()).select_from(ClipAccess)) == 1
+        assert await session.scalar(select(func.count()).select_from(Outbox).where(Outbox.method == "sendVideoNote")) == 2
