@@ -160,3 +160,34 @@ for(const width of [390,430,1440])for(const theme of ['light','dark'])test(`bulk
   expect(await row.getByRole('button',{name:'Жирный',exact:true}).evaluate(node=>node.getBoundingClientRect().height)).toBeGreaterThanOrEqual(44);
   await page.screenshot({path:testInfo.outputPath(`bulk-${width}-${theme}.png`),fullPage:true});
 });
+
+test('manual crop survives reload, remains per file and reaches the upload request',async({page})=>{
+  const {readFileSync}=await import('node:fs');
+  const clip={name:'framing.mp4',mimeType:'video/mp4',buffer:readFileSync(new URL('./fixtures/circle-crop.mp4',import.meta.url))};
+  const crops=[];
+  await setup(page,{media:route=>{crops.push(new URL(route.request().url()).searchParams.get('crop'));return route.fulfill({json:{id:`crop-media-${crops.length}`}});},save:route=>route.fulfill({json:{id:100+crops.length}})});
+  await add(page,[clip,{...clip,name:'automatic.mp4'}]);await commonPrices(page);
+  const batch=panel(page);
+  await batch.getByRole('button',{name:'Выбрать область framing.mp4',exact:true}).click();
+  const zoom=batch.getByRole('slider',{name:/Масштаб/});await expect(zoom).toBeEnabled();await zoom.focus();await zoom.press('End');
+  await expect(batch.getByText('Выбрана область · 4.00×')).toBeVisible();
+  await page.reload();await expect(batch.getByText('Выбрана область · 4.00×')).toBeVisible();
+  await upload(page);await expect(batch.getByText('Сохранено 2 · исключено 0 · всего 2')).toBeVisible();
+  expect(crops.map(v=>v?JSON.parse(v):null)).toEqual([{x:.5,y:.5,zoom:4},null]);
+});
+
+for(const width of [390,430,1440])test(`single upload chooses area and invalidates prepared preview ${width}`,async({page},testInfo)=>{
+  await page.setViewportSize({width,height:932});const paths=[];
+  await setup(page,{media:route=>{paths.push(new URL(route.request().url()).searchParams.get('crop'));return route.fulfill({json:{id:'prepared-crop',preview_url:'/synthetic-preview.mp4',duration_seconds:1,size_bytes:2000}});}});
+  await page.getByRole('button',{name:'Добавить кружок',exact:true}).click();
+  const editor=page.getByRole('dialog');
+  await editor.getByLabel('Выбрать видео',{exact:true}).setInputFiles(new URL('./fixtures/circle-crop.mp4',import.meta.url).pathname);
+  const zoom=editor.getByRole('slider',{name:/Масштаб/});await expect(zoom).toBeEnabled();await zoom.focus();await zoom.press('End');
+  await editor.getByRole('button',{name:'Загрузить и обработать',exact:true}).click();
+  await expect(editor.getByText('Готово к проверке')).toBeVisible();expect(JSON.parse(paths[0])).toEqual({x:.5,y:.5,zoom:4});
+  await zoom.focus();await zoom.press('Home');
+  await expect(editor.getByRole('button',{name:'Загрузить и обработать',exact:true})).toBeVisible();
+  const rect=await editor.locator('.circles-crop-frame').boundingBox();expect(rect.width).toBeLessThanOrEqual(320.1);
+  expect(await editor.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBeTruthy();
+  await page.screenshot({path:testInfo.outputPath(`crop-${width}.png`)});
+});

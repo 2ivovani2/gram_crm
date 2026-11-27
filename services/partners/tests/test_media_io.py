@@ -3,6 +3,7 @@ import io
 import threading
 
 import pytest
+from fastapi import Request
 from sqlalchemy import func, select
 
 from gramly_partners import media
@@ -194,13 +195,15 @@ async def test_preview_iterator_close_and_unstarted_stream_background_cleanup(ap
         return {"Body": body}
     store.get_object = get_object
     async with app.state.sessions() as session:
-        response = await media.preview("media-preview-io", AdminIdentity("operator"), session, app.state.settings)
+        response = await media.preview("media-preview-io", AdminIdentity("operator"), session, app.state.settings,
+                                       Request({"type": "http", "method": "GET", "headers": []}))
         assert checked_out(app) == 0
         assert await anext(response.body_iterator) == b"test"
         await response.body_iterator.aclose()
         assert bodies[-1].closed
         await response.background()
         store.closed = False
-        response = await media.preview("media-preview-io", AdminIdentity("operator"), session, app.state.settings)
+        response = await media.preview("media-preview-io", AdminIdentity("operator"), session, app.state.settings,
+                                       Request({"type": "http", "method": "GET", "headers": []}))
         await response.background()
         assert bodies[-1].closed and store.closed

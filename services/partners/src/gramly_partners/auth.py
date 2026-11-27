@@ -167,7 +167,7 @@ def resource_permission(path: str, method: str) -> str | None:
             return "pricing.manage"
         return "content.edit" if method == "POST" else "content.view"
     if resource == "media":
-        return "content.view" if method == "GET" else "content.edit"
+        return "content.view" if method in {"GET", "HEAD"} else "content.edit"
     if resource in {"programs", "faq"}:
         return ("programs.manage" if resource == "programs" else "texts.manage")
     if resource == "settings":

@@ -20,7 +20,7 @@ from botocore.awsrequest import AWSRequest
 from botocore.config import Config
 from botocore.credentials import Credentials
 from fastapi import APIRouter, HTTPException, Request, UploadFile
-from fastapi.responses import StreamingResponse
+from fastapi.responses import Response, StreamingResponse
 from starlette.background import BackgroundTask
 
 from .auth import AdminDep, MutationAdminDep, SessionDep, SettingsDep
@@ -133,7 +133,7 @@ async def video_info(path: str) -> tuple[dict, float, dict]:
     code, stdout = await media_process(
         "ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
         "-format_whitelist", VIDEO_FORMATS, "-show_entries",
-        "format=format_name,duration:format_tags=major_brand:stream=codec_type,codec_name,width,height,pix_fmt:"
+        "format=format_name,duration:format_tags=major_brand:stream=codec_type,codec_name,width,height,pix_fmt,sample_aspect_ratio:"
         "stream_disposition=attached_pic",
         "-of", "json", path, timeout=10)
     try:
@@ -161,12 +161,27 @@ async def validate_video(path: str) -> None:
         raise HTTPException(422, "Нужен квадратный MP4/H.264 длительностью до 60 секунд")
 
 
-async def normalize_circle(source, output, size: int, limit: int) -> tuple[bool, float, bool]:
+def circle_crop(raw: str | None) -> dict | None:
+    if raw is None:
+        return None
+    try:
+        value = json.loads(raw) if len(raw) <= 128 else None
+        if (not isinstance(value, dict) or set(value) != {"x", "y", "zoom"}
+                or any(type(v) not in (int, float) or not isfinite(v) for v in value.values())
+                or not 0 <= value["x"] <= 1 or not 0 <= value["y"] <= 1
+                or not 1 <= value["zoom"] <= 4):
+            raise ValueError
+        return value
+    except (ValueError, TypeError):
+        raise HTTPException(422, "Выберите область видео заново: положение 0–100%, масштаб 1–4×") from None
+
+
+async def normalize_circle(source, output, size: int, limit: int, crop: dict | None = None) -> tuple[bool, float, bool]:
     video, duration, info = await video_info(source)
     compatible = all(s["codec_type"] == "video" or (s["codec_type"], s["codec_name"]) == ("audio", "aac")
                      for s in info["streams"])
     brand = info["format"].get("tags", {}).get("major_brand", "").lower()
-    if (size <= limit and video["width"] <= 640 and compatible and video.get("pix_fmt") == "yuv420p"
+    if (crop is None and size <= limit and video["width"] <= 640 and compatible and video.get("pix_fmt") == "yuv420p"
             and (brand.startswith(("isom", "mp4", "iso")) or brand == "avc1")
             and telegram_video(video, duration, info)):
         return False, duration, False
@@ -180,6 +195,13 @@ async def normalize_circle(source, output, size: int, limit: int) -> tuple[bool,
     index = info["streams"].index(video)
     filters = ("crop='min(iw,ih)':'min(iw,ih)',"
                "scale='min(640,trunc(iw/2)*2)':-2,setsar=1,fps=30")
+    if crop is not None:
+        # Browser and encoder must agree on geometry; anamorphic input needs a dedicated preview first.
+        if video.get("sample_aspect_ratio", "1:1") not in ("1:1", "0:1", "N/A"):
+            raise HTTPException(422, "Для выбора области сохраните исходное видео с квадратными пикселями")
+        filters = (f"crop='max(2,trunc(min(iw,ih)/{crop['zoom']}/2)*2)':ow:"
+                   f"'trunc((iw-ow)*{crop['x']}/2)*2':'trunc((ih-oh)*{crop['y']}/2)*2',"
+                   "scale='min(640,iw)':-2,setsar=1,fps=30")
     code, _ = await media_process(
         "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
         "-protocol_whitelist", "file,pipe", "-format_whitelist", VIDEO_FORMATS, "-threads", "2", "-i", source,
@@ -251,6 +273,9 @@ def input_limit(settings, kind):
 
 
 async def _upload(request, admin, session, settings, *, kind="video") -> dict:
+    crop = circle_crop(request.query_params.get("crop"))
+    if crop is not None and kind != "circle":
+        raise HTTPException(422, "Выбор области доступен только для кружков")
     limit = input_limit(settings, kind)
     # Bound chunked multipart input while Starlette spools files to disk.
     original_receive = request._receive
@@ -290,6 +315,8 @@ async def _upload(request, admin, session, settings, *, kind="video") -> dict:
             scope, body = f"admin:{admin.username}", {"sha256": content_hash}
             if kind != "video":
                 body["kind"] = kind
+            if crop is not None:
+                body["crop"] = crop
             key = request.headers.get("Idempotency-Key", "")
             if not 8 <= len(key) <= 128 or any(ord(c) < 32 for c in key):
                 raise HTTPException(422, "Требуется Idempotency-Key длиной 8–128 символов")
@@ -306,8 +333,8 @@ async def _upload(request, admin, session, settings, *, kind="video") -> dict:
                 metadata = {}
                 if kind == "circle":
                     output = temporary.enter_context(tempfile.NamedTemporaryFile(suffix=".mp4"))
-                    converted, duration, trimmed = await normalize_circle(
-                        handle.name, output.name, size, settings.media_max_bytes)
+                    args = (handle.name, output.name, size, settings.media_max_bytes)
+                    converted, duration, trimmed = await normalize_circle(*args, **({"crop": crop} if crop else {}))
                     if converted:
                         handle = output
                         size = os.path.getsize(output.name)
@@ -343,15 +370,36 @@ async def _upload(request, admin, session, settings, *, kind="video") -> dict:
                 raise HTTPException(503, "Не удалось сохранить файл. Повторите загрузку с тем же ключом") from None
 
 
-@router.get("/{media_id}")
-async def preview(media_id: str, admin: AdminDep, session: SessionDep, settings: SettingsDep):
+@router.api_route("/{media_id}", methods=["GET", "HEAD"])
+async def preview(media_id: str, admin: AdminDep, session: SessionDep, settings: SettingsDep, request: Request):
     row = await session.get(Media, media_id)
     if not row:
         raise HTTPException(404, "Файл не найден")
-    storage_key, content_type = row.storage_key, row.content_type
+    storage_key, content_type, size = row.storage_key, row.content_type, row.size_bytes
     await session.close()
+    headers = {"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff",
+               "Content-Disposition": "inline", "Accept-Ranges": "bytes", "Content-Length": str(size)}
+    if request.method == "HEAD":
+        return Response(media_type=content_type, headers=headers)
+    selected = None
+    value = request.headers.get("range", "").strip()
+    # Unsupported multi-ranges and unvalidated If-Range requests fall back to the full representation.
+    if value.lower().startswith("bytes=") and "," not in value and not request.headers.get("if-range"):
+        match = re.fullmatch(r"bytes=([0-9]*)-([0-9]*)", value, re.IGNORECASE) if len(value) <= 128 else None
+        if not match or not any(match.groups()):
+            return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{size}",
+                                                      "Content-Length": "0"})
+        first, last = match.groups()
+        start = int(first) if first else max(0, size - int(last))
+        end = min(int(last), size - 1) if first and last else size - 1
+        if start > end or start >= size or (not first and int(last) == 0):
+            return Response(status_code=416, headers={**headers, "Content-Range": f"bytes */{size}",
+                                                      "Content-Length": "0"})
+        selected = f"bytes={start}-{end}"
+        headers.update({"Content-Range": f"bytes {start}-{end}/{size}", "Content-Length": str(end - start + 1)})
     client = storage(settings)
-    get_task = asyncio.create_task(asyncio.to_thread(client.get_object, Bucket=settings.s3_bucket_name, Key=storage_key))
+    get_task = asyncio.create_task(asyncio.to_thread(client.get_object, Bucket=settings.s3_bucket_name,
+        Key=storage_key, **({"Range": selected} if selected else {})))
     try:
         result = await asyncio.shield(get_task)
     except BaseException as exc:
@@ -373,6 +421,10 @@ async def preview(media_id: str, admin: AdminDep, session: SessionDep, settings:
                 result["Body"].close()
             finally:
                 client.close()
+    if selected and (result.get("ContentRange") != headers["Content-Range"]
+                     or result.get("ContentLength") != int(headers["Content-Length"])):
+        close()
+        raise HTTPException(503, "Хранилище не подтвердило диапазон файла")
     async def chunks() -> AsyncIterator[bytes]:
         try:
             while True:
@@ -387,5 +439,5 @@ async def preview(media_id: str, admin: AdminDep, session: SessionDep, settings:
                 yield chunk
         finally:
             close()
-    return StreamingResponse(chunks(), media_type=content_type, background=BackgroundTask(close),
-        headers={"Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "Content-Disposition": "inline"})
+    return StreamingResponse(chunks(), media_type=content_type, status_code=206 if selected else 200,
+        background=BackgroundTask(close), headers=headers)

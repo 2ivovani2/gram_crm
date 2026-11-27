@@ -8,6 +8,7 @@ import {addBulkRows, applyBulkValues, BULK_FIELD_LABELS, BULK_PAGE_SIZE, BulkAut
   resumeBulkDraft, validateBulkCommon, validateBulkRow} from "./circles-bulk-model";
 import {closeBulkDraft, loadBulkDraft, saveBulkDraft} from "./circles-bulk-storage";
 import "./circles-bulk.css";
+import {CircleVideoCrop,circleUploadPath} from "./circles-video-crop";
 
 type Props={account?:string;initialAuthor?:BulkAuthor;canPrice:boolean;dirty:(value:boolean)=>void;
   retained:(value:boolean)=>void;done:()=>void};
@@ -36,6 +37,10 @@ export default function CirclesBulkUpload({account,initialAuthor,canPrice,dirty,
   const [storageError,setStorageError]=useState(""),[error,setError]=useState(""),[version,reload]=useState(0);
   const [page,setPage]=useState(1),[query,setQuery]=useState(""),[search,setSearch]=useState(""),[authorPage,setAuthorPage]=useState(1);
   const [fileError,setFileError]=useState("");
+  const [framing,setFraming]=useState<string|null>(null);
+  const framingPanel=useRef<HTMLElement>(null);
+  const [errorTarget,setErrorTarget]=useState<string|null>(null);
+  useEffect(()=>{if(framing){framingPanel.current?.focus();framingPanel.current?.scrollIntoView({block:"start"});}},[framing]);
   const [commonErrors,setCommonErrors]=useState<BulkErrors>({});
   const [exclude,setExclude]=useState<string|null>(null);
   const [confirmation,setConfirmation]=useState<"apply"|"upload"|"close"|null>(null);
@@ -83,10 +88,13 @@ export default function CirclesBulkUpload({account,initialAuthor,canPrice,dirty,
   function common<K extends keyof BulkDraft["common"]>(field:K,value:BulkDraft["common"][K]){
     setCommonErrors(errors=>({...errors,[field]:undefined}));change({...current.current,common:{...current.current.common,[field]:value}});
   }
-  function firstError(key?:string){requestAnimationFrame(()=>{
-    const region=key?panel.current?.querySelector(`[data-bulk-row="${CSS.escape(key)}"]`):panel.current;
-    region?.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus();
-  });}
+  function firstError(key?:string){setErrorTarget(key??"");}
+  useEffect(()=>{
+    if(errorTarget===null||busy||confirmation)return;
+    const region=errorTarget?panel.current?.querySelector(`[data-bulk-row="${CSS.escape(errorTarget)}"]`):panel.current;
+    const field=region?.querySelector<HTMLElement>('[aria-invalid="true"]');
+    if(field&&!field.matches(":disabled")){field.focus();setErrorTarget(null);}
+  },[errorTarget,busy,confirmation,page,draft]);
   async function addFiles(files:File[]){
     const invalid=files.filter(file=>!file.size||file.size>40*1024*1024);
     setFileError(invalid.map(file=>`${file.name}: ${file.size ? "больше 40 МБ" : "пустой файл"}.`).join(" "));
@@ -122,7 +130,7 @@ export default function CirclesBulkUpload({account,initialAuthor,canPrice,dirty,
         await checkpoint({...current.current,rows:current.current.rows.map(item=>item.uploadKey===key?row!:item)});
         if(!row.mediaId){
           const body=new FormData();body.append("file",row.file);
-          const media=await partnersApi<{id:string}>("/media?kind=circle",{method:"POST",body,signal:controller.signal,headers:{"Idempotency-Key":row.uploadKey}},true);
+          const media=await partnersApi<{id:string}>(circleUploadPath(row.crop),{method:"POST",body,signal:controller.signal,headers:{"Idempotency-Key":row.uploadKey}},true);
           row={...row,mediaId:media.id,status:"saving"};
           await checkpoint({...current.current,rows:current.current.rows.map(item=>item.uploadKey===key?row!:item)});
         }
@@ -204,6 +212,12 @@ export default function CirclesBulkUpload({account,initialAuthor,canPrice,dirty,
       {fileError&&<p className="circles-bulk-error" id="bulk-files-error" role="alert">{fileError} Эти файлы не добавлены; остальные приняты.</p>}
       <p>До 40 МБ на файл. Форматы и обработка видео прежние. По умолчанию — черновик; все три цены обязательны.</p>
       {error&&<ErrorNotice error={error}/>}
+      {draft.rows.filter(row=>row.uploadKey===framing).map(row=><section key={row.uploadKey} ref={framingPanel} tabIndex={-1} aria-label={`Область: ${row.file.name}`}>
+        <h4>{row.file.name}</h4>
+        <CircleVideoCrop file={row.file} value={row.crop} disabled={disabled||!!row.started}
+          onChange={crop=>changeRow(row.uploadKey,item=>({...item,crop}))}/>
+        <Button type="button" variant="outline" onClick={()=>setFraming(null)}>Закрыть настройку области</Button>
+      </section>)}
       {!!draft.rows.length&&<>
         <label className="circles-bulk-select"><input type="checkbox" disabled={disabled} checked={draft.rows.some(row=>!row.clipId&&!row.excluded)&&draft.rows.filter(row=>!row.clipId&&!row.excluded).every(row=>row.selected)}
           onChange={event=>change({...current.current,rows:current.current.rows.map(row=>row.clipId||row.excluded?row:{...row,selected:event.target.checked})})}/>Выбрать все незавершённые строки</label>
@@ -214,7 +228,9 @@ export default function CirclesBulkUpload({account,initialAuthor,canPrice,dirty,
               return <tr key={row.uploadKey} data-bulk-row={row.uploadKey}>
                 <td data-label="Выбор"><label className="circles-bulk-row-select"><input type="checkbox" aria-label={`Выбрать файл ${row.file.name}`} checked={row.selected} disabled={!!row.clipId||!!row.excluded||busy||!ready||!!storageError} onChange={event=>replace({...row,selected:event.target.checked})}/></label></td>
                 <td data-label="Исходный файл"><strong tabIndex={row.errors?.file?0:undefined} aria-invalid={!!row.errors?.file} aria-describedby={row.errors?.file?`${row.uploadKey}-file-error`:undefined}>{row.file.name}</strong><small>{(row.file.size/1024/1024).toFixed(1)} МБ</small>{row.errors?.file&&<p className="circles-bulk-error" id={`${row.uploadKey}-file-error`}>{row.errors.file}</p>}
-                  {!row.started&&!row.clipId&&<Button variant="ghost" type="button" disabled={!ready||!!storageError||persisting.current} aria-label={`Убрать файл ${row.file.name}`} onClick={()=>change({...current.current,rows:current.current.rows.filter(item=>item.uploadKey!==row.uploadKey)})}>Убрать</Button>}</td>
+                  {!row.started&&!row.clipId&&<><Button variant="outline" type="button" disabled={disabled} onClick={()=>setFraming(row.uploadKey)} aria-label={`Выбрать область ${row.file.name}`}>Выбрать область</Button>
+                  <Button variant="ghost" type="button" disabled={!ready||!!storageError||persisting.current} aria-label={`Убрать файл ${row.file.name}`} onClick={()=>change({...current.current,rows:current.current.rows.filter(item=>item.uploadKey!==row.uploadKey)})}>Убрать</Button></>}
+                  {row.crop&&<small>Выбрана область · {row.crop.zoom.toFixed(2)}×</small>}</td>
                 <BulkTitle row={row} index={index} disabled={locked} catalog={emojis.data??undefined} change={next=>{if(!locked)replace(next);}}/>
                 <td data-label="Автор">{authorSelect(row.author,`Автор кружка ${index+1}`,author=>replace({...row,author,errors:{...row.errors,author:undefined}}),locked,row.errors?.author,`${row.uploadKey}-author-error`)}</td>
                 {([['usd','Цена USD'],['stars','Цена Stars'],['rub','Цена ₽'],['order','Порядок']] as const).map(([field,label])=><td key={field} data-label={label}><label>{label} кружка {index+1}<input value={row[field]} maxLength={16} inputMode={field==='stars'||field==='order'?'numeric':'decimal'} disabled={locked}

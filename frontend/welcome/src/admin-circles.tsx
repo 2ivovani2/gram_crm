@@ -6,6 +6,7 @@ import { Confirm, Empty, ErrorNotice, Loading, useMutation, useResource } from "
 import { CircleEmoji, CircleSpan, CirclesRichField, richForm } from "./circles-rich-field";
 import "./admin-circles.css";
 import CirclesBulkUpload from "./circles-bulk-upload";
+import {CircleCrop, CircleVideoCrop, circleUploadPath} from "./circles-video-crop";
 const CirclesAnalytics = React.lazy(() => import("./circles-analytics"));
 const CirclesReferrals = React.lazy(() => import("./circles-referrals"));
 
@@ -306,6 +307,7 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
   const [photoReset, resetPhoto] = useState(0);
   const [media, setMedia] = useState(String(row?.media_id ?? ""));
   const [prepared, setPrepared] = useState<ClipMedia>();
+  const [crop,setCrop]=useState<CircleCrop>();
   const [archive, setArchive] = useState(false);
   const formRef = useRef<HTMLFormElement>(null);
   const [localError, setLocalError] = useState("");
@@ -347,13 +349,14 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
     }
     setLocalError(""); setDirty(true); setFile(selected);
     setPrepared(undefined); setMedia(""); setPreview("");
+    setCrop(undefined);
   };
   const prepareVideo = async () => {
     if (!file || upload.busy) return;
     setLocalError("");
     const data = new FormData();
     data.append("file", file);
-    const saved = await upload.run<ClipMedia>("/media?kind=circle", data);
+    const saved = await upload.run<ClipMedia>(circleUploadPath(crop), data);
     if (saved) {
       setPrepared(saved); setMedia(saved.id); setPreview(saved.preview_url);
     }
@@ -459,6 +462,9 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
         {choices("status", "Состояние", Object.entries(statuses).filter(([key]) => ["draft", "published", "archived"].includes(key)))}
         {(!row || !row.published_at) && <>
           <VideoDropZone file={file} select={selectVideo} />
+          {file&&<CircleVideoCrop file={file} value={crop} disabled={upload.busy} onChange={value=>{
+            setCrop(value);setPrepared(undefined);setMedia("");setPreview("");setDirty(true);
+          }}/>}
           <div className="circles-upload-actions">
             {!prepared && <Button type="button" variant="outline" disabled={!file || upload.busy}
               onClick={() => void prepareVideo()}>{upload.error ? "Повторить загрузку" : "Загрузить и обработать"}</Button>}

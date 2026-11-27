@@ -1,5 +1,6 @@
 import type { CircleRichValue, CircleSpan } from "./circles-rich-text";
 import { normalizeCircleSpans } from "./circles-rich-text";
+import {CircleCrop,validCircleCrop} from "./circles-video-crop";
 
 export type BulkAuthor = { id: number; name: string; published?: boolean };
 export type BulkState = "draft" | "published" | "archived";
@@ -18,6 +19,7 @@ export type BulkRow = BulkValues & {
   status: "queued" | "uploading" | "saving" | "success" | "error" | "interrupted" | "excluded";
   mediaId?: string; clipId?: number | string; attempt?: ClipPayload; saveUncertain?: boolean; rejectedFile?: boolean; excluded?: boolean; error?: string;
   errors?: BulkErrors; formattingError?: string;
+  crop?:CircleCrop;
 };
 export type BulkDraft = {
   version: 1; common: BulkValues; fields: BulkField[]; scope: "all" | "selected"; rows: BulkRow[];
@@ -66,6 +68,7 @@ export function validateBulkRow(row: BulkRow): BulkErrors {
   const errors: BulkErrors = {};
   if (!(row.file instanceof File) || !row.file.name.trim() || row.file.size <= 0 || row.file.size > 40 * 1024 * 1024)
     errors.file = "Выберите непустое видео размером до 40 МБ.";
+  if(row.crop!==undefined&&!validCircleCrop(row.crop))errors.file="Выберите область видео заново.";
   if (!row.title.text.trim() || row.title.text.trim().length > 128) errors.title = "Укажите название: от 1 до 128 символов.";
   if (row.formattingError || !validFormatting(row.title)) errors.formatting = row.formattingError || "Проверьте выделение и оформление названия.";
   if (!row.author || !Number.isSafeInteger(row.author.id) || row.author.id <= 0) errors.author = "Выберите автора.";
@@ -149,6 +152,7 @@ export function checkedBulkDraft(value: unknown): BulkDraft {
   for(const row of value.rows) {
     if(!object(row)||!values(row)||!(row.file instanceof File)||typeof row.uploadKey!=="string"||!row.uploadKey||typeof row.saveKey!=="string"||!row.saveKey||
       keys.has(row.uploadKey)||keys.has(String(row.saveKey))||row.uploadKey===row.saveKey||typeof row.selected!=="boolean"||!["queued","uploading","saving","success","error","interrupted","excluded"].includes(String(row.status))||
+      (row.crop!==undefined&&!validCircleCrop(row.crop))||
       (row.mediaId!==undefined&&typeof row.mediaId!=="string")||(row.clipId!==undefined&&typeof row.clipId!=="string"&&typeof row.clipId!=="number")||
       (row.attempt!==undefined&&(!object(row.attempt)||typeof row.attempt.media_id!=="string"||typeof row.attempt.title!=="string"))) return fail();
     keys.add(row.uploadKey);keys.add(row.saveKey);
