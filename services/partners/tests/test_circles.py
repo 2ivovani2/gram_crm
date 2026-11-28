@@ -531,13 +531,14 @@ async def test_author_pages_advance_and_end_without_wrapping(app):
         await session.flush()
         second = author.id
     await tap(sessions, settings, keyring, 301, text="Смотреть анкеты")
-    await tap(sessions, settings, keyring, 301, f"authors:{first}")
     await tap(sessions, settings, keyring, 301, f"authors:{second}")
+    await tap(sessions, settings, keyring, 301, f"authors:{first}")
     async with sessions() as session:
         screens = [json.loads(keyring.decrypt(row.payload_ciphertext)) for row in
                    await session.scalars(select(Outbox).where(Outbox.method == "sendMessage").order_by(Outbox.id))]
         assert len(screens) == 3
-        assert "Second preview" in screens[1]["text"] and "Анкеты закончились" in screens[2]["text"]
+        assert "Second preview" in screens[0]["text"] and "Teaser" in screens[1]["text"]
+        assert "Анкеты закончились" in screens[2]["text"]
 
 
 async def test_reactivation_skips_recent_activity_blocked_chats_and_duplicates(app, monkeypatch):

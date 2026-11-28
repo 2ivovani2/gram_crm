@@ -272,9 +272,11 @@ async def view(session, keyring, user, clip_id=None, *, author_id=None, direct=F
         if author_id is None and user.gender != "all":
             query = query.where(Author.gender == user.gender)
         if after_id and (previous := await session.get(Clip, after_id)):
-            query = query.where(or_(Clip.sort_order > previous.sort_order,
-                and_(Clip.sort_order == previous.sort_order, Clip.id > previous.id)))
-        query = query.order_by(Clip.sort_order, Clip.id)
+            later_clip = or_(Clip.sort_order > previous.sort_order,
+                and_(Clip.sort_order == previous.sort_order, Clip.id > previous.id))
+            query = query.where(later_clip if author_id is not None else or_(Author.id < previous.author_id,
+                and_(Author.id == previous.author_id, later_clip)))
+        query = query.order_by(Author.id.desc(), Clip.sort_order, Clip.id)
     clip = await session.scalar(query.limit(1))
     if not clip:
         from .circles_analytics import stage
@@ -601,8 +603,10 @@ def author_card(session, keyring, user, body, rows, photo_id=None, *, author_id=
 
 async def browse_authors(session, keyring, user, page, *, direct=False, stars=False):
     if direct:
-        author = await session.scalar(select(Author).where(Author.published, Author.id > page)
-                                         .order_by(Author.id).limit(1))
+        query = select(Author).where(Author.published)
+        if page:
+            query = query.where(Author.id < page)
+        author = await session.scalar(query.order_by(Author.id.desc()).limit(1))
         if author is None:
             author_card(session, keyring, user, "Анкеты закончились." if page else "Анкет пока нет.",
                         [[("Начать заново", "authors:0")]] if page else [])
@@ -610,7 +614,7 @@ async def browse_authors(session, keyring, user, page, *, direct=False, stars=Fa
             await author_screen(session, keyring, user, author.id, page=author.id, direct=True, stars=stars)
         return
     authors = list(await session.scalars(select(Author).where(Author.published)
-        .order_by(Author.id).offset(page).limit(2)))
+        .order_by(Author.id.desc()).offset(page).limit(2)))
     if not authors:
         send(session, keyring, user.telegram_id, f"{emoji('authors')} <b>Анкеты</b>\n\nАнкет пока нет.")
         return
