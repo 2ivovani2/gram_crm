@@ -107,7 +107,7 @@ async def obligation(session, settings, user, order, paid_at):
     amount = order.stars_amount if currency == "XTR" else order.gateway_amount if order.provider == "hosted" else order.price_cents
     await session.execute(insert(ReferralSale).values(order_id=order.id, customer_id=user.id,
         inviter_id=inviter, is_test=user.is_test, provider=order.provider, currency=currency, base_amount=amount,
-        stars_rate=str(settings.circles_referral_stars_usd_rate), policy_version="65-35-v1:" + str(settings.circles_referral_stars_usd_rate),
+        stars_rate=str(settings.circles_referral_stars_usd_rate), policy_version="80-20-v2:" + str(settings.circles_referral_stars_usd_rate),
         paid_at=paid_at, hold_until=paid_at + timedelta(days=21 if currency == "XTR" else 7),
         due_at=utcnow(), stage="valuation", refunded_amount=0, applied_refund=0).on_conflict_do_nothing())
 
@@ -134,6 +134,10 @@ async def fresh_rate(session, is_test, now=None):
     if not valid:
         return None
     return {**row.values, "source_at": row.source_at.isoformat(), "source": "CryptoPay:getExchangeRates"}
+
+
+def share_percent(sale):
+    return {"65-35-v1": 65, "80-20-v2": 80}[sale.policy_version.split(":", 1)[0]]
 
 
 def value_micro(sale, rates):
@@ -167,7 +171,7 @@ async def settle_one(session, settings, keyring, now=None):
             return True
         sale.valuation = {**rates, "valued_at": now.isoformat(), "stars_usd_rate": sale.stars_rate}
         sale.base_micro = value_micro(sale, rates)
-        sale.commission_micro = sale.base_micro * 65 // 100 if owner else 0
+        sale.commission_micro = sale.base_micro * share_percent(sale) // 100 if owner else 0
         fee_micro = None
         if sale.provider == "hosted":
             from .gateway_models import GatewayCheckout
@@ -231,7 +235,7 @@ async def settle_one(session, settings, keyring, now=None):
             correction = " Возврат части оплаты уже учтён." if sale.refunded_amount else ""
             notify(session, settings, keyring, user, "Реферал оплатил покупку",
                 f"Оплата: <b>{native} {'Stars' if sale.currency == 'XTR' else sale.currency}</b>.\n"
-                f"Ваш заработок · 65%: <b>{money(earned)} USDT</b>.{correction}\n\n{available}\n"
+                f"Ваш заработок · {share_percent(sale)}%: <b>{money(earned)} USDT</b>.{correction}\n\n{available}\n"
                 "<blockquote>При возврате покупки заработок корректируется. Подробности — в реферальном разделе.</blockquote>")
     sale.due_at = sale.hold_until if sale.stage == "held" else NEVER
     return True

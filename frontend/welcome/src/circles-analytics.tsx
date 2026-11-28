@@ -89,7 +89,7 @@ function ReferralDashboard({data,reliable}:{data:Data;reliable:boolean}) {
   const count=(key:string)=>reliable?number(m[key]||0):"—";
   const rows=data.series||[];
   return <>
-    <p>Операции после запуска программы. 65% базовой стоимости получает пригласивший; 35% остаётся Gramly до расходов. Покупки без пригласившего полностью относятся к Gramly.</p>
+    <p>Операции после запуска программы. Текущая ставка: 80% базовой стоимости пригласившему, 20% Gramly до расходов. Старые операции учитываются по сохранённым условиям. Покупки без пригласившего полностью относятся к Gramly.</p>
     {data.valuation_pending&&<p role="status">Есть оплаты, ожидающие валютного расчёта. Денежные показатели неполные.</p>}
     <div className="circles-kpi-grid">
       <AdminMetricCard label="Новые приглашённые" value={count("invited")} detail="Первый запуск по реферальной ссылке"/>
@@ -98,8 +98,8 @@ function ReferralDashboard({data,reliable}:{data:Data;reliable:boolean}) {
       <AdminMetricCard label="Оплатили за первые 7 дней" value={reliable&&data.conversion?.percent!=null?`${number(Number(data.conversion.percent))}%`:"—"}
         detail={`Только зрелые когорты: ${data.conversion?.numerator||0} из ${data.conversion?.denominator||0}. Незрелые исключены.`}/>
       <AdminMetricCard label="Базовая стоимость покупок" value={amount(m.base_micro)} detail="Без комиссии покупателя, до возвратов"/>
-      <AdminMetricCard label="Заработок рефереров · 65%" value={amount(m.commission_micro)} detail="За вычетом корректировок возвратов" tone="brand"/>
-      <AdminMetricCard label="Доля Gramly до расходов" value={amount(m.gramly_micro)} detail="35% реферальных + 100% остальных покупок"/>
+      <AdminMetricCard label="Заработок рефереров" value={amount(m.commission_micro)} detail="За вычетом корректировок возвратов" tone="brand"/>
+      <AdminMetricCard label="Доля Gramly до расходов" value={amount(m.gramly_micro)} detail="По условиям каждой операции; без пригласившего — 100%"/>
       <AdminMetricCard label="После известных расходов" value={amount(data.result_after_known_costs_micro)} detail={data.costs_complete?"Учтены известные комиссии; это не чистая прибыль":"Расходы покрыты частично; итог предварительный"}/>
     </div>
     <AdminSectionPanel title="Обязательства и выплаты" description="Накопительные суммы на время снимка. Резерв уже входит в обязательства; долг реферера не уменьшает суммы, причитающиеся другим людям.">

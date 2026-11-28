@@ -64,7 +64,7 @@ async def route(session, settings, keyring, user, action, args):
             debt = f"\nКорректировка к покрытию: <b>{amounts['debt']} USDT</b>" if amounts["debt"] != "0" else ""
             valuation = "\nЕсть оплаты, ожидающие валютного расчёта. Они пока не включены в суммы USDT." if waiting else ""
             paused = "<b>Новые начисления приостановлены.</b> Баланс и заявки сохранены.\n\n" if not settings.circles_referrals_enabled else ""
-            show("Реферальная программа · 65%", paused + f"Приглашайте друзей и получайте <b>65% базовой стоимости их покупок</b>.\n\n"
+            show("Реферальная программа · 80%", paused + f"Приглашайте друзей и получайте <b>80% базовой стоимости их покупок</b>.\n\n"
                 f"{emoji('balance')} Доступно: <b>{amounts['available']} USDT</b>\n"
                 f"Ожидает: <b>{amounts['pending']} USDT</b>\nВ заявках: <b>{amounts['reserved']} USDT</b>\n"
                 f"Заработано с учётом возвратов: <b>{amounts['earned']} USDT</b>\nВыплачено: <b>{amounts['paid']} USDT</b>{debt}{valuation}\n\n"

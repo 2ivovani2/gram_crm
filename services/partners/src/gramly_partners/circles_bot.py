@@ -110,7 +110,7 @@ async def customer(session, actor, is_test, at, ref, *, keyring, direct=False, i
             if inviter_user.opted_in and not inviter_user.delivery_blocked:
                 notify(session, transport, keyring, inviter_user, "У вас новый реферал",
                     "По вашей ссылке зарегистрировался новый пользователь.\n\n"
-                    "С его подтверждённых покупок вам начисляется <b>65%</b>. "
+                    "С его подтверждённых покупок вам начисляется <b>80%</b>. "
                     "Подробности — в реферальном разделе.")
         if transport is not None:
             from .circles_models import CustomerBotState

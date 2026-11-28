@@ -98,11 +98,43 @@ async def test_all_methods_immutable_base_and_hold(app, provider, amount, curren
         item = await session.get(ReferralSale, ident)
         row = await session.get(ReferralWallet, owner)
         assert item.base_micro == expected
-        assert row.pending == expected * 65 // 100
+        assert row.pending == expected * 80 // 100
+        assert item.policy_version == "80-20-v2:0.013"
+        event = await session.scalar(select(ReferralEntry).where(ReferralEntry.order_id == ident))
+        assert event.metrics["gramly_micro"] == expected - row.pending
         assert row.balance == 0
         assert item.hold_until - item.paid_at == timedelta(days=21 if currency == "XTR" else 7)
         assert Decimal(item.valuation["USD"]) != 1
         assert item.stars_rate == "0.013"
+    assert not await settle(sessions, settings, keys)
+
+
+@pytest.mark.parametrize("policy,percent", [("65-35-v1:0.013", 65), ("80-20-v2:0.013", 80)])
+async def test_saved_share_survives_delayed_valuation_duplicate_and_refund(app, policy, percent):
+    import json
+    sessions, settings, keys, owner, buyer, pack = await setup(app)
+    ident = await sale(sessions, settings, keys, buyer, pack, amount=103)
+    async with sessions() as session, session.begin():
+        item = await session.get(ReferralSale, ident)
+        item.policy_version = policy
+    async with sessions() as session, session.begin():
+        user, order = await session.get(Customer, buyer), await session.get(Order, ident)
+        await ref.obligation(session, settings, user, order, order.paid_at)
+        assert (await session.get(ReferralSale, ident)).policy_version == policy
+    await settle(sessions, settings, keys)
+    async with sessions() as session:
+        item = await session.get(ReferralSale, ident)
+        original = item.base_micro * percent // 100
+        assert item.commission_micro == original
+        notices = [json.loads(keys.decrypt(row.payload_ciphertext)).get("text", "") for row in
+            await session.scalars(select(Outbox).where(Outbox.chat_id == 301))]
+        assert any(f"Ваш заработок · {percent}%:" in text for text in notices)
+    async with sessions() as session, session.begin():
+        await ref.refund(session, ident, cumulative_amount=51)
+    await settle(sessions, settings, keys)
+    async with sessions() as session:
+        assert (await session.get(ReferralWallet, owner)).pending == original - original * 51 // 103
+        assert (await session.get(ReferralSale, ident)).commission_micro == original
     assert not await settle(sessions, settings, keys)
 
 
@@ -132,7 +164,7 @@ async def test_join_notification_once_for_concurrent_and_repeated_starts(app):
     notices = await joined_notices(sessions, keys)
     assert len(notices) == 2
     payload = notices[-1][1]
-    assert payload["parse_mode"] == "HTML" and "<tg-emoji" in payload["text"] and "<b>65%</b>" in payload["text"]
+    assert payload["parse_mode"] == "HTML" and "<tg-emoji" in payload["text"] and "<b>80%</b>" in payload["text"]
     assert "303" not in payload["text"] and "reader" not in payload["text"]
     assert payload["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "circles:referrals"
 
@@ -332,7 +364,7 @@ async def test_bot_referral_screen_and_operator_authorization(app):
         rows = list(await session.scalars(select(Outbox).where(Outbox.chat_id == 301).order_by(Outbox.id)))
         import json
         payloads = [json.loads(keys.decrypt(row.payload_ciphertext)).get("text", "") for row in rows]
-        assert any("65%" in raw and "USDT" in raw for raw in payloads)
+        assert any("80%" in raw and "USDT" in raw for raw in payloads)
         assert any("Нет доступа" in raw for raw in payloads)
 
 
@@ -463,6 +495,6 @@ async def test_paid_referral_notification_once_and_not_waiting_fx(app):
     await settle(sessions, settings, keys)
     items = await notices()
     assert len(items) == 1
-    assert "65%" in items[0]["text"] and "USDT" in items[0]["text"] and "МСК" in items[0]["text"]
+    assert "80%" in items[0]["text"] and "USDT" in items[0]["text"] and "МСК" in items[0]["text"]
     assert "reader302" not in items[0]["text"] and "302" not in items[0]["text"]
     assert items[0]["reply_markup"]["inline_keyboard"][0][0]["callback_data"] == "circles:referrals"
