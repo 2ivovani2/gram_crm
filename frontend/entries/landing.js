@@ -25,6 +25,42 @@ toggle?.addEventListener("click", toggleMenu);
 links?.addEventListener("click", onLink);
 addEventListener("keydown", onKeydown);
 
+const library = document.querySelector("[data-learning-library]");
+const player = library?.querySelector("[data-learning-player]");
+const feedback = library?.querySelector("[data-learning-feedback]");
+const retry = library?.querySelector("[data-learning-retry]");
+const resetLessonFeedback = () => {
+  if (feedback) feedback.textContent = "Показываем реальные экраны и один законченный сценарий за ролик.";
+  if (retry) retry.hidden = true;
+};
+const lessonFailed = () => {
+  if (feedback) feedback.textContent = "Не удалось загрузить урок. Попробуйте ещё раз или выберите другой урок.";
+  if (retry) retry.hidden = false;
+};
+player?.addEventListener("error", lessonFailed);
+player?.querySelector("source")?.addEventListener("error", lessonFailed);
+retry?.addEventListener("click", () => { resetLessonFeedback(); player?.load(); });
+library?.querySelectorAll("[data-learning-lesson]").forEach((lesson) => {
+  lesson.setAttribute("aria-pressed", String(lesson.classList.contains("is-active")));
+  lesson.addEventListener("click", () => {
+    if (!player || lesson.classList.contains("is-active")) return;
+    player.pause();
+    resetLessonFeedback();
+    player.querySelector("source").src = lesson.dataset.src;
+    player.poster = lesson.dataset.poster;
+    player.setAttribute("aria-label", lesson.dataset.title);
+    library.querySelector("[data-learning-number]").textContent = `${lesson.dataset.number} · УРОК`;
+    library.querySelector("[data-learning-title]").textContent = lesson.dataset.title;
+    library.querySelector("[data-learning-duration]").textContent = `${lesson.dataset.duration} сек.`;
+    library.querySelectorAll("[data-learning-lesson]").forEach((item) => {
+      const active = item === lesson;
+      item.classList.toggle("is-active", active);
+      item.setAttribute("aria-pressed", String(active));
+    });
+    player.load();
+  });
+});
+
 const cleanupMotion = initLandingMotion();
 const dispose = event => {
   if (event.persisted) return;

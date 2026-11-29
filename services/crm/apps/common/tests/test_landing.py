@@ -20,11 +20,14 @@ def test_landing_promotes_hello_without_partners(client):
     content = response.content.decode()
     assert response.status_code == 200
     assert content.count('href="https://t.me/hello_test_bot?startapp=dashboard"') == 2
-    assert "partners" not in content.casefold() and "партнёр" not in content.casefold()
-    assert content.count('href="https://t.me/view_test_bot?start=from_landing"') == 1
-    assert "Gramly Hello — приветствия для Telegram" in content
+    assert 'id="partners"' not in content and "GramlyPartners" not in content
+    assert content.count('href="https://t.me/view_test_bot?start=from_landing"') == 2
+    assert "Gramly — Hello и View для Telegram" in content
     assert content.count("<h1 ") == 1
-    assert content.count("View") == 1
+    assert 'id="view"' in content
+    assert 'id="learn"' in content and 'id="prices"' in content
+    assert content.count("data-learning-lesson ") == 14
+    assert "14-partnerskaya-programma.mp4" in content
     assert "CRM" not in content and "/api/" not in content
     assert 'id="hello"' in content
     assert content.count('name="gramly-faq"') == 3
@@ -43,6 +46,29 @@ def test_landing_does_not_invent_missing_telegram_links(client):
     assert "Ссылка временно недоступна" in content
     assert 'href="#hello"' in content
     assert 'aria-disabled="true"' in content
+
+
+def test_landing_prices_follow_available_offers_and_fail_closed(client, monkeypatch):
+    content = client.get(reverse("landing")).content.decode()
+    assert "Актуальная цена в боте" in content
+    assert 'class="g-price-offers"' not in content
+    monkeypatch.setattr("apps.common.views.landing_plans", lambda: {
+        "offers": [{"months": 3, "usd": "14.25", "discount": 5}],
+    })
+    content = client.get(reverse("landing")).content.decode()
+    assert "14.25 USD" in content and "3 мес." in content
+    assert "−5%" in content
+    assert "Актуальная цена в боте" not in content
+
+
+def test_all_learning_media_still_exist():
+    from django.conf import settings
+    from apps.common.views import LEARNING_VIDEOS
+
+    assert len(LEARNING_VIDEOS) == 14
+    for slug, *_ in LEARNING_VIDEOS:
+        for extension in ("mp4", "jpg"):
+            assert (settings.BASE_DIR / "static" / "learning" / f"{slug}.{extension}").is_file()
 
 
 def test_crm_shell_describes_sso_instead_of_vpn_access():
@@ -66,7 +92,7 @@ def test_private_access_gate_is_disabled_for_crm_runtime(client):
     response = client.get("/", HTTP_HOST="crm.gramly.tech")
 
     assert response.status_code == 200
-    assert "Gramly Hello — приветствия для Telegram" in response.content.decode()
+    assert "Gramly — Hello и View для Telegram" in response.content.decode()
 
 
 @override_settings(DEBUG=False, ALLOWED_HOSTS=["gramly.tech"])
@@ -90,7 +116,7 @@ def test_public_surface_keeps_landing_available(client):
     response = client.get("/", HTTP_HOST="gramly.tech")
 
     assert response.status_code == 200
-    assert "Gramly Hello — приветствия для Telegram" in response.content.decode()
+    assert "Gramly — Hello и View для Telegram" in response.content.decode()
 
 
 

@@ -27,11 +27,11 @@ spacing:
 
 # Gramly product design
 
-## Public landing · 18 November 2026
+## Public landing · 29 November 2026
 
 The landing keeps the typography, colors and Crocosaurus motion of the Framer design approved on 8 November 2026 in project PSuId8RI9ElWjDB9FWlS. This section supersedes older public landing compositions below.
 
-The current public page presents Hello and keeps a compact footer mention of View. The masthead and greeting demo lead to three setup steps, native FAQ disclosures and the Hello launch action. The footer links to the public Hello privacy policy, which shares the landing’s type and colors. Earlier public pricing and Academy sections are outside this composition.
+The public page restores full Hello and View chapters, a Hello capability list, setup steps, current server-owned tariff offers with an unavailable-price fallback, all 14 original Academy lessons, native FAQ and both launch actions. No Partners product promotion. Preserve the current typography, grid scenes and two Crocosaurus placements. Legal links remain in the footer. Academy reuses original lesson selection/retry behavior with no autoplay or business API calls.
 
 Marketing tokens are scoped to `.gramly-home` in `frontend/styles/landing.css`: paper `#F3F4EE`, ink `#202720`, text `#596159`, line `#CAD0C5`, focus violet `#59349B`, Hello `#305536`, lime `#C4EC63`. Unbounded owns the wordmark and product names, IBM Plex Sans owns body/headings, and IBM Plex Mono owns navigation and captions. These OFL fonts are served locally with the original licenses in `frontend/assets/landing`; app Onest/Manrope tokens remain unchanged.
 
