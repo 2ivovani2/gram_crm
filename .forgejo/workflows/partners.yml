@@ -58,6 +58,11 @@ jobs:
           PARTNERS_MIGRATION_TEST_DATABASE_URL="postgresql+asyncpg://gramly_partners:test-only@postgres:5432/gramly_partners_migration_test" python ops/partners/check_legacy_upgrade.py
       - name: Core API and runtime regression
         run: python -m pytest services/partners/tests -q --ignore=services/partners/tests/test_content.py --ignore=services/partners/tests/test_payments.py --ignore=services/partners/tests/test_buyer.py --ignore=services/partners/tests/test_buyer_notifications.py --ignore=services/partners/tests/test_buyer_delivery.py --ignore=services/partners/tests/test_maintenance.py
+      - name: Conversion analytics isolated load budget
+        env:
+          PARTNERS_ANALYTICS_LOAD_CHECK: "1"
+          PARTNERS_CONVERSION_LOAD_CHECK: "1"
+        run: python -m pytest services/partners/tests/test_circles_analytics_load.py -q
       - name: Isolated content and payment protocol suites
         run: |
           python - <<'PY'
