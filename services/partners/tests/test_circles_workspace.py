@@ -61,6 +61,7 @@ async def seed(app):
         await session.flush()
         for ident in ('new-order','old-order','waiting'):
             await financial_fact(session,'order',ident)
+        await roll_finance(session,now)
         await save(session,'circles:finance:backfill',{'orders_done':True,'grants_done':True},now)
     for _ in range(3):
         async with sessions() as session, session.begin():
@@ -165,3 +166,18 @@ async def test_partial_refund_keeps_the_remaining_nominal_without_float():
     order=SimpleNamespace(id='one',payment_status='refunded',status='refunded',currency='RUB',rub_cents=1999,usd_cents=0,stars=0)
     assert amounts([order],{'one':500})=={'rub_cents':1499,'usd_cents':0,'stars':0}
     assert amounts([order])=={'rub_cents':0,'usd_cents':0,'stars':0}
+
+
+async def test_new_activity_does_not_invalidate_an_already_published_snapshot(app):
+    await seed(app)
+    sessions,settings,_=context(app)
+    from gramly_partners.circles_analytics_models import AnalyticsFinanceChange
+    async with sessions() as session:
+        before=await read(session,settings,True,basis="paid")
+        assert before["coverage"]["financial"] is True
+    async with sessions() as session,session.begin():
+        session.add(AnalyticsFinanceChange(kind="order",source="later-order",at=utcnow()+timedelta(seconds=1)))
+    async with sessions() as session:
+        after=await read(session,settings,True,basis="paid")
+        assert after["coverage"]["financial"] is True
+        assert after["payments"] == before["payments"]

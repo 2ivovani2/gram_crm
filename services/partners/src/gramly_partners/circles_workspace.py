@@ -268,7 +268,10 @@ async def collect_slices(session, settings, realm, now):
         await session.delete(item)
     await session.flush()
     remaining = await session.scalar(select(AnalyticsDirty.day).where(AnalyticsDirty.is_test == realm).limit(1))
-    await save(session, key, {"backfill_complete": remaining is None,
+    finance = await session.get(ReportSnapshot, "circles:finance:backfill")
+    waiting = await session.scalar(select(AnalyticsFinanceChange.id).where(AnalyticsFinanceChange.at <= now).limit(1))
+    financial_complete = bool(finance and finance.payload.get("orders_done") and finance.payload.get("grants_done") and waiting is None)
+    await save(session, key, {"backfill_complete": remaining is None, "financial_complete": financial_complete,
         "cutover_at": CUTOVER.isoformat(), "source_at": now.isoformat()}, now)
 
 
@@ -364,13 +367,10 @@ async def read(session, settings, realm, period="since", since=None, until=None,
     if sum(len(dumps(r.payload)) for r in prepared) > 8 * 1024 * 1024:
         raise HTTPException(422, "Уменьшите период: превышен размер готового отчёта")
     data = combine([(r.day, r.payload) for r in prepared], lower, upper, now, filters, basis, group)
-    financial = await session.get(ReportSnapshot, "circles:finance:backfill")
-    changes = await session.scalar(select(AnalyticsFinanceChange.id).limit(1))
-    financial_ready = bool(financial and financial.payload.get("orders_done") and financial.payload.get("grants_done") and changes is None)
+    financial_ready = bool(saved and saved.payload.get("financial_complete"))
     source = saved.collected_at if saved else None
     stale = not source or (now-source).total_seconds() > 1200
-    dirty_pending = await session.scalar(select(AnalyticsDirty.day).where(AnalyticsDirty.is_test == realm).limit(1))
-    complete = bool(saved and saved.payload.get("backfill_complete") and dirty_pending is None and len(prepared) == (upper-lower).days+1)
+    complete = bool(saved and saved.payload.get("backfill_complete") and len(prepared) == (upper-lower).days+1)
     coverage = await session.get(ReportSnapshot, "circles:analytics:coverage")
     observed = coverage.payload if coverage else {}
     holes = [h for h in [*observed.get("holes", []), *([observed["old_holes"]] if observed.get("old_holes") else [])] if parse_time(h["until"]) >= midnight(lower) and parse_time(h["since"]) <= min(now, midnight(upper+timedelta(days=31)))]

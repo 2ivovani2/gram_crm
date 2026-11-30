@@ -129,7 +129,9 @@ async def customers(session, settings, realm, filters):
     if filters.delivery != 'all':
         query = query.where(Customer.delivery_blocked == (filters.delivery == 'unavailable'))
     order = {'oldest': start.asc(), 'activity': Customer.last_activity_at.desc(), 'balance': Customer.views.desc()}.get(filters.sort, start.desc())
-    rows = (await session.execute(query.order_by(order.nulls_last(), Customer.id.desc())
+    ordering = order.nulls_last() if filters.scope == 'all' else order
+    tie = Customer.id.asc() if filters.sort == 'oldest' else Customer.id.desc()
+    rows = (await session.execute(query.order_by(ordering, tie)
         .offset((filters.page-1)*PAGE).limit(PAGE+1))).all()
     ids = [u.id for u, _ in rows[:PAGE]]
     count_query = select(AnalyticsFinance.customer_id, func.count()).join(Order, AnalyticsFinance.id == 'order:' + Order.id).where(
@@ -167,7 +169,9 @@ async def purchases(session, settings, realm, filters):
         query = query.where(Order.id.startswith(filters.q.strip(), autoescape=True))
     at = Order.paid_at if filters.basis == 'paid' else Order.created_at
     ordered = at.asc() if filters.sort == 'oldest' else at.desc()
-    records = (await session.execute(query.order_by(ordered.nulls_last(), Order.id)
+    ordering = ordered.nulls_last() if filters.scope == 'all' else ordered
+    tie = Order.id.asc() if filters.sort == 'oldest' else Order.id.desc()
+    records = (await session.execute(query.order_by(ordering, tie)
         .offset((filters.page-1)*PAGE).limit(PAGE+1))).all()
     from .circles_admin import order_json
     identities = await identity_rows(session, [r.customer_id for r, _ in records[:PAGE]], realm)
