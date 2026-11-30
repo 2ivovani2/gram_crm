@@ -101,8 +101,12 @@ async def roll_events(session, now):
                     if r.data.get("clip_id") in catalogue}
     contents = {(r.day, r.is_test, r.clip_id): r for r in await session.scalars(select(AnalyticsContentDay).where(
         tuple_(AnalyticsContentDay.day, AnalyticsContentDay.is_test, AnalyticsContentDay.clip_id).in_(content_keys)))} if content_keys else {}
+    firsts_changed = set()
+    activity_days = defaultdict(set)
     for row in rows:
         day = row.at.astimezone(MOSCOW).date()
+        if row.kind == "active":
+            activity_days[row.customer_id].add(day)
         person = people.get(row.customer_id)
         if person is None:
             person = AnalyticsPerson(customer_id=row.customer_id, is_test=row.is_test, observed_at=row.at, firsts={})
@@ -118,6 +122,8 @@ async def roll_events(session, now):
             first = parse_time(person.firsts.get("workspace_" + row.kind))
             if first is None or row.at < first:
                 person.firsts = {**person.firsts, "workspace_" + row.kind: row.at.isoformat()}
+                if row.kind in {"new", "trial_delivery", "shop"}:
+                    firsts_changed.add(row.customer_id)
         key = (day, row.customer_id)
         activity = days.get(key)
         if activity is None:
@@ -153,7 +159,8 @@ async def roll_events(session, now):
     await session.execute(update(AnalyticsEvent).where(AnalyticsEvent.id.in_([row.id for row in rows]))
         .values(processed_at=now), execution_options={"synchronize_session": "fetch"})
     from .circles_workspace import dirty
-    await dirty(session, ids, {(r.is_test, r.at.astimezone(MOSCOW).date()) for r in rows})
+    await dirty(session, ids, {(r.is_test, r.at.astimezone(MOSCOW).date()) for r in rows},
+                activity_days=activity_days, firsts_changed=firsts_changed)
     return len(rows)
 
 

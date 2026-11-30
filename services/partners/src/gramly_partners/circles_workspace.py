@@ -67,20 +67,23 @@ def bounds(period="since", since=None, until=None, now=None, *, after_cutover=Tr
     return start, end
 
 
-async def dirty(session, customers, dates=()):
+async def dirty(session, customers, dates=(), *, activity_days=None, firsts_changed=()):
     """One bounded batch after source changes; no SQL in user-facing analytics staging."""
     ids = list(customers)
     pairs = set(dates)
     if ids:
-        rows = (await session.execute(select(Customer.is_test, CustomerBotState.started_at, ReferralParticipant.joined_at)
+        rows = (await session.execute(select(Customer.id, Customer.is_test, CustomerBotState.started_at, ReferralParticipant.joined_at)
             .join(CustomerBotState, CustomerBotState.customer_id == Customer.id)
             .outerjoin(ReferralParticipant, ReferralParticipant.customer_id == Customer.id)
             .where(Customer.id.in_(ids), CustomerBotState.started_at >= CUTOVER).limit(1001))).all()
         if len(rows) > 1000:
             raise ValueError("workspace_dirty_batch_limit")
-        for realm, started, joined in rows:
-            pairs.add((realm, started.astimezone(MOSCOW).date()))
-            if joined:
+        for ident, realm, started, joined in rows:
+            day = started.astimezone(MOSCOW).date()
+            if activity_days is None or ident in firsts_changed or any(
+                    (at-day).days in (1, 7, 30) for at in activity_days.get(ident, ())):
+                pairs.add((realm, day))
+            if joined and (activity_days is None or ident in firsts_changed):
                 pairs.add((realm, joined.astimezone(MOSCOW).date()))
     values = [{"is_test": realm, "day": day} for realm, day in pairs
               if day >= CUTOVER.astimezone(MOSCOW).date()]
@@ -266,7 +269,7 @@ async def collect_slices(session, settings, realm, now):
     await dirty(session, (), [(realm, today - timedelta(days=d)) for d in (0, 1, 2, 7, 8, 31)])
     # Dirty slices are incremental; the initial history is spread across bounded runs.
     pending = list(await session.scalars(select(AnalyticsDirty).where(AnalyticsDirty.is_test == realm)
-        .order_by(AnalyticsDirty.day).limit(8)))
+        .order_by(AnalyticsDirty.day).limit(3 if initial else 8)))
     started = monotonic()
     for item in pending:
         if monotonic() - started > 8:

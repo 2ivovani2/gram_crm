@@ -5,7 +5,7 @@ import os
 import statistics
 import sys
 from collections import deque
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from time import perf_counter
 from types import SimpleNamespace
@@ -15,7 +15,9 @@ from sqlalchemy import select
 from test_circles import catalog, context, tap
 
 from gramly_partners import circles_analytics as analytics
+from gramly_partners.circles_analytics_models import AnalyticsSlice
 from gramly_partners.circles_models import ClipAccess, Customer, CustomerBotState
+from gramly_partners.circles_workspace import CUTOVER
 from gramly_partners.db import build_session_factory
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.skipif(os.environ.get("PARTNERS_ANALYTICS_LOAD_CHECK") != "1",
@@ -39,7 +41,7 @@ async def test_video_handler_with_concurrent_analytics(app, monkeypatch, tmp_pat
         session.add_all(Customer(id=10000+i, telegram_id=20000+i, is_test=True) for i in range(500))
         await session.flush()
         session.add_all(CustomerBotState(customer_id=10000+i, interface_bot_id=settings.interface_bot_id,
-            started_at=datetime.now(UTC), snapshot={}) for i in range(500))
+            started_at=max(CUTOVER+timedelta(days=1),datetime.now(UTC)-timedelta(days=178)), snapshot={}) for i in range(500))
     root = Path(__file__).resolve().parents[3]
     source_path = os.pathsep.join([str(root / "services/partners/src"), str(root / "shared"), os.environ.get("PYTHONPATH", "")])
     timings = {False: [], True: []}
@@ -90,6 +92,11 @@ async def test_video_handler_with_concurrent_analytics(app, monkeypatch, tmp_pat
                 return {"finished_after_seconds": perf_counter() - began, **result}
 
             main_seconds, result = await asyncio.gather(actions(samples, began), background(child, writer, enabled, began))
+            if enabled:
+                async with sessions() as session:
+                    prepared = await session.scalars(select(AnalyticsSlice.payload).where(
+                        AnalyticsSlice.interface_bot_id == settings.interface_bot_id, AnalyticsSlice.is_test).limit(180))
+                    assert sum(len(row.get("people", [])) for row in prepared) >= 500
             timings[enabled].extend(samples)
             phases.append({"enabled": enabled, "main_seconds": main_seconds, "background": result,
                            "p95_ms": statistics.quantiles(samples, n=100)[94]})

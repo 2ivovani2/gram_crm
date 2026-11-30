@@ -317,7 +317,6 @@ async def test_collector_reports_error_class_without_exception_payload(monkeypat
 
 async def test_core_snapshot_survives_timeout_in_optional_legacy_summary(app,monkeypatch):
     import httpx
-    from sqlalchemy import delete
 
     from gramly_partners import circles_analytics_collect as collector
     from gramly_partners import worker
@@ -327,9 +326,7 @@ async def test_core_snapshot_survives_timeout_in_optional_legacy_summary(app,mon
     sessions,settings,_=context(app)
     settings.circles_analytics_enabled=True
     key=f'circles:workspace:{settings.interface_bot_id}:1'
-    async with sessions() as session,session.begin():
-        await session.execute(delete(ReportSnapshot).where(ReportSnapshot.key==key))
-        await session.execute(delete(AnalyticsSlice))
+    collection_at=utcnow()
     async def healthy(*args):return False
     async def timeout(*args):raise TimeoutError('optional summary exceeded its budget')
     clock=[0]
@@ -342,10 +339,11 @@ async def test_core_snapshot_survives_timeout_in_optional_legacy_summary(app,mon
     monkeypatch.setattr(collector,'monotonic',lambda:clock[0])
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request:httpx.Response(200,json={'status':'success','data':{'result':[{'value':[0,'0']}]}}))) as client:
         with pytest.raises(TimeoutError):
-            await collector.collect(sessions,client,settings)
+            await collector.collect(sessions,client,settings,now=collection_at)
     async with sessions() as session:
         snapshot=await session.get(ReportSnapshot,key)
         assert snapshot and snapshot.payload['backfill_complete']
+        assert snapshot.collected_at==collection_at
         assert (await read(session,settings,True))['overview']['started']==4
         assert clock[0]==12
 
@@ -377,3 +375,67 @@ async def test_three_dirty_days_fit_the_reserved_snapshot_budget(app,monkeypatch
         for offset in range(3):
             row=await session.get(AnalyticsSlice,(settings.interface_bot_id,True,today-timedelta(days=offset)))
             assert row.source_at==now
+
+
+async def test_activity_invalidates_only_relevant_cohorts_and_finance_keeps_full_invalidation(app):
+    from sqlalchemy import delete
+
+    from gramly_partners.circles_workspace import MOSCOW, dirty
+
+    inviter,buyer,_=await seed(app)
+    sessions,_,_=context(app)
+    async with sessions() as session,session.begin():
+        state=await session.scalar(select(CustomerBotState).where(CustomerBotState.customer_id==buyer))
+        day=state.started_at.astimezone(MOSCOW).date()
+        await session.execute(delete(AnalyticsDirty))
+        await dirty(session,{buyer},activity_days={buyer:{day+timedelta(days=3)}})
+        assert list(await session.scalars(select(AnalyticsDirty.day)))==[]
+        for offset in (1,7,30):
+            await dirty(session,{buyer},activity_days={buyer:{day+timedelta(days=offset)}})
+            assert list(await session.scalars(select(AnalyticsDirty.day)))==[day]
+            await session.execute(delete(AnalyticsDirty))
+        await dirty(session,{buyer},activity_days={},firsts_changed={buyer})
+        assert day in list(await session.scalars(select(AnalyticsDirty.day)))
+        await session.execute(delete(AnalyticsDirty))
+        await dirty(session,{buyer})
+        assert day in list(await session.scalars(select(AnalyticsDirty.day)))
+
+
+async def test_initial_history_is_limited_to_three_days(app):
+    from sqlalchemy import delete
+
+    from gramly_partners.circles_workspace import MOSCOW
+    from gramly_partners.maintenance import ReportSnapshot
+
+    await seed(app)
+    sessions,settings,_=context(app)
+    now=utcnow()
+    async with sessions() as session,session.begin():
+        await session.execute(delete(AnalyticsDirty))
+        await session.execute(delete(AnalyticsSlice))
+        await session.execute(delete(ReportSnapshot).where(ReportSnapshot.key==f'circles:workspace:{settings.interface_bot_id}:1'))
+        await collect_slices(session,settings,True,now)
+    async with sessions() as session:
+        days=list(await session.scalars(select(AnalyticsSlice.day)))
+        assert len(days)==min(3,(now.astimezone(MOSCOW).date()-CUTOVER.astimezone(MOSCOW).date()).days+1)
+
+
+async def test_repeat_shop_does_not_rebuild_old_cohort_but_late_retention_does(app):
+    from sqlalchemy import delete
+
+    from gramly_partners.circles_analytics_collect import roll_events
+    from gramly_partners.circles_analytics_models import AnalyticsEvent
+    from gramly_partners.circles_workspace import MOSCOW
+
+    _,buyer,_=await seed(app)
+    sessions,_,_=context(app)
+    async with sessions() as session,session.begin():
+        state=await session.scalar(select(CustomerBotState).where(CustomerBotState.customer_id==buyer))
+        day=state.started_at.astimezone(MOSCOW).date()
+        for key,kind,offset,expected in [('first-shop','shop',2,True),('repeat-shop','shop',2,False),
+                                         ('ordinary-active','active',2,False),('late-retention','active',1,True)]:
+            await session.execute(delete(AnalyticsDirty))
+            session.add(AnalyticsEvent(id=key,customer_id=buyer,is_test=True,kind=kind,
+                at=state.started_at+timedelta(days=offset),data={}))
+            assert await roll_events(session,utcnow())==1
+            assert (day in list(await session.scalars(select(AnalyticsDirty.day))))==expected
