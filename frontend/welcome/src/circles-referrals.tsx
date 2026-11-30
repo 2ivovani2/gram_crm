@@ -4,6 +4,7 @@ import {AdminSectionPanel, AdminSegmented} from "./admin-ui";
 import {date} from "./partners/api";
 import {Confirm, Empty, ErrorNotice, Loading, useMutation, useResource} from "./partners/shared";
 import {useUrlState} from "./url-state";
+import CirclesReferralRanking from "./circles-referral-ranking";
 
 type Row = {id:string; customer_id?:number; username?:string; status?:string; revision?:number;
   valuation_pending?:boolean;
@@ -74,23 +75,24 @@ function PayoutDetail({id,isTest,close,updated,setDirty}:{id:string;isTest:boole
 }
 
 export default function CirclesReferrals({isTest,canManage,guard,setDirty}:{isTest:boolean;canManage:boolean;guard:(go:()=>void)=>void;setDirty:(value:boolean)=>void}) {
-  const [selected,setSelected]=useUrlState<string>("circles_referral_screen","participants");
-  const screen=["participants","entries","payouts"].includes(selected)?selected:"participants";
+  const [selected,setSelected]=useUrlState<string>("circles_referral_screen","ranking");
+  const screen=["ranking","participants","entries","payouts"].includes(selected)?selected:"ranking";
   const [page,setPage]=useUrlState<string>("circles_referral_page","1");
   const [status,setStatus]=useUrlState<string>("circles_referral_status","all");
   const [detail,setDetail]=useUrlState<string>("circles_referral_payout","");
   const [customer,setCustomer]=useUrlState<string>("circles_referral_customer","");
   const path=screen==="participants"?"/circles/referrals":screen==="entries"?"/circles/referrals/entries":"/circles/referral-payouts";
-  const resource=useResource<Page>(`${path}?is_test=${isTest}&page=${/^\d+$/.test(page)?page:"1"}${screen==="payouts"?`&status=${encodeURIComponent(status)}`:""}${screen==="entries"&&/^\d+$/.test(customer)?`&customer_id=${customer}`:""}`,true,false,{refresh:"manual"});
+  const resource=useResource<Page>(screen==="ranking"?null:`${path}?is_test=${isTest}&page=${/^\d+$/.test(page)?page:"1"}${screen==="payouts"?`&status=${encodeURIComponent(status)}`:""}${screen==="entries"&&/^\d+$/.test(customer)?`&customer_id=${customer}`:""}`,true,false,{refresh:"manual"});
   if(detail&&canManage)return <PayoutDetail key={detail} id={detail} isTest={isTest} close={()=>guard(()=>setDetail(""))} updated={resource.reload} setDirty={setDirty}/>;
   return <AdminSectionPanel title="Реферальная программа" description="80% — пригласившему, 20% — Gramly до расходов. Старые операции сохраняют прежние условия. Балансы и заявки актуальны; аналитические снимки обновляются отдельно раз в 15 минут.">
-    <div className="partners-actions"><AdminSegmented label="Реферальный учёт" value={screen} items={[{value:"participants",label:"Участники"},{value:"entries",label:"Начисления и история"},{value:"payouts",label:"Выплаты"}]}
-      onChange={value=>guard(()=>{setSelected(value);setPage("1");})}/><Button variant="outline" onClick={resource.reload} disabled={resource.busy}>Обновить</Button></div>
+    <div className="partners-actions"><AdminSegmented label="Реферальный учёт" value={screen} items={[{value:"ranking",label:"Привлечение"},{value:"participants",label:"Все кошельки"},{value:"entries",label:"Начисления и история"},{value:"payouts",label:"Выплаты"}]}
+      onChange={value=>guard(()=>{setSelected(value);setPage("1");})}/>{screen!=="ranking"&&<Button variant="outline" onClick={resource.reload} disabled={resource.busy}>Обновить</Button>}</div>
+    {screen==="ranking"&&<CirclesReferralRanking isTest={isTest} history={id=>{setCustomer(id);setSelected("entries");setPage("1");}}/>}
     {screen==="payouts"&&<label>Статус заявки<select value={status} onChange={e=>{setStatus(e.target.value);setPage("1")}}><option value="all">Все</option>{Object.entries(states).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>}
     {screen==="entries"&&customer&&<Button variant="outline" onClick={()=>{setCustomer("");setPage("1")}}>Все участники</Button>}
     {resource.error&&<ErrorNotice error={resource.error} retry={resource.reload}/>}
-    {resource.busy&&!resource.data&&<Loading/>}
-    {resource.data?.items.length?<div className="circles-table-scroll" tabIndex={0}><table><caption>{screen==="participants"?"Реферальные балансы USDT":screen==="payouts"?"Заявки на вывод USDT":"Денежный реестр USDT"}</caption>
+    {screen!=="ranking"&&resource.busy&&!resource.data&&<Loading/>}
+    {screen!=="ranking"&&(resource.data?.items.length?<div className="circles-table-scroll" tabIndex={0}><table><caption>{screen==="participants"?"Реферальные балансы USDT":screen==="payouts"?"Заявки на вывод USDT":"Денежный реестр USDT"}</caption>
       <thead><tr><th>{screen==="participants"?"Участник":"Запись"}</th>{screen==="participants"?<><th>Доступно</th><th>Ожидает</th><th>В заявках</th><th>Выплачено</th><th>Корректировка</th></>:
         screen==="payouts"?<><th>Сумма</th><th>Состояние</th><th>Дата</th></>:<><th>Действие</th><th>Ожидает</th><th>Баланс</th><th>Резерв</th><th>Выплачено</th><th>Дата</th></>}<th>Действия</th></tr></thead>
       <tbody>{resource.data.items.map(row=><tr key={row.id}><th scope="row">{screen==="participants"?`№${row.id}${row.username?` · @${row.username}`:""}`:row.id}</th>
@@ -99,7 +101,7 @@ export default function CirclesReferrals({isTest,canManage,guard,setDirty}:{isTe
         <><td>{kinds[row.kind||""]||row.kind}</td>{[row.pending,row.balance,row.reserved,row.paid].map((value,index)=><td key={index}>{value} USDT</td>)}<td>{row.at?date(row.at):"—"}</td></>}
         <td>{screen==="participants"?<Button variant="outline" onClick={()=>{setCustomer(String(row.id));setSelected("entries");setPage("1")}}>История</Button>:
           screen==="payouts"&&canManage?<Button variant="outline" onClick={()=>setDetail(String(row.id))}>Открыть заявку</Button>:"—"}</td>
-      </tr>)}</tbody></table></div>:!resource.busy&&!resource.error&&<Empty>Операции появятся после запуска программы.</Empty>}
+      </tr>)}</tbody></table></div>:!resource.busy&&!resource.error&&<Empty>Операции появятся после запуска программы.</Empty>)}
     <div className="partners-actions">{Number(page)>1&&<Button variant="outline" onClick={()=>setPage(String(Number(page)-1))}>Назад</Button>}
       {resource.data?.has_more&&<Button variant="outline" onClick={()=>setPage(String(Number(page)+1))}>Далее</Button>}</div>
   </AdminSectionPanel>;

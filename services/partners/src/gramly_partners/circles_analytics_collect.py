@@ -16,12 +16,14 @@ from .circles_analytics import parse_time
 from .circles_analytics_models import (
     AnalyticsContentDay,
     AnalyticsDay,
+    AnalyticsDirty,
     AnalyticsEvent,
     AnalyticsFinance,
     AnalyticsFinanceChange,
     AnalyticsFinanceTotal,
     AnalyticsOpenDay,
     AnalyticsPerson,
+    AnalyticsSlice,
 )
 from .circles_models import Author, Category, Clip, ClipAccess, Customer, Order
 from .circles_payment_analytics import payment_status
@@ -109,6 +111,11 @@ async def roll_events(session, now):
         first = parse_time(person.firsts.get(row.kind))
         if first is None or row.at < first:
             person.firsts = {**person.firsts, row.kind: row.at.isoformat()}
+        from .circles_workspace import CUTOVER
+        if row.at >= CUTOVER:
+            first = parse_time(person.firsts.get("workspace_" + row.kind))
+            if first is None or row.at < first:
+                person.firsts = {**person.firsts, "workspace_" + row.kind: row.at.isoformat()}
         key = (day, row.customer_id)
         activity = days.get(key)
         if activity is None:
@@ -143,6 +150,8 @@ async def roll_events(session, now):
         await session.execute(insert(AnalyticsOpenDay).values(list(openings.values())).on_conflict_do_nothing())
     await session.execute(update(AnalyticsEvent).where(AnalyticsEvent.id.in_([row.id for row in rows]))
         .values(processed_at=now), execution_options={"synchronize_session": "fetch"})
+    from .circles_workspace import dirty
+    await dirty(session, ids, {(r.is_test, r.at.astimezone(MOSCOW).date()) for r in rows})
     return len(rows)
 
 
@@ -150,6 +159,18 @@ async def financial_fact(session, kind, source):
     if kind == "referral":
         from .circles_referral_analytics import financial_fact as referral_fact
         await referral_fact(session, source)
+        from .circles_referral_models import ReferralEntry
+        from .circles_workspace import dirty
+        entry = await session.get(ReferralEntry, int(source))
+        if entry:
+            customers = {entry.customer_id}
+            dates = {(entry.is_test, entry.at.astimezone(MOSCOW).date())}
+            if entry.order_id:
+                order = await session.get(Order, entry.order_id)
+                if order:
+                    customers.add(order.customer_id)
+                    dates.update((order.is_test, at.astimezone(MOSCOW).date()) for at in (order.created_at, order.paid_at) if at)
+            await dirty(session, customers, dates)
         return
     if kind == "order":
         row = await session.get(Order, source)
@@ -195,6 +216,10 @@ async def financial_fact(session, kind, source):
             charged_amount=None, merchant_amount=None, merchant_currency=None, created_at=row.created_at, paid_at=None,
             payment_status=None, confirmed_at=None)
     previous = await session.get(AnalyticsFinance, values["id"])
+    from .circles_workspace import dirty
+    dates = {(values["is_test"], at.astimezone(MOSCOW).date()) for at in (values["created_at"], values["paid_at"],
+        previous.created_at if previous else None, previous.paid_at if previous else None) if at}
+    await dirty(session, {values["customer_id"]}, dates)
     if values["provider"] != "manual_sbp":
         total = await session.get(AnalyticsFinanceTotal, (values["is_test"], values["kind"], values["units"]))
         if total is None:
@@ -633,6 +658,12 @@ async def collect(sessions, client, settings, *, now=None):
                 return False
             except ValueError:
                 logger.warning("circles_analytics_reactions_unavailable")
+            for realm in (False, True):
+                if realm == (settings.payment_environment == "test") and monotonic() - started < 24:
+                    from .circles_workspace import collect_slices
+                    async with lock_session.begin():
+                        await limits(lock_session)
+                        await collect_slices(lock_session, settings, realm, now)
             for is_test in (False, True):
                 from .circles_referral_analytics import period_report
                 from .circles_referral_analytics import report as referral_report
@@ -680,6 +711,8 @@ async def collect(sessions, client, settings, *, now=None):
                 await limits(lock_session)
                 for model, field, cutoff in ((AnalyticsEvent, AnalyticsEvent.at, now - timedelta(days=30)),
                     (AnalyticsDay, AnalyticsDay.day, (now - timedelta(days=180)).date()),
+                    (AnalyticsSlice, AnalyticsSlice.day, (now - timedelta(days=180)).date()),
+                    (AnalyticsDirty, AnalyticsDirty.day, (now - timedelta(days=180)).date()),
                     (AnalyticsOpenDay, AnalyticsOpenDay.day, (now - timedelta(days=180)).date()),
                     (AnalyticsContentDay, AnalyticsContentDay.day, (now - timedelta(days=180)).date())):
                     columns = list(model.__table__.primary_key.columns)

@@ -1,0 +1,167 @@
+from datetime import UTC, datetime, timedelta
+from zoneinfo import ZoneInfo
+
+import pytest
+from fastapi import HTTPException
+from sqlalchemy import select
+from test_circles import catalog, context
+from test_team import admin_headers
+
+from gramly_partners.auth import resource_permission
+from gramly_partners.circles_admin import router
+from gramly_partners.circles_analytics_collect import financial_fact, roll_finance, save
+from gramly_partners.circles_analytics_models import AnalyticsDirty, AnalyticsSlice
+from gramly_partners.circles_models import Customer, CustomerBotState, Order
+from gramly_partners.circles_referral_models import ReferralParticipant
+from gramly_partners.circles_workspace import CUTOVER, bounds, collect_slices, read
+from gramly_partners.models import utcnow
+
+pytestmark = pytest.mark.asyncio
+PREFIX = '/api/admin/v1/partners/circles'
+
+
+@pytest.mark.parametrize('path', ['/analytics/workspace', '/referrals/1/report', '/purchases/order-id'])
+async def test_real_reader_permissions(path):
+    assert resource_permission('/circles'+path, 'GET') == 'analytics.view'
+
+
+async def test_periods_are_moscow_and_custom_limits_are_enforced():
+    now = datetime(2026, 11, 30, 22, 0, tzinfo=UTC)
+    assert str(bounds('today', now=now)[0]) == '2026-12-01'
+    assert str(bounds('yesterday', now=now)[0]) == '2026-11-30'
+    assert bounds('since', now=now)[0] == CUTOVER.astimezone(ZoneInfo('Europe/Moscow')).date()
+    with pytest.raises(HTTPException):
+        bounds('custom', now.date()-timedelta(days=90), now.date(), now)
+    with pytest.raises(HTTPException):
+        bounds('custom', now.date(), now.date()+timedelta(days=2), now)
+
+
+async def seed(app):
+    sessions, settings, _ = context(app)
+    _, _, pack, _ = await catalog(sessions)
+    now = utcnow()
+    joined = max(CUTOVER+timedelta(days=1), now-timedelta(days=2))
+    async with sessions() as session, session.begin():
+        inviter = Customer(telegram_id=555, is_test=True, username='referrer', name='Referrer')
+        zero = Customer(telegram_id=556, is_test=True, username='zero', name='Zero')
+        session.add_all([inviter, zero])
+        await session.flush()
+        buyer = Customer(telegram_id=557, is_test=True, name='Buyer', inviter_id=inviter.id)
+        second = Customer(telegram_id=558, is_test=True, name='Unpaid', inviter_id=inviter.id)
+        session.add_all([buyer, second])
+        await session.flush()
+        session.add_all([CustomerBotState(customer_id=u.id, interface_bot_id=settings.interface_bot_id,
+            started_at=joined, snapshot={}) for u in (inviter, buyer, second, zero)])
+        session.add_all([ReferralParticipant(customer_id=u.id, inviter_id=inviter.id,is_test=True,joined_at=joined) for u in (buyer,second)])
+        for ident, bot, state in [('new-order',settings.interface_bot_id,'paid'),('old-order',999,'paid'),('waiting',settings.interface_bot_id,'pending')]:
+            session.add(Order(id=ident, customer_id=buyer.id, interface_bot_id=bot, is_test=True,
+                kind='views',units=10,pack_id=pack,provider='crypto_pay',price_cents=750,status=state,
+                provider_invoice_id=ident,paid_at=joined+timedelta(hours=1) if state=='paid' else None,
+                created_at=joined+timedelta(minutes=30),expires_at=now+timedelta(hours=1)))
+        await session.flush()
+        for ident in ('new-order','old-order','waiting'):
+            await financial_fact(session,'order',ident)
+        await save(session,'circles:finance:backfill',{'orders_done':True,'grants_done':True},now)
+    for _ in range(3):
+        async with sessions() as session, session.begin():
+            await collect_slices(session,settings,True,now)
+    return inviter.id,buyer.id,second.id
+
+
+async def test_prepared_unique_referral_ranking_and_finance_match(app,client):
+    app.include_router(router)
+    inviter,buyer,_ = await seed(app)
+    response = await client.get(PREFIX+'/referrals?ranking=true&is_test=true',headers=admin_headers())
+    assert response.status_code == 200,response.text
+    data=response.json()
+    assert data['total']==1 and data['items'][0]['id']==inviter
+    row=data['items'][0]
+    assert (row['starts'],row['payers'],row['orders'],row['usd_cents'])==(2,1,1,750)
+    assert row['conversion']['denominator']==0 and row['conversion']['percent'] is None
+    assert row['immature']==2
+    # Starts are visible even without a referral wallet or valuation record.
+    assert row['username']=='referrer'
+    report=await client.get(PREFIX+'/analytics/workspace?is_test=true&basis=paid',headers=admin_headers())
+    assert report.status_code==200,report.text
+    body=report.json()
+    assert body['overview']['started']==4
+    assert body['payments']['summary']['usd_cents']==750
+    assert body['payments']['payers']==1
+    assert body['coverage']['behavior'] is False
+    detail=await client.get(PREFIX+f'/referrals/{inviter}/report?is_test=true',headers=admin_headers())
+    assert detail.status_code==200 and len(detail.json()['items'])==2
+    # Read-only endpoint cannot create dirty work or launch the collector.
+    async with app.state.sessions() as session:
+        count=len(list(await session.scalars(select(AnalyticsDirty))))
+    await client.get(PREFIX+'/analytics/workspace?is_test=true',headers=admin_headers())
+    async with app.state.sessions() as session:
+        assert len(list(await session.scalars(select(AnalyticsDirty))))==count
+    wrong=await client.get(PREFIX+f'/referrals/{inviter}/report?is_test=false',headers=admin_headers())
+    assert wrong.status_code==404
+
+
+async def test_live_payment_filters_archive_and_separate_current_bot(app,client):
+    app.include_router(router)
+    inviter,buyer,_ = await seed(app)
+    headers=admin_headers()
+    result=await client.get(PREFIX+f'/purchases?workspace=true&is_test=true&inviter={inviter}',headers=headers)
+    assert result.status_code==200,result.text
+    assert {r['id'] for r in result.json()['items']}=={'new-order','waiting'}
+    paid=await client.get(PREFIX+'/purchases?workspace=true&is_test=true&status=paid',headers=headers)
+    assert [r['id'] for r in paid.json()['items']]==['new-order']
+    archive=await client.get(PREFIX+'/purchases?workspace=true&is_test=true&scope=all',headers=headers)
+    assert len(archive.json()['items'])==3
+    report=await client.get(PREFIX+'/analytics/workspace?is_test=true&provider=crypto_pay&status=pending',headers=headers)
+    assert report.json()['payments']['summary']['pending']==1
+    assert report.json()['payments']['summary']['usd_cents']==0
+    detail=await client.get(PREFIX+'/purchases/new-order?is_test=true',headers=headers)
+    assert detail.status_code==200 and detail.json()['events']==[]
+    assert (await client.get(PREFIX+'/purchases/new-order?is_test=false',headers=headers)).status_code==404
+    users=await client.get(PREFIX+f'/customers?workspace=true&is_test=true&q={buyer}&purchases=yes',headers=headers)
+    assert users.status_code==200,users.text
+    assert [u['id'] for u in users.json()['items']]==[buyer]
+    assert (await client.get(PREFIX+'/analytics/workspace?is_test=true&provider=unsafe',headers=headers)).status_code==422
+
+
+async def test_refund_and_repeated_collection_do_not_double_count(app):
+    await seed(app)
+    sessions,settings,_=context(app)
+    async with sessions() as session, session.begin():
+        order=await session.get(Order,'new-order')
+        order.status='refunded'
+        await session.flush()
+        await financial_fact(session,'order',order.id)
+        await financial_fact(session,'order',order.id)
+        await roll_finance(session,utcnow())
+    async with sessions() as session,session.begin():
+        await collect_slices(session,settings,True,utcnow())
+    async with sessions() as session:
+        value=await read(session,settings,True,basis='paid')
+        assert value['payments']['summary']['usd_cents']==0
+        assert value['payments']['summary']['refunded']==1
+        assert value['payments']['payers']==1
+        assert value['coverage']['financial'] is True
+        assert await session.scalar(select(AnalyticsSlice).limit(1)) is not None
+
+
+async def test_ordered_funnel_does_not_hide_purchase_on_another_path():
+    from types import SimpleNamespace
+
+    from gramly_partners.circles_workspace import cohort
+    start=datetime(2026,11,26,22,30,tzinfo=UTC)
+    began=SimpleNamespace(customer_id=1,started_at=start)
+    order=SimpleNamespace(id='paid',paid_at=start+timedelta(hours=1),created_at=start+timedelta(minutes=20),
+        payment_status='paid',status='paid',invoice_created=True,currency='USD',usd_cents=750,rub_cents=0,stars=0)
+    result=cohort(began,{},[order],{datetime(2026,11,28).date()},start+timedelta(days=8))
+    assert result['24']['paid'] is True
+    assert result['24']['stages']==[True,False,False,False,False]
+    assert result['d1'] is True and result['d7'] is False and result['d30'] is None
+
+
+async def test_partial_refund_keeps_the_remaining_nominal_without_float():
+    from types import SimpleNamespace
+
+    from gramly_partners.circles_workspace import amounts
+    order=SimpleNamespace(id='one',payment_status='refunded',status='refunded',currency='RUB',rub_cents=1999,usd_cents=0,stars=0)
+    assert amounts([order],{'one':500})=={'rub_cents':1499,'usd_cents':0,'stars':0}
+    assert amounts([order])=={'rub_cents':0,'usd_cents':0,'stars':0}

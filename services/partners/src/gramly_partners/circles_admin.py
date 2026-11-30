@@ -26,6 +26,7 @@ from .circles_models import (
 )
 from .circles_text import Span, validate_text
 from .circles_ui import EMOJI, markup
+from .circles_workspace_api import router as workspace_router
 from .crypto import TokenKeyring
 from .models import IdempotencyRecord, Media, Outbox, PayoutRequest, utcnow
 from .payment_models import PaymentOrder
@@ -132,7 +133,11 @@ def referral_payout_json(row, keys=None):
 
 
 @router.get("/referrals")
-async def referrals(admin: AdminDep, session: SessionDep, is_test: bool = False, page: Page = 1):
+async def referrals(request: Request, admin: AdminDep, session: SessionDep, settings: SettingsDep, is_test: bool = False, page: Page = 1, ranking: bool = False):
+    if ranking:
+        from .circles_workspace_api import parameters
+        from .circles_workspace_api import ranking as read_ranking
+        return await read_ranking(session, settings, is_test, parameters(request))
     from .circles_referral_models import ReferralSale, ReferralWallet
     from .circles_referrals import wallet_json
     await session.execute(text("SET LOCAL statement_timeout='500ms'"))
@@ -207,16 +212,23 @@ async def referral_payout_action(ident: str, body: ReferralPayoutAction, request
 
 
 @router.get("/analytics/{section}")
-async def analytics(section: Literal["overview", "activation", "content", "quality", "referrals"], admin: AdminDep,
-                    session: SessionDep, days: Literal["7", "30", "90"] = "7", is_test: bool = False):
+async def analytics(section: Literal["overview", "activation", "content", "quality", "referrals", "workspace"], request: Request, admin: AdminDep,
+                    session: SessionDep, settings: SettingsDep, days: Literal["7", "30", "90"] = "7", is_test: bool = False):
+    if section == "workspace":
+        from .circles_workspace_api import parameters, report
+        return await report(session, settings, is_test, parameters(request))
     from .circles_analytics import snapshot
     await session.execute(text("SET LOCAL statement_timeout='500ms'"))
     return await snapshot(session, section, int(days), is_test)
 
 
 @router.get("/customers")
-async def customers(admin: AdminDep, session: SessionDep, is_test: bool = False, page: Page = 1,
-                    q: Annotated[str, Query(max_length=64)] = ""):
+async def customers(request: Request, admin: AdminDep, session: SessionDep, settings: SettingsDep, is_test: bool = False, page: Page = 1,
+                    q: Annotated[str, Query(max_length=64)] = "", workspace: bool = False):
+    if workspace:
+        from .circles_workspace_api import customers as read_customers
+        from .circles_workspace_api import parameters
+        return await read_customers(session, settings, is_test, parameters(request))
     query = select(Customer).where(Customer.is_test == is_test)
     q = q.strip().removeprefix("@")
     if q:
@@ -309,7 +321,7 @@ async def view_grants(customer_id: int, admin: AdminDep, session: SessionDep, is
 
 @router.get("/customers/{customer_id}")
 async def customer_detail(customer_id: int, admin: AdminDep, session: SessionDep, page: Page = 1,
-                          is_test: bool = False, history: Literal["views", "purchases"] = "views"):
+                          is_test: bool = False, history: Literal["views", "purchases", "reactions"] = "views"):
     user = await session.get(Customer, customer_id)
     if not user or user.is_test != is_test:
         raise HTTPException(404, "Пользователь не найден")
@@ -317,11 +329,11 @@ async def customer_detail(customer_id: int, admin: AdminDep, session: SessionDep
         query = select(Order).where(Order.customer_id == user.id).order_by(Order.created_at.desc(), Order.id)
         return list_result(await page_rows(session, query, page), page, order_json)
     query = (select(ClipAccess, Clip.title).join(Clip, Clip.id == ClipAccess.clip_id)
-             .where(ClipAccess.customer_id == user.id, ClipAccess.access_kind == "permanent").order_by(ClipAccess.accessed_at.desc(), ClipAccess.clip_id)
+             .where(ClipAccess.customer_id == user.id, ClipAccess.reaction != 0 if history == "reactions" else ClipAccess.access_kind == "permanent").order_by(ClipAccess.accessed_at.desc(), ClipAccess.clip_id)
              .offset((page - 1) * PAGE).limit(PAGE + 1))
     rows = (await session.execute(query)).all()
     return list_result(rows, page, lambda row: {"clip_id": row[0].clip_id, "title": row[1],
-                                               "accessed_at": row[0].accessed_at})
+                                               "accessed_at": row[0].accessed_at, "reaction": row[0].reaction})
 
 
 def order_json(row):
@@ -333,7 +345,11 @@ def order_json(row):
 
 
 @router.get("/purchases")
-async def purchases(admin: AdminDep, session: SessionDep, is_test: bool = False, page: Page = 1):
+async def purchases(request: Request, admin: AdminDep, session: SessionDep, settings: SettingsDep, is_test: bool = False, page: Page = 1, workspace: bool = False):
+    if workspace:
+        from .circles_workspace_api import parameters
+        from .circles_workspace_api import purchases as read_purchases
+        return await read_purchases(session, settings, is_test, parameters(request))
     from .maintenance import ReportSnapshot
     # Lists read authoritative rows; totals come only from the bounded background collector.
     await session.execute(text("SET LOCAL statement_timeout = '2s'"))
@@ -602,3 +618,6 @@ async def save_pack(body: PackInput, request: Request, admin: MutationAdminDep, 
 async def save_task(body: TaskInput, request: Request, admin: MutationAdminDep, session: SessionDep,
                     item_id: int | None = None):
     return await save(request, admin, session, "tasks", item_id, body)
+
+
+router.include_router(workspace_router)

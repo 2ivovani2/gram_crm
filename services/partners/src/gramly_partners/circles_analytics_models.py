@@ -106,3 +106,20 @@ class AnalyticsFinanceTotal(Base):
     stars: Mapped[int] = mapped_column(BigInteger, default=0)
     rub_cents: Mapped[int] = mapped_column(BigInteger, default=0)
     review: Mapped[int] = mapped_column(BigInteger, default=0)
+
+
+class AnalyticsSlice(Base):
+    """Prepared membership and monetary aggregates; page reads never collect data."""
+    __tablename__ = "circles_analytics_slice"
+    interface_bot_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    is_test: Mapped[bool] = mapped_column(primary_key=True)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)
+    payload: Mapped[dict] = mapped_column(JSONB)
+    size_bytes: Mapped[int] = mapped_column(default=0, server_default="0")
+    source_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+
+
+class AnalyticsDirty(Base):
+    __tablename__ = "circles_analytics_dirty"
+    is_test: Mapped[bool] = mapped_column(primary_key=True)
+    day: Mapped[date] = mapped_column(Date, primary_key=True)

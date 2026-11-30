@@ -175,6 +175,16 @@
         "https://21st.dev/@isaiahbjork/components/app-dashboard-shell"
       ],
       "implementation": "Authenticated source retrieval; Recharts container adapted from Chart Component. Financial Dashboard and Dashboard Shell inform grouped actions, divided lists and keyboard period selection, implemented through existing Lumen/Gramly owners. Lazy chart chunk, Moscow periods, explicit coverage and separate currencies. No hosted AI generation or new subscription."
+    },
+    {
+      "date": "2026-11-30",
+      "surface": "Circles analytics/referrals/users/payments",
+      "direction": "Compact reporting workspace; one overview and linked, filterable registries. Gramly paper/ink/lime; existing house controls; Moscow dates and explicit incomplete coverage.",
+      "sources": [
+        "https://21st.dev/@aashirzayd/components/creator-dashboard",
+        "https://21st.dev/@ephraimduncan/components/table-05"
+      ],
+      "implementation": "MIT source adaptation through AdminSectionPanel/AdminMetricCard/Lumen and existing Recharts. No second toolkit, seeded analytics, hosted generation or new subscription. Provenance: docs/frontend/circles-workspace-21st.md."
     }
   ],
   "evidence": [

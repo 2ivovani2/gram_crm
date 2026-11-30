@@ -1,10 +1,14 @@
 import React, { useEffect, useRef, useState } from "react";
 import { Button, Dialog } from "@santi020k/lumen-react";
 import { allowed, date, mutationKey, partnersApi, TeamIdentity } from "./partners/api";
-import { useUrlState } from "./url-state";
+import { updateUrl, useUrlState } from "./url-state";
+import {AdminSectionPanel} from "./admin-ui";
+import {DataTable,Pager,PeriodToolbar,Provenance,SelectFilter,useFilter,useWorkspaceQuery} from "./circles-workspace-ui";
+const CirclesPayments=React.lazy(()=>import("./circles-payments"));
 import { Confirm, Empty, ErrorNotice, Loading, useMutation, useResource } from "./partners/shared";
 import { CircleEmoji, CircleSpan, CirclesRichField, richForm } from "./circles-rich-field";
 import "./admin-circles.css";
+import "./circles-analytics.css";
 import CirclesBulkUpload from "./circles-bulk-upload";
 import {CircleCrop, CircleVideoCrop, circleUploadPath} from "./circles-video-crop";
 const CirclesAnalytics = React.lazy(() => import("./circles-analytics"));
@@ -22,9 +26,8 @@ const catalogueReads = { refresh: "manual" } as const;
 const ledgerReads = { refresh: "focus" } as const;
 type ItemType = "clips" | "authors" | "packs" | "tasks";
 const tabs = [
-  ["Пользователи", "analytics.view"], ["Покупки", "analytics.view"],
-  ["Кружки", "content.view"], ["Тарифы", "pricing.manage"], ["Уведомления", "content.view"], ["Аналитика", "analytics.view"],
-  ["Рефералы", "analytics.view"],
+  ["Аналитика", "analytics.view"], ["Рефералы", "analytics.view"], ["Пользователи", "analytics.view"], ["Платежи", "analytics.view"],
+  ["Кружки", "content.view"], ["Тарифы", "pricing.manage"], ["Уведомления", "content.view"],
 ] as const;
 const labels = {
   clips: ["Кружки", "кружок"], authors: ["Анкеты авторов", "анкету"],
@@ -145,8 +148,9 @@ function ViewGrant({ customer, isTest, changed, granted }: {
 function CustomerDetail({ customer, isTest, close, canGrant, changed }: {
   customer: RecordRow; isTest: boolean; close: () => void; canGrant: boolean; changed: (dirty: boolean) => void;
 }) {
-  const [history, setHistory] = useState("views"), [balance, setBalance] = useState(Number(customer.views));
-  const [page, setPage] = useState(1);
+  const [history, setHistory] = useUrlState<string>("cw_user_history","views");
+  const [balance,setBalance]=useState(Number(customer.views));
+  const [page,setPage]=useUrlState<number>("cw_user_history_page",1);
   const path = `/circles/customers/${customer.id}`;
   const res = useResource<PageData>(history === "grants" ? `${path}/grants?is_test=${isTest}&page=${page}` :
     `${path}?is_test=${isTest}&history=${history}&page=${page}`, true, false, ledgerReads);
@@ -158,7 +162,7 @@ function CustomerDetail({ customer, isTest, close, canGrant, changed }: {
       <Button variant="outline" onClick={close}>К пользователям</Button>
       <label>История <select value={history} onChange={event => {
         setHistory(event.target.value); setPage(1);
-      }}><option value="views">Просмотры</option><option value="purchases">Покупки</option><option value="grants">Начисления</option></select></label>
+      }}><option value="views">Просмотры</option><option value="purchases">Покупки</option><option value="grants">Начисления</option><option value="reactions">Реакции</option></select></label>
     </div>
     <h3>{String(customer.name || customer.username || customer.telegram_id)}</h3>
     <p>{customer.username ? `@${customer.username} · ` : ""}Telegram ID {String(customer.telegram_id)} · Баланс просмотров: {balance}</p>
@@ -169,7 +173,7 @@ function CustomerDetail({ customer, isTest, close, canGrant, changed }: {
         {String(row.reason)} · {delivery[String(row.notification_status)] ?? "Статус уведомления недоступен"}
       </li>)}</ul> :
       <ul>{res.data?.items.map(row => <li key={String(row.clip_id)}>
-        {String(row.title)} · {displayDate(row.accessed_at)}</li>)}</ul>}</Results>
+        {String(row.title)} · {row.reaction?Number(row.reaction)===1?"Лайк · ":"Дизлайк · ":""}{displayDate(row.accessed_at)}</li>)}</ul>}</Results>
     <More page={page} hasMore={res.data?.has_more} change={setPage} />
   </section>;
 }
@@ -177,77 +181,36 @@ function CustomerDetail({ customer, isTest, close, canGrant, changed }: {
 function Customers({ isTest, canGrant, guard, changed }: {
   isTest: boolean; canGrant: boolean; guard: Guard; changed: (dirty: boolean) => void;
 }) {
-  const [input, setInput] = useState("");
-  const [query, setQuery] = useState("");
-  const [selected, select] = useState<RecordRow | null>(null);
-  const [page, setPage] = useState(1);
-  const res = useResource<PageData>(`/circles/customers?is_test=${isTest}&page=${page}&q=${encodeURIComponent(query)}`, true, false, ledgerReads);
-  if (selected) return <CustomerDetail customer={selected} isTest={isTest} canGrant={canGrant} changed={changed}
-    close={() => guard(() => { select(null); res.reload(); })} />;
-  return <section>
-    <form noValidate className="partners-actions" onSubmit={event => {
-      event.preventDefault(); setQuery(input.trim()); setPage(1);
-    }}>
-      <label>Имя, @username или Telegram ID <input value={input} maxLength={64} onChange={event => setInput(event.target.value)} /></label>
-      <Button type="submit">Найти</Button>
-    </form>
-    <Results resource={res}><div className="partners-table-scroll"><table className="partners-table">
-      <thead><tr><th>Пользователь</th><th>Бесплатные</th><th>Просмотры</th><th>Старые раскрытия</th><th>Последний визит</th></tr></thead>
-      <tbody>{res.data?.items.map(row => <tr key={row.id}>
-        <td><Button variant="ghost" onClick={() => select(row)}>
-          {String(row.name || row.username || row.telegram_id)}</Button>
-          {row.username ? <small> @{String(row.username)}</small> : null}</td>
-        <td>{String(row.trial_remaining ?? 0)}</td><td>{String(row.views)}</td><td>{String(row.reveals)}</td><td>{displayDate(row.last_activity_at)}</td>
-      </tr>)}</tbody>
-    </table></div></Results>
-    <More page={page} hasMore={res.data?.has_more} change={setPage} />
-  </section>;
-}
-
-function Purchases({ isTest }: { isTest: boolean }) {
-  const [page, setPage] = useState(1);
-  const res = useResource<PurchaseData>(`/circles/purchases?is_test=${isTest}&page=${page}`, true, false, ledgerReads);
-  const data = res.data;
-  return <section>
-    {data && <>
-      {data.summary_state && <p role="status">{data.summary_state!=="complete"?"Финансовая сводка ещё сверяется. ":data.stale?"Показан предыдущий снимок. ":""}
-        {data.collected_at?`Сводка на ${date(data.collected_at)} (Москва). `:"Первый снимок ещё не готов. "}Список операций актуальный.</p>}
-      <dl className="partners-stats">
-        <div><dt>Успешные оплаты</dt><dd>{data.summary_state&&data.summary_state!=="complete"?"—":data.paid??"—"}</dd></div>
-        <div><dt>Выручка</dt><dd>{data.summary_state&&data.summary_state!=="complete"?"—":data.revenue_usd??"—"} USD{data.revenue_rub!=null&&` · ${data.summary_state!=="complete"?"—":data.revenue_rub} RUB`}{Boolean(data.revenue_stars) && ` · ${data.revenue_stars} Stars`}</dd></div>
-        <div><dt>На сверке</dt><dd>{data.summary_state&&data.summary_state!=="complete"?"—":data.review??"—"}</dd></div>
-      </dl>
-      {!!data.popular.length && <details><summary>Популярные пакеты</summary><ul>
-        {data.popular.map(pack => <li key={`${pack.kind}-${pack.units}`}>
-          {pack.kind === "author" ? "Анкеты" : pack.kind === "clip" ? "Кружки" : kindLabel(pack.kind)} · {pack.units} · {pack.orders} покупок</li>)}
-      </ul></details>}
-    </>}
-    <Results resource={res}><Orders items={data?.items ?? []} /></Results>
-    <More page={page} hasMore={data?.has_more} change={setPage} />
-    <Legacy isTest={isTest} />
-  </section>;
-}
-
-function Legacy({ isTest }: { isTest: boolean }) {
-  const [kind, setKind] = useState("orders");
-  const [page, setPage] = useState(1);
-  const [open, setOpen] = useState(false);
-  return <details onToggle={event => setOpen(event.currentTarget.open)}>
-    <summary>Архив Gramly Partners</summary>
-    <label>Записи <select value={kind} onChange={event => {
-      setKind(event.target.value); setPage(1);
-    }}><option value="orders">Счета</option><option value="payouts">Выплаты</option>
-      <option value="grants">Купленные комплекты</option></select></label>
-    {open && <LegacyRows isTest={isTest} kind={kind} page={page} change={setPage} />}
-  </details>;
-}
-
-function LegacyRows({ isTest, kind, page, change }: { isTest: boolean; kind: string; page: number; change: (page: number) => void }) {
-  const res = useResource<PageData>(`/circles/legacy?is_test=${isTest}&kind=${kind}&page=${page}`, true, false, ledgerReads);
-  return <><Results resource={res}><ul>{res.data?.items.map(row => <li key={row.id}>
-    {row.id} · {statuses[String(row.status)] || String(row.status || (row.revoked_at ? "Отозван" : "Доступ выдан"))}
-    {row.price_cents || row.amount_cents ? ` · ${amount(row.price_cents ?? row.amount_cents)}` : ""}
-  </li>)}</ul></Results><More page={page} hasMore={res.data?.has_more} change={change} /></>;
+  const query=useWorkspaceQuery();
+  const [q,setQ]=useFilter("cw_user_q",""),[input,setInput]=useState(q);
+  const [page,setPage]=useUrlState<number>("cw_page",1),[selected,select]=useUrlState<string>("cw_user","");
+  useEffect(()=>setInput(q),[q]);
+  const [scope,setScope]=useFilter("cw_scope","current"),[activity,setActivity]=useFilter("cw_activity"),[purchases,setPurchases]=useFilter("cw_user_purchases");
+  const [trial,setTrial]=useFilter("cw_trial"),[delivery,setDelivery]=useFilter("cw_delivery"),[inviter,setInviter]=useFilter("cw_inviter","");
+  const [sort,setSort]=useFilter("cw_user_sort","recent");
+  const params=new URLSearchParams({q,scope,activity,purchases,trial,delivery,sort,page:String(page)});if(inviter)params.set("inviter",inviter);
+  const res=useResource<PageData>(`/circles/customers?workspace=true&is_test=${isTest}&${query}&${params}`,true,false,{refresh:"manual"});
+  const detail=useResource<RecordRow>(selected?`/circles/customers/${selected}/profile?is_test=${isTest}`:null,true,false,{refresh:"manual"});
+  if(selected)return <div className="cw-page">{detail.error&&<><Button variant="outline" onClick={()=>guard(()=>select(""))}>К пользователям</Button><ErrorNotice error={detail.error} retry={detail.reload}/></>}
+    {detail.busy&&!detail.data&&<Loading/>}{detail.data&&<CustomerDetail customer={detail.data} isTest={isTest} canGrant={canGrant} changed={changed}
+      close={()=>guard(()=>{select("");res.reload();})}/>}</div>;
+  return <div className="cw-page"><header className="cw-title"><div><h2>Пользователи</h2><p>Первые обращения в новый бот, активность и покупки. Баланс просмотров актуальный.</p></div></header>
+    <PeriodToolbar reload={res.reload} busy={res.busy}><SelectFilter label="История" value={scope} change={setScope} options={[["current","Новый бот"],["all","Вся база · архив"]]}/></PeriodToolbar>
+    <AdminSectionPanel title="Найти пользователя"><div className="cw-filters"><form noValidate className="cw-filters" onSubmit={event=>{event.preventDefault();setQ(input.trim());}}>
+      <label>ID, Telegram ID, имя или @username<input value={input} maxLength={64} onChange={e=>setInput(e.target.value)}/></label><Button type="submit" variant="outline">Найти</Button></form>
+      <SelectFilter label="Активность" value={activity} change={setActivity} options={[["all","Все"],["active","Активные за 24 часа"],["inactive","Неактивные за 24 часа"]]}/>
+      <SelectFilter label="Покупки" value={purchases} change={setPurchases} options={[["all","Все"],["yes","Есть оплаты"],["no","Нет оплат"]]}/>
+      <SelectFilter label="Пробный доступ" value={trial} change={setTrial} options={[["all","Все"],["available","Есть остаток"],["used","Без остатка"]]}/>
+      <SelectFilter label="Доставка" value={delivery} change={setDelivery} options={[["all","Все"],["available","Доступна"],["unavailable","Недоступна"]]}/>
+      <label>ID пригласившего<input inputMode="numeric" value={inviter} onChange={e=>{if(/^\d*$/.test(e.target.value))setInviter(e.target.value);}}/></label>
+      <SelectFilter label="Порядок" value={sort} change={setSort} options={[["recent","Сначала новые"],["oldest","Сначала старые"],["activity","Недавно активные"],["balance","По просмотрам"]]}/>
+    </div><p className="cw-report-note">Период отбирает дату первого запуска нового бота. Оплаты — сохранённые финансовые факты, обновляются отдельно. Нулевой остаток пробного сам по себе не доказывает доставку видео.</p></AdminSectionPanel>
+    <AdminSectionPanel title="Список пользователей"><Results resource={res}><DataTable label="Пользователи нового бота" head={["Пользователь","Первый запуск","Последнее действие","Просмотры / пробные","Оплаты","Пригласил / доставка"]}>
+      {res.data?.items.map(row=><tr key={row.id}><th scope="row"><Button variant="ghost" onClick={()=>select(String(row.id))}>{String(row.name||row.username||row.telegram_id)}</Button>
+        <small>№{String(row.id)} · {row.username?`@${row.username} · `:""}{String(row.telegram_id)}</small></th><td>{displayDate(row.started_at)}</td><td>{displayDate(row.last_activity_at)}</td>
+        <td>{String(row.views)} / {String(row.trial_remaining??0)}</td><td>{String(row.paid_orders??"—")}</td><td>{row.inviter_id?`№${row.inviter_id}`:"Самостоятельно"}<small>{row.delivery_blocked?"Доставка недоступна":"Доставка доступна"}</small></td></tr>)}</DataTable></Results>
+      <Pager page={page} more={res.data?.has_more} change={setPage}/></AdminSectionPanel><Provenance/>
+  </div>;
 }
 
 type ClipMedia = {id: string; preview_url: string; duration_seconds: number; was_trimmed: boolean; size_bytes: number};
@@ -536,6 +499,9 @@ function Catalogue({ kind, access, dirty, guard, author, openClips, retained = (
 }) {
   const [page, setPage] = useState(1);
   const [edit, setEdit] = useState<RecordRow | "create" | null>(null);
+  const [linkedClip] = useUrlState<string>("cw_clip", "");
+  const linked = useResource<RecordRow>(kind === "clips" && /^\d+$/.test(linkedClip) ? `/circles/clips/${linkedClip}/record` : null, true, false, catalogueReads);
+  useEffect(() => { if (linked.data) setEdit(linked.data); }, [linked.data]);
   const [query, setQuery] = useState("");
   const [committedQuery, setCommittedQuery] = useState("");
   const [status, setStatus] = useState("");
@@ -556,6 +522,7 @@ function Catalogue({ kind, access, dirty, guard, author, openClips, retained = (
   const writable = allowed(access, kind === "packs" ? "pricing.manage" : "content.edit");
   const finish = () => {
     setEdit(null); dirty(false);
+    if (linkedClip) updateUrl({cw_clip:null},true);
     requestAnimationFrame(() => { if (trigger.current?.isConnected) trigger.current.focus({preventScroll: true}); });
   };
   const open = (row: RecordRow | "create") => {
@@ -568,6 +535,7 @@ function Catalogue({ kind, access, dirty, guard, author, openClips, retained = (
   const selectedIndex = edit && edit !== "create" ? res.data?.items.findIndex(item => item.id === edit.id) ?? -1 : -1;
   const next = selectedIndex >= 0 ? res.data?.items[selectedIndex + 1] : undefined;
   return <section>
+    {linked.error && <ErrorNotice error={linked.error} retry={linked.reload}/>}
     {clips && <div className="circles-filters">
       <form noValidate onSubmit={event => {event.preventDefault(); setCommittedQuery(query.trim()); setPage(1);}}>
         <label>Автор
@@ -662,11 +630,13 @@ export default function AdminCircles({ access, onLeaveGuard }: {
   access: TeamIdentity; onLeaveGuard?: (guard: Guard | null) => void;
 }) {
   const available = tabs.filter(([, permission]) => allowed(access, permission));
-  const [selected, select] = useUrlState<typeof tabs[number][0]>("circles_tab", available[0]?.[0] ?? "Пользователи");
+  const [selected, select] = useUrlState<string>("circles_tab", available[0]?.[0] ?? "Аналитика");
   const [catalogue, setKind] = useUrlState<"clips" | "authors" | "categories">("circles_catalogue", "clips");
   const kind = catalogue === "authors" || catalogue === "categories" ? catalogue : "clips";
   const [author, setAuthor] = useState<RecordRow>();
-  const [isTest, setTest] = useState(access.ledger_mode === "test");
+  const [realm, setRealm] = useUrlState("cw_realm",access.ledger_mode === "test"?"test":"live");
+  const isTest=realm==="test";
+  const setTest=(value:boolean)=>setRealm(value?"test":"live");
   const [dirty, setDirty] = useState(false);
   const [bulkRetained, setBulkRetained] = useState(false);
   const [leave, setLeave] = useState<(() => void) | null>(null);
@@ -677,21 +647,20 @@ export default function AdminCircles({ access, onLeaveGuard }: {
     if (dirty) window.addEventListener("beforeunload", unload);
     return () => { onLeaveGuard?.(null); window.removeEventListener("beforeunload", unload); };
   }, [dirty, onLeaveGuard]);
-  const tab = available.find(([name]) => name === selected)?.[0] ?? available[0]?.[0];
+  const tab = available.find(([name]) => name === (selected==="Покупки"?"Платежи":selected))?.[0] ?? available[0]?.[0];
   if (!tab) return <Empty>У вашей учётной записи нет доступа к разделам магазина.</Empty>;
   return <section className="partners-admin circles-admin" data-product="partners" aria-label="Кружочки">
-    <header className="circles-product-header"><p>Контент, пользователи и рост</p><span className="circles-product-badge">{isTest?"Тестовый учёт":"Реальный учёт"}</span></header>
     <nav className="partners-admin-nav" aria-label="Разделы магазина">{available.map(([name]) =>
       <Button key={name} variant="ghost" aria-current={tab === name ? "page" : undefined}
-        onClick={() => guard(() => select(name))}>{name}</Button>)}</nav>
-    {(tab === "Пользователи" || tab === "Покупки" || tab === "Аналитика" || tab === "Рефералы") && <label>Учёт
+        onClick={() => guard(() => updateUrl({circles_tab:name,cw_page:null}))}>{name}</Button>)}</nav>
+    {(tab === "Пользователи" || tab === "Платежи" || tab === "Аналитика" || tab === "Рефералы") && <label>Учёт
       <select value={String(isTest)} onChange={event => {
         const next = event.target.value === "true"; guard(() => setTest(next));
       }}>
         <option value="false">Реальный</option><option value="true">Тестовый</option>
       </select></label>}
     {tab === "Пользователи" && <Customers key={String(isTest)} isTest={isTest} canGrant={allowed(access, "access.manage")} guard={guard} changed={setDirty} />}
-    {tab === "Покупки" && <Purchases key={String(isTest)} isTest={isTest} />}
+    {tab === "Платежи" && <React.Suspense fallback={<Loading/>}><CirclesPayments key={String(isTest)} isTest={isTest}/></React.Suspense>}
     {tab === "Аналитика" && <React.Suspense fallback={<Loading/>}><CirclesAnalytics key={String(isTest)} isTest={isTest}/></React.Suspense>}
     {tab === "Рефералы" && <React.Suspense fallback={<Loading/>}><CirclesReferrals key={String(isTest)} isTest={isTest}
       canManage={allowed(access,"payouts.manage")} guard={guard} setDirty={setDirty}/></React.Suspense>}

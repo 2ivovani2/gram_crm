@@ -15,7 +15,7 @@ from sqlalchemy import select
 from test_circles import catalog, context, tap
 
 from gramly_partners import circles_analytics as analytics
-from gramly_partners.circles_models import ClipAccess, Customer
+from gramly_partners.circles_models import ClipAccess, Customer, CustomerBotState
 from gramly_partners.db import build_session_factory
 
 pytestmark = [pytest.mark.asyncio, pytest.mark.skipif(os.environ.get("PARTNERS_ANALYTICS_LOAD_CHECK") != "1",
@@ -35,6 +35,11 @@ async def test_video_handler_with_concurrent_analytics(app, monkeypatch, tmp_pat
     async with sessions() as session, session.begin():
         user = await session.scalar(select(Customer))
         session.add(ClipAccess(customer_id=user.id, clip_id=clip))
+        # The prepared workspace must see the same bot/cohort as the real handler.
+        session.add_all(Customer(id=10000+i, telegram_id=20000+i, is_test=True) for i in range(500))
+        await session.flush()
+        session.add_all(CustomerBotState(customer_id=10000+i, interface_bot_id=settings.interface_bot_id,
+            started_at=datetime.now(UTC), snapshot={}) for i in range(500))
     timings = {False: [], True: []}
     phases = []
     for phase, enabled in enumerate((False, True, False, True)):
