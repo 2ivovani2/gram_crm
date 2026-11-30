@@ -81,7 +81,7 @@ export default function CirclesPayments({isTest}:{isTest:boolean}){
         <th scope="row"><Button variant="ghost" onClick={()=>setDetail(r.id)}>{r.id.slice(0,12)}</Button><small>{r.customer?.name||r.customer?.username||`№${r.customer_id}`} · №{r.customer_id}</small></th>
         <td>{labels[r.kind]||r.kind} · {num(r.units)}</td><td>{labels[r.gateway_provider||""]||labels[r.provider]||r.provider}<small>{labels[r.gateway_method||""]||labels[r.provider]||r.provider}</small></td>
         <td>{money(r)}</td><td><AdminStatus tone={r.status==="paid"?"success":["review","invoice_unknown"].includes(r.status)?"warning":"neutral"}>{labels[r.status]||r.status}</AdminStatus>{r.last_error_code&&<small>{r.last_error_code}</small>}</td>
-        <td>{date(r.created_at)}<small>{r.paid_at?date(r.paid_at):"Не оплачено"}</small></td></tr>)}</DataTable>:!list.busy&&!list.error&&<Empty>Нет заказов по выбранным фильтрам.</Empty>}
+        <td>{date(r.created_at)}<small>{r.paid_at?date(r.paid_at):["paid","refunded"].includes(r.financial_status)?"Время оплаты неизвестно":"Не оплачено"}</small></td></tr>)}</DataTable>:!list.busy&&!list.error&&<Empty>Нет заказов по выбранным фильтрам.</Empty>}
       <Pager page={page} more={list.data?.has_more} change={setPage}/>
     </AdminSectionPanel><Provenance/>
   </div>;

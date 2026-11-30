@@ -185,10 +185,11 @@ async def prepare_day(session, settings, realm, day, now):
     groups = defaultdict(Counter)
     inviters = dict((await session.execute(select(Customer.id, Customer.inviter_id)
         .where(Customer.id.in_({r.customer_id for r in orders})))).all()) if orders else {}
-    first_paid = dict((await session.execute(select(AnalyticsFinance.customer_id, func.min(AnalyticsFinance.paid_at))
+    first_paid = dict((await session.execute(select(AnalyticsFinance.customer_id, AnalyticsFinance.id)
         .join(Order, AnalyticsFinance.id == "order:" + Order.id).where(AnalyticsFinance.customer_id.in_(inviters),
-        AnalyticsFinance.is_test == realm, Order.interface_bot_id == bot,
-        AnalyticsFinance.payment_status.in_(("paid", "refunded"))).group_by(AnalyticsFinance.customer_id))).all()) if orders else {}
+        AnalyticsFinance.is_test == realm, Order.interface_bot_id == bot, AnalyticsFinance.paid_at.is_not(None),
+        AnalyticsFinance.payment_status.in_(("paid", "refunded"))).distinct(AnalyticsFinance.customer_id)
+        .order_by(AnalyticsFinance.customer_id, AnalyticsFinance.paid_at, AnalyticsFinance.id))).all()) if orders else {}
     for order in orders:
         state = payment_status(order)
         for basis, stamp in (("created", order.created_at), ("paid", order.paid_at)):
@@ -197,8 +198,8 @@ async def prepare_day(session, settings, realm, day, now):
             key = (basis, order.customer_id, inviters.get(order.customer_id), order.provider,
                    order.method or "unknown", order.kind, state, order.currency or "unknown")
             value = groups[key]
-            value.update(first=int(state in {"paid", "refunded"} and order.paid_at == first_paid.get(order.customer_id)),
-                repeat=int(state in {"paid", "refunded"} and order.paid_at != first_paid.get(order.customer_id)), attempts=1, invoices=int(order.invoice_created), paid=int(state in {"paid", "refunded"}),
+            value.update(first=int(state in {"paid", "refunded"} and order.id == first_paid.get(order.customer_id)),
+                repeat=int(state in {"paid", "refunded"} and order.id != first_paid.get(order.customer_id)), attempts=1, invoices=int(order.invoice_created), paid=int(state in {"paid", "refunded"}),
                 refunded=int(state == "refunded" or refunds.get(order.id, 0) > 0), review=int(order.status in {"review", "invoice_unknown"}),
                 pending=int(state in {"queued", "creating", "pending", "checkout"}),
                 failed=int(state in {"failed", "expired", "dead"}), **amounts([order], refunds))
@@ -270,7 +271,10 @@ async def collect_slices(session, settings, realm, now):
     remaining = await session.scalar(select(AnalyticsDirty.day).where(AnalyticsDirty.is_test == realm).limit(1))
     finance = await session.get(ReportSnapshot, "circles:finance:backfill")
     waiting = await session.scalar(select(AnalyticsFinanceChange.id).where(AnalyticsFinanceChange.at <= now).limit(1))
-    financial_complete = bool(finance and finance.payload.get("orders_done") and finance.payload.get("grants_done") and waiting is None)
+    missing_date = await session.scalar(select(AnalyticsFinance.id).join(Order, AnalyticsFinance.id == "order:" + Order.id)
+        .where(AnalyticsFinance.is_test == realm, Order.interface_bot_id == settings.interface_bot_id,
+               AnalyticsFinance.payment_status.in_(("paid", "refunded")), AnalyticsFinance.paid_at.is_(None)).limit(1))
+    financial_complete = bool(missing_date is None and finance and finance.payload.get("orders_done") and finance.payload.get("grants_done") and waiting is None)
     await save(session, key, {"backfill_complete": remaining is None, "financial_complete": financial_complete,
         "cutover_at": CUTOVER.isoformat(), "source_at": now.isoformat()}, now)
 

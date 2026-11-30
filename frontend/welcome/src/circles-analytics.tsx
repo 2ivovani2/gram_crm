@@ -57,7 +57,7 @@ export default function CirclesAnalytics({isTest}:{isTest:boolean}){
         <Metric label="Первая оплата за 24 часа" value={percent(cohort?.conversion,reliable&&moneyKnown)} detail={`${num(cohort?.conversion.numerator)} из ${num(cohort?.conversion.denominator)}; ещё наблюдаем ${num(cohort?.immature)}`}/></div>
       <div className="cw-split"><Trend rows={o.series}/><AdminSectionPanel title="Покупки за период" description="Дата подтверждённой оплаты. Возвращённые заказы исключены из номинала.">
         <div className="cw-kpis"><Metric label="Оплаченные заказы" value={summary.paid||0} known={moneyKnown} detail="Включая впоследствии возвращённые"/>
-          <Metric label="Повторные плательщики" value={data.payments.repeat_payers} known={moneyKnown} detail="Сделали оплату после своей первой покупки нового бота"/></div>
+          <Metric label="Первые / повторные покупки" value={`${num(summary.first||0)} / ${num(summary.repeat||0)}`} known={moneyKnown} detail="По последовательности подтверждённых покупок в новом боте"/></div>
         <h3>Оплаченный номинал</h3><Money values={summary} known={moneyKnown}/>
         <p className="cw-report-note">Валюты не складываются. Ручные выдачи не входят в денежные показатели.</p>
         <Button variant="outline" onClick={()=>updateUrl({circles_tab:"Платежи",cw_basis:"paid"})}>Открыть платежи</Button>

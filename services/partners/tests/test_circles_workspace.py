@@ -181,3 +181,37 @@ async def test_new_activity_does_not_invalidate_an_already_published_snapshot(ap
         after=await read(session,settings,True,basis="paid")
         assert after["coverage"]["financial"] is True
         assert after["payments"] == before["payments"]
+
+
+async def test_equal_payment_timestamps_have_only_one_first_purchase(app):
+    await seed(app)
+    sessions,settings,_=context(app)
+    async with sessions() as session,session.begin():
+        first=await session.get(Order,'new-order')
+        duplicate=Order(id='same-timestamp',customer_id=first.customer_id,interface_bot_id=first.interface_bot_id,
+            is_test=True,kind='views',units=first.units,pack_id=first.pack_id,provider='crypto_pay',price_cents=750,
+            status='paid',provider_invoice_id='same-timestamp',paid_at=first.paid_at,
+            created_at=first.created_at,expires_at=first.expires_at)
+        session.add(duplicate)
+        await session.flush()
+        await roll_finance(session,utcnow())
+        await collect_slices(session,settings,True,utcnow())
+    async with sessions() as session:
+        data=await read(session,settings,True,basis='paid')
+        assert data['payments']['summary']['first']==1
+        assert data['payments']['summary']['repeat']==1
+        assert data['payments']['summary']['usd_cents']==1500
+
+
+async def test_missing_payment_time_is_unknown_and_never_silently_zero(app):
+    await seed(app)
+    sessions,settings,_=context(app)
+    async with sessions() as session,session.begin():
+        order=await session.get(Order,'new-order')
+        order.paid_at=None
+        await session.flush()
+        await roll_finance(session,utcnow())
+        await collect_slices(session,settings,True,utcnow())
+    async with sessions() as session:
+        data=await read(session,settings,True,basis='paid')
+        assert data['coverage']['financial'] is False
