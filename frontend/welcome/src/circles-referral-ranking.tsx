@@ -19,11 +19,11 @@ export default function CirclesReferralRanking({isTest,history}:{isTest:boolean;
   const list=useResource<Ranking>(`/circles/referrals?ranking=true&is_test=${isTest}&${query}&sort=${sort}&q=${encodeURIComponent(q)}&page=${page}`,true,false,{refresh:"manual"});
   const detail=useResource<Detail>(selected?`/circles/referrals/${selected}/report?is_test=${isTest}&${query}&page=${page}`:null,true,false,{refresh:"manual"});
   const meta=selected?detail.data:list.data;
-  const known=Boolean(meta?.coverage.financial&&!meta.stale);
+  const known=Boolean(meta?.coverage.financial&&!meta.stale&&!(selected?detail.error:list.error));
   const resource=selected?detail:list;
   const go=(values:Record<string,string|number|null>)=>updateUrl({...values,circles_referral_page:null});
   return <div className="cw-page"><PeriodToolbar reload={resource.reload} busy={resource.busy}/>
-    {resource.error&&<ErrorNotice error={resource.error} retry={resource.reload}/>}{resource.busy&&!resource.data&&<Loading/>}{meta&&<CoverageNotice data={meta}/>}
+    {resource.error&&<ErrorNotice error={resource.error} retry={resource.reload}/>}{resource.busy&&!resource.data&&<Loading/>}{meta&&<CoverageNotice data={{...meta,stale:meta.stale||Boolean(resource.error)}}/>}
     {selected?<><div className="cw-view-actions"><Button variant="outline" onClick={()=>go({cw_referrer:null})}>К рейтингу</Button>
       <Button variant="outline" onClick={()=>history(selected)}>Начисления и история</Button>
       <Button variant="outline" onClick={()=>go({circles_tab:"Пользователи",cw_inviter:selected})}>Приглашённые в реестре</Button>
@@ -48,7 +48,7 @@ export default function CirclesReferralRanking({isTest,history}:{isTest:boolean;
       {!list.data?.items.length&&!list.busy&&!list.error?<Empty>Нет пригласивших с новыми стартами в этом периоде.</Empty>:list.data&&<DataTable label="Рейтинг рефереров" head={["Пригласивший","Старты","Плательщики","Оплатили за 7 дней","Заказы","Суммы покупок","Заработок"]}>
         {list.data.items.map(r=><tr key={r.id}><th scope="row"><Button variant="ghost" onClick={()=>go({cw_referrer:r.id})}>{r.name||r.username||`№${r.id}`}</Button><small>№{r.id}{r.username?` · @${r.username}`:""}</small></th>
           <td><strong>{num(r.starts)}</strong></td><td>{known?num(r.payers):"—"}</td><td>{percent(r.conversion,known)}<small>{num(r.conversion.numerator)} / {num(r.conversion.denominator)} · ещё наблюдаем {num(r.immature)}</small></td>
-          <td>{known?num(r.orders):"—"}</td><td><Money values={r} known={known}/></td><td>{known?(r.earned_micro/1000000).toLocaleString("ru-RU",{maximumFractionDigits:6}):"—"} USDT</td></tr>)}</DataTable>}
+          <td>{known?num(r.orders):"—"}</td><td><Money values={r} known={known}/></td><td>{known&&meta?.coverage.referrals!==false?(r.earned_micro/1000000).toLocaleString("ru-RU",{maximumFractionDigits:6}):"—"} USDT</td></tr>)}</DataTable>}
       <Pager page={page} more={list.data?.has_more} total={list.data?.total} change={setPage}/>
     </AdminSectionPanel>}<Provenance/>
   </div>;

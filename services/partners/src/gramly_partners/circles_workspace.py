@@ -41,7 +41,7 @@ def ratio(a, b):
     return {"numerator": a, "denominator": b, "percent": round(100 * a / b, 1) if b else None}
 
 
-def bounds(period="since", since=None, until=None, now=None):
+def bounds(period="since", since=None, until=None, now=None, *, after_cutover=True):
     now = now or utcnow()
     today = now.astimezone(MOSCOW).date()
     end = until or today
@@ -61,7 +61,10 @@ def bounds(period="since", since=None, until=None, now=None):
         raise HTTPException(422, "Неизвестный период")
     if end > today or end < start or (period == "custom" and (end-start).days >= 90):
         raise HTTPException(422, "Выберите период до 90 дней, не позднее сегодняшнего дня")
-    return max(start, CUTOVER.astimezone(MOSCOW).date()), end
+    start = max(start, CUTOVER.astimezone(MOSCOW).date()) if after_cutover else start
+    if start > end:
+        raise HTTPException(422, "Период предшествует переезду; старые платежи доступны в архиве")
+    return start, end
 
 
 async def dirty(session, customers, dates=()):
@@ -225,7 +228,9 @@ async def prepare_day(session, settings, realm, day, now):
     earnings = await rows(session, select(ReferralEntry).where(ReferralEntry.is_test == realm,
         ReferralEntry.at >= lower, ReferralEntry.at < upper), budget)
     earned = Counter()
+    referral_finance = Counter()
     for entry, in earnings:
+        referral_finance.update(entry.metrics)
         earned[entry.customer_id] += entry.metrics.get("commission_micro", 0)
     from .circles_analytics_models import AnalyticsContentDay
     contents = await rows(session, select(AnalyticsContentDay, Clip.title, Author.name)
@@ -233,7 +238,7 @@ async def prepare_day(session, settings, realm, day, now):
         .where(AnalyticsContentDay.is_test == realm, AnalyticsContentDay.day == day), budget)
     openings = await rows(session, select(AnalyticsOpenDay.customer_id, AnalyticsOpenDay.clip_id).where(
         AnalyticsOpenDay.is_test == realm, AnalyticsOpenDay.day == day), budget)
-    payload = {"openings": [[customer, clip] for customer, clip in openings] if midnight(day) >= CUTOVER else [], "people": people, "invited": invited, "earnings": dict(earned),
+    payload = {"openings": [[customer, clip] for customer, clip in openings] if midnight(day) >= CUTOVER else [], "people": people, "invited": invited, "earnings": dict(earned), "referral_finance": dict(referral_finance),
         "activity": [{"id": r.customer_id, **r.counts} for r, in activity] if midnight(day) >= CUTOVER else [],
         "content": [{"id": r.clip_id, "title": title, "author_id": r.author_id, "author": author,
                      "category": r.category, **r.counts} for r, title, author in contents] if midnight(day) >= CUTOVER else [],
@@ -275,7 +280,9 @@ async def collect_slices(session, settings, realm, now):
         .where(AnalyticsFinance.is_test == realm, Order.interface_bot_id == settings.interface_bot_id,
                AnalyticsFinance.payment_status.in_(("paid", "refunded")), AnalyticsFinance.paid_at.is_(None)).limit(1))
     financial_complete = bool(missing_date is None and finance and finance.payload.get("orders_done") and finance.payload.get("grants_done") and waiting is None)
+    valuation = await session.scalar(select(ReferralSale.order_id).where(ReferralSale.is_test == realm, ReferralSale.stage == "valuation").limit(1))
     await save(session, key, {"backfill_complete": remaining is None, "financial_complete": financial_complete,
+        "referrals_complete": bool(settings.circles_referrals_started_at and valuation is None),
         "cutover_at": CUTOVER.isoformat(), "source_at": now.isoformat()}, now)
 
 
@@ -287,9 +294,11 @@ def combine(slices, lower, upper, now, filters=None, basis="created", group="day
     filters = filters or {}
     people, invited, activity, contents, payments = [], [], [], [], []
     earnings = Counter()
+    referral_finance = Counter()
     openings = set()
     for day, payload in slices:
         if lower <= day <= upper:
+            referral_finance.update(payload.get("referral_finance", {}))
             people.extend(payload.get("people", []))
             invited.extend(payload.get("invited", []))
             activity.extend({**r, "day": day.isoformat()} for r in payload.get("activity", []))
@@ -346,7 +355,7 @@ def combine(slices, lower, upper, now, filters=None, basis="created", group="day
     return {"overview": {"unique_opens": len(openings), "random_users": sum(v > 0 for v in spins.values()),
             "repeat_random_users": sum(v > 1 for v in spins.values()), "started": len(people), "active": len(active), "cohorts": cohorts, "retention": retention,
             "totals": dict(totals), "series": [{"date": k, **dict(v)} for k, v in sorted(daily.items())]},
-        "referrers": refs, "invited": invited, "content": sorted(content.values(), key=lambda r: (-r.get("delivery", 0), r["id"]))[:30],
+        "referral_finance": dict(referral_finance), "referrers": refs, "invited": invited, "content": sorted(content.values(), key=lambda r: (-r.get("delivery", 0), r["id"]))[:30],
         "payments": {"summary": {**dict.fromkeys(FIELDS, 0), **dict(summary)}, "groups": [{"key": k, **dict(v)} for k, v in sorted(groups.items())],
                      "payers": len({r["customer"] for r in payments if r.get("paid")}),
                      "first_payers": len({r["customer"] for r in payments if r.get("first")}),
@@ -384,6 +393,7 @@ async def read(session, settings, realm, period="since", since=None, until=None,
     data["catalogue"] = (catalogue.payload.get("data") or {}).get("catalogue") if catalogue else None
     data["reactions"] = (catalogue.payload.get("data") or {}).get("reactions") if catalogue else None
     data.update(source_at=source.isoformat() if source else None, stale=stale, since=lower.isoformat(), until=upper.isoformat(),
-        coverage={"financial": complete and financial_ready and not stale, "behavior": bool(behavioral), "prepared": complete,
+        coverage={"financial": complete and financial_ready and not stale,
+                  "referrals": complete and financial_ready and not stale and bool(saved and saved.payload.get("referrals_complete")), "behavior": bool(behavioral), "prepared": complete,
                   "holes": len(holes), "tracking_since": observed.get("tracking_since"), "partial_cutover_day": midnight(lower)<CUTOVER})
     return data

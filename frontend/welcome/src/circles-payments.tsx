@@ -38,7 +38,7 @@ export default function CirclesPayments({isTest}:{isTest:boolean}){
   const filters=new URLSearchParams({scope,basis,group,provider,method,currency,status,kind,sort});
   if(customer)filters.set("customer",customer);if(inviter)filters.set("inviter",inviter);
   const extra=`&${filters}`;
-  const report=useWorkspace(isTest,extra),data=report.data;
+  const report=useWorkspace(isTest,extra,scope==="current"),data=report.data;
   if(q)filters.set("q",q);
   const list=useResource<Page>(`/circles/purchases?workspace=true&is_test=${isTest}&${query}&${filters}&page=${page}`,true,false,{refresh:"manual"});
   const known=scope==="current"&&Boolean(data?.coverage.financial&&!data.stale)&&!q;
@@ -47,7 +47,7 @@ export default function CirclesPayments({isTest}:{isTest:boolean}){
   const options=(keys:string[])=>[["all","Все"],...keys.map(key=>[key,labels[key]||key])] as [string,string][];
   if(detail)return <div className="cw-page"><Detail id={detail} isTest={isTest} close={()=>setDetail("")}/></div>;
   return <div className="cw-page"><header className="cw-title"><div><h2>Платежи</h2><p>Полный реестр заказов, способы оплаты и подтверждённые суммы.</p></div></header>
-    <PeriodToolbar reload={refresh} busy={list.busy||report.busy}><SelectFilter label="История" value={scope} change={setScope} options={[["current","Новый бот"],["all","Вся история · архив"]]}/>
+    <PeriodToolbar reload={refresh} busy={list.busy||report.busy} sinceLabel={scope==="all"?"Вся история":"После переезда"}><SelectFilter label="История" value={scope} change={setScope} options={[["current","Новый бот"],["all","Вся история · архив"]]}/>
       <SelectFilter label="Дата периода" value={basis} change={setBasis} options={[["created","Создание заказа"],["paid","Подтверждённая оплата"]]}/></PeriodToolbar>
     <div className="cw-kpis"><Metric label={basis==="paid"?"Заказы с датой оплаты":"Созданные счета"} value={basis==="paid"?s.paid||0:s.invoices||0} known={known} detail="С подтверждённым идентификатором счёта"/>
       <Metric label="Оплаченные заказы" value={s.paid||0} known={known} detail="Включая впоследствии возвращённые" primary/>
@@ -68,7 +68,7 @@ export default function CirclesPayments({isTest}:{isTest:boolean}){
       </div></details></div></AdminSectionPanel>
     {report.error&&<ErrorNotice error={report.error} retry={report.reload}/>}
     {data&&<CoverageNotice data={data}/>}
-    {scope==="all"&&<p role="status">Архив содержит все старые и новые заказы; период не ограничивает список. Сводка ниже относится только к выбранному периоду нового бота и в архивном режиме скрыта.</p>}
+    {scope==="all"&&<p role="status">Архив включает старого и нового бота. «Вся история» снимает ограничение по датам; остальные периоды фильтруют выбранную дату. Агрегаты нового бота здесь скрыты.</p>}
     <AdminSectionPanel title="Суммы и распределение" description="Итоги всех подходящих записей, а не текущей страницы. Ручные начисления исключены; валюты раздельно."
       actions={<SelectFilter label="Группировать" value={group} change={setGroup} options={[["day","По дням"],["provider","По кассам"],["method","По способам"],["kind","По продуктам"]]}/>}>
       <Money values={s} known={known}/>{!known?<p className="cw-report-note">Итоги недоступны для текущего архива, поиска по номеру или ещё не сверенного снимка.</p>:

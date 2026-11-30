@@ -153,10 +153,12 @@ async def purchases(session, settings, realm, filters):
         (GatewayCheckout.target_kind == 'circles') & (GatewayCheckout.target_id == Order.id)).join(Customer, Customer.id == Order.customer_id)
     query = query.where(Order.is_test == realm)
     if filters.scope == 'current':
-        lower, upper = bounds(filters.period, filters.since, filters.until)
+        query = query.where(Order.interface_bot_id == settings.interface_bot_id)
+    if filters.scope == 'current' or filters.period != 'since':
+        lower, upper = bounds(filters.period, filters.since, filters.until, after_cutover=filters.scope == 'current')
         at = Order.created_at if filters.basis == 'created' else Order.paid_at
-        query = query.where(Order.interface_bot_id == settings.interface_bot_id,
-            at >= max(midnight(lower), CUTOVER), at < midnight(upper+timedelta(days=1)))
+        query = query.where(at >= (max(midnight(lower), CUTOVER) if filters.scope == 'current' else midnight(lower)),
+                            at < midnight(upper+timedelta(days=1)))
     state = case((Order.status.in_(('paid','refunded')), Order.status), (Order.cancelled_at.is_not(None), 'cancelled'), else_=Order.status)
     predicates = {'provider': case((Order.provider == 'hosted', GatewayCheckout.provider), else_=Order.provider),
         'method': case((Order.provider=='hosted', Order.gateway_method), (Order.provider=='telegram_stars', 'stars'), else_='crypto'),

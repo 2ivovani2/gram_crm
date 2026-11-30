@@ -215,3 +215,24 @@ async def test_missing_payment_time_is_unknown_and_never_silently_zero(app):
     async with sessions() as session:
         data=await read(session,settings,True,basis='paid')
         assert data['coverage']['financial'] is False
+
+
+async def test_archived_payments_keep_their_original_dates_and_filters(app,client):
+    app.include_router(router)
+    await seed(app)
+    async with app.state.sessions() as session,session.begin():
+        old=await session.get(Order,'old-order')
+        old.created_at=CUTOVER-timedelta(days=2)
+        old.paid_at=CUTOVER-timedelta(days=2)
+    result=await client.get(PREFIX+'/purchases?workspace=true&is_test=true&scope=all&period=custom&since=2026-11-23&until=2026-11-23',headers=admin_headers())
+    assert result.status_code==200,result.text
+    assert [r['id'] for r in result.json()['items']]==['old-order']
+
+
+async def test_referral_finance_keeps_signed_ledger_adjustments():
+    from gramly_partners.circles_workspace import combine
+    day=datetime(2026,11,29).date()
+    data=combine([(day,{'referral_finance':{'commission_micro':800000,'gramly_micro':200000,'paid':500000}}),
+                  (day+timedelta(days=1),{'referral_finance':{'commission_micro':-80000,'gramly_micro':-20000,'network_fee_micro':1000}})],
+                 day,day+timedelta(days=1),utcnow())
+    assert data['referral_finance']=={'commission_micro':720000,'gramly_micro':180000,'paid':500000,'network_fee_micro':1000}

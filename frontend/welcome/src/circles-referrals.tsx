@@ -5,6 +5,7 @@ import {date} from "./partners/api";
 import {Confirm, Empty, ErrorNotice, Loading, useMutation, useResource} from "./partners/shared";
 import {useUrlState} from "./url-state";
 import CirclesReferralRanking from "./circles-referral-ranking";
+import {CoverageNotice,Metric,num,PeriodToolbar,useWorkspace} from "./circles-workspace-ui";
 
 type Row = {id:string; customer_id?:number; username?:string; status?:string; revision?:number;
   valuation_pending?:boolean;
@@ -74,25 +75,46 @@ function PayoutDetail({id,isTest,close,updated,setDirty}:{id:string;isTest:boole
   </AdminSectionPanel>;
 }
 
+function ReferralFinance({isTest}:{isTest:boolean}) {
+  const resource=useWorkspace(isTest),data=resource.data,m=data?.referral_finance||{};
+  const known=Boolean(data?.coverage.referrals&&!data.stale);
+  const value=(key:string)=>known?`${((m[key]||0)/1000000).toLocaleString("ru-RU",{maximumFractionDigits:6})} USDT`:"—";
+  const costsComplete=known&&(m.valuations||0)>0&&!m.fees_unknown;
+  return <div className="cw-page"><PeriodToolbar reload={resource.reload} busy={resource.busy}/>
+    {resource.error&&<ErrorNotice error={resource.error} retry={resource.reload}/>}{resource.busy&&!data&&<Loading/>}{data&&<CoverageNotice data={data}/>}
+    <p className="cw-report-note">{!known?"Реферальный денежный снимок ещё не готов или ожидает валютного расчёта. Неизвестные суммы не считаются нулевыми.":"Суммы взяты из сохранённого реестра начислений и корректировок."}</p>
+    <div className="cw-kpis"><Metric label="Пригласившим" value={value("commission_micro")} detail="Начисления за вычетом корректировок возвратов; по ставке каждой покупки"/>
+      <Metric label="Gramly до расходов" value={value("gramly_micro")} detail="20% по текущим условиям; без пригласившего — 100%" primary/>
+      <Metric label="Выплачено за период" value={value("paid")} detail="Завершённые ручные выплаты, не резерв заявок"/>
+      <Metric label="После известных расходов" value={known?`${num(((m.gramly_micro||0)-(m.merchant_fee_micro||0)-(m.network_fee_micro||0))/1000000)} USDT`:"—"}
+        detail={costsComplete?"Учтены известные комиссии. Это не чистая прибыль":"Предварительный результат: расходы покрыты не полностью"}/></div>
+    <AdminSectionPanel title="Расходы и возвраты" description="Сохранённые денежные события реферальной программы. Старые оплаты до её включения не пересчитываются.">
+      <dl className="cw-detail-list">{[["Возвраты","refund_micro"],["Комиссия мерчанта","merchant_fee_micro"],["Сеть за счёт Gramly","network_fee_micro"]].map(([label,key])=><div key={key}><dt>{label}</dt><dd>{key==="merchant_fee_micro"&&!costsComplete?"Неизвестно":value(key)}</dd></div>)}</dl>
+      <p className="cw-report-note">Оплат с неизвестной комиссией: {known?num(m.fees_unknown||0):"—"}. Актуальные резервы и обязательства каждого участника — во вкладке «Все кошельки»; заявки и решения — во «Выплатах».</p>
+    </AdminSectionPanel>
+  </div>;
+}
+
 export default function CirclesReferrals({isTest,canManage,guard,setDirty}:{isTest:boolean;canManage:boolean;guard:(go:()=>void)=>void;setDirty:(value:boolean)=>void}) {
   const [selected,setSelected]=useUrlState<string>("circles_referral_screen","ranking");
-  const screen=["ranking","participants","entries","payouts"].includes(selected)?selected:"ranking";
+  const screen=["ranking","finance","participants","entries","payouts"].includes(selected)?selected:"ranking";
   const [page,setPage]=useUrlState<string>("circles_referral_page","1");
   const [status,setStatus]=useUrlState<string>("circles_referral_status","all");
   const [detail,setDetail]=useUrlState<string>("circles_referral_payout","");
   const [customer,setCustomer]=useUrlState<string>("circles_referral_customer","");
   const path=screen==="participants"?"/circles/referrals":screen==="entries"?"/circles/referrals/entries":"/circles/referral-payouts";
-  const resource=useResource<Page>(screen==="ranking"?null:`${path}?is_test=${isTest}&page=${/^\d+$/.test(page)?page:"1"}${screen==="payouts"?`&status=${encodeURIComponent(status)}`:""}${screen==="entries"&&/^\d+$/.test(customer)?`&customer_id=${customer}`:""}`,true,false,{refresh:"manual"});
+  const resource=useResource<Page>(["ranking","finance"].includes(screen)?null:`${path}?is_test=${isTest}&page=${/^\d+$/.test(page)?page:"1"}${screen==="payouts"?`&status=${encodeURIComponent(status)}`:""}${screen==="entries"&&/^\d+$/.test(customer)?`&customer_id=${customer}`:""}`,true,false,{refresh:"manual"});
   if(detail&&canManage)return <PayoutDetail key={detail} id={detail} isTest={isTest} close={()=>guard(()=>setDetail(""))} updated={resource.reload} setDirty={setDirty}/>;
   return <AdminSectionPanel title="Реферальная программа" description="80% — пригласившему, 20% — Gramly до расходов. Старые операции сохраняют прежние условия. Балансы и заявки актуальны; аналитические снимки обновляются отдельно раз в 15 минут.">
-    <div className="partners-actions"><AdminSegmented label="Реферальный учёт" value={screen} items={[{value:"ranking",label:"Привлечение"},{value:"participants",label:"Все кошельки"},{value:"entries",label:"Начисления и история"},{value:"payouts",label:"Выплаты"}]}
-      onChange={value=>guard(()=>{setSelected(value);setPage("1");})}/>{screen!=="ranking"&&<Button variant="outline" onClick={resource.reload} disabled={resource.busy}>Обновить</Button>}</div>
+    <div className="partners-actions"><AdminSegmented label="Реферальный учёт" value={screen} items={[{value:"ranking",label:"Привлечение"},{value:"finance",label:"Финансы"},{value:"participants",label:"Все кошельки"},{value:"entries",label:"Начисления и история"},{value:"payouts",label:"Выплаты"}]}
+      onChange={value=>guard(()=>{setSelected(value);setPage("1");})}/>{!["ranking","finance"].includes(screen)&&<Button variant="outline" onClick={resource.reload} disabled={resource.busy}>Обновить</Button>}</div>
+    {screen==="finance"&&<ReferralFinance isTest={isTest}/>}
     {screen==="ranking"&&<CirclesReferralRanking isTest={isTest} history={id=>{setCustomer(id);setSelected("entries");setPage("1");}}/>}
     {screen==="payouts"&&<label>Статус заявки<select value={status} onChange={e=>{setStatus(e.target.value);setPage("1")}}><option value="all">Все</option>{Object.entries(states).map(([key,label])=><option key={key} value={key}>{label}</option>)}</select></label>}
     {screen==="entries"&&customer&&<Button variant="outline" onClick={()=>{setCustomer("");setPage("1")}}>Все участники</Button>}
     {resource.error&&<ErrorNotice error={resource.error} retry={resource.reload}/>}
-    {screen!=="ranking"&&resource.busy&&!resource.data&&<Loading/>}
-    {screen!=="ranking"&&(resource.data?.items.length?<div className="circles-table-scroll" tabIndex={0}><table><caption>{screen==="participants"?"Реферальные балансы USDT":screen==="payouts"?"Заявки на вывод USDT":"Денежный реестр USDT"}</caption>
+    {!["ranking","finance"].includes(screen)&&resource.busy&&!resource.data&&<Loading/>}
+    {!["ranking","finance"].includes(screen)&&(resource.data?.items.length?<div className="circles-table-scroll" tabIndex={0}><table><caption>{screen==="participants"?"Реферальные балансы USDT":screen==="payouts"?"Заявки на вывод USDT":"Денежный реестр USDT"}</caption>
       <thead><tr><th>{screen==="participants"?"Участник":"Запись"}</th>{screen==="participants"?<><th>Доступно</th><th>Ожидает</th><th>В заявках</th><th>Выплачено</th><th>Корректировка</th></>:
         screen==="payouts"?<><th>Сумма</th><th>Состояние</th><th>Дата</th></>:<><th>Действие</th><th>Ожидает</th><th>Баланс</th><th>Резерв</th><th>Выплачено</th><th>Дата</th></>}<th>Действия</th></tr></thead>
       <tbody>{resource.data.items.map(row=><tr key={row.id}><th scope="row">{screen==="participants"?`№${row.id}${row.username?` · @${row.username}`:""}`:row.id}</th>

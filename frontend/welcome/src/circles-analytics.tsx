@@ -26,7 +26,7 @@ function Quality({isTest}:{isTest:boolean}){
   const resource=useResource<{data:{values:Record<string,number|null>;source_timestamps?:Record<string,number>};source_at:string;collected_at:string;stale:boolean}>(`/circles/analytics/quality?is_test=${isTest}`,true,false,{refresh:"manual"});
   useEffect(()=>{const timer=setInterval(()=>{if(!document.hidden)resource.reload();},900000);return()=>clearInterval(timer);},[isTest]);
   const data=resource.data,values=data?.data?.values||{};
-  const stale=!data||data.stale||!data.collected_at||Date.now()-Date.parse(data.collected_at)>1200000;
+  const stale=Boolean(resource.error)||!data||data.stale||!data.collected_at||Date.now()-Date.parse(data.collected_at)>1200000;
   const items:[[string,string,string],...([string,string,string])[]]=[["Кнопки · p50","callback_p50","callback_samples"],["Кнопки · p95","callback_p95","callback_samples"],["Видео · p50","video_p50","video_samples"],["Видео · p95","video_p95","video_samples"],["Первое видео · p95","cold_p95","cold_samples"],["Видео из кэша · p95","cached_p95","cached_samples"]];
   return <><div className="cw-view-actions"><Button variant="outline" onClick={resource.reload}>Обновить качество</Button></div>{resource.error&&<ErrorNotice error={resource.error} retry={resource.reload}/>}
     {resource.busy&&!data&&<Loading/>}<p className="cw-report-note">Окно Prometheus: последние 15 минут. Квантили — от 20 наблюдений. {stale?"Снимок отсутствует или устарел.":`Источник: ${data?.source_at||data?.collected_at}`}</p>

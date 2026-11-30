@@ -8,10 +8,11 @@ import "./circles-workspace.css";
 
 export type Rate={numerator:number;denominator:number;percent:number|null};
 export type Values=Record<string,number>;
-export type Coverage={financial:boolean;behavior:boolean;prepared:boolean;holes:number;tracking_since?:string;partial_cutover_day?:boolean};
+export type Coverage={financial:boolean;referrals?:boolean;behavior:boolean;prepared:boolean;holes:number;tracking_since?:string;partial_cutover_day?:boolean};
 export type Report={source_at:string|null;stale:boolean;since:string;until:string;coverage:Coverage;
   overview:{unique_opens:number;random_users:number;repeat_random_users:number;started:number;active:number;totals:Values;series:({date:string}&Values)[];retention:Record<string,Rate>;
     cohorts:Record<string,{conversion:Rate;repeat:Rate;immature:number;per_user:Record<string,string|null>;funnel:number[]}>};
+  referral_finance?:Values;
   payments:{summary:Values;groups:({key:string}&Values)[];payers:number;first_payers:number;repeat_payers:number;basis:string};
   content:({id:number;title:string;author:string;author_id:number;category:string}&Values)[];
   catalogue?:{authors:Values;clips:Values;categories:number}|null;
@@ -33,14 +34,14 @@ export function useWorkspaceQuery() {
   if(period==="custom"){params.set("since",since);params.set("until",until);}
   return params.toString();
 }
-export function useWorkspace(isTest:boolean,extra="") {
+export function useWorkspace(isTest:boolean,extra="",enabled=true) {
   const query=useWorkspaceQuery();
-  const resource=useResource<Report>(`/circles/analytics/workspace?is_test=${isTest}&${query}${extra}`,true,false,{refresh:"manual"});
+  const resource=useResource<Report>(enabled?`/circles/analytics/workspace?is_test=${isTest}&${query}${extra}`:null,true,false,{refresh:"manual"});
   const last=useRef(Date.now());
-  useEffect(()=>{last.current=Date.now();const refresh=()=>{if(!document.hidden&&Date.now()-last.current>=900000){last.current=Date.now();resource.reload();}};
+  useEffect(()=>{last.current=Date.now();const refresh=()=>{if(enabled&&!document.hidden&&Date.now()-last.current>=900000){last.current=Date.now();resource.reload();}};
     const timer=setInterval(refresh,900000);document.addEventListener("visibilitychange",refresh);
-    return()=>{clearInterval(timer);document.removeEventListener("visibilitychange",refresh);};},[query,isTest,extra]);
-  return resource;
+    return()=>{clearInterval(timer);document.removeEventListener("visibilitychange",refresh);};},[query,isTest,extra,enabled]);
+  return {...resource,data:resource.data?{...resource.data,stale:resource.data.stale||Boolean(resource.error)}:null};
 }
 export function useFilter(key:string,fallback="all") {
   const [value]=useUrlState(key,fallback);
@@ -49,14 +50,14 @@ export function useFilter(key:string,fallback="all") {
 export function SelectFilter({label,value,change,options}:{label:string;value:string;change:(v:string)=>void;options:[string,string][]}) {
   return <label>{label}<select aria-label={label} value={value} onChange={e=>change(e.target.value)}>{options.map(([v,name])=><option key={v} value={v}>{name}</option>)}</select></label>;
 }
-export function PeriodToolbar({children,reload,busy}:{children?:React.ReactNode;reload?:()=>void;busy?:boolean}) {
+export function PeriodToolbar({children,reload,busy,sinceLabel="После переезда"}:{children?:React.ReactNode;reload?:()=>void;busy?:boolean;sinceLabel?:string}) {
   const [period,setPeriod]=useFilter("cw_period","since");
   const [since]=useUrlState<string>("cw_since",""),[until]=useUrlState<string>("cw_until","");
   const [from,setFrom]=useState(since),[to,setTo]=useState(until),[error,setError]=useState("");
   useEffect(()=>{setFrom(since);setTo(until);},[since,until]);
   return <div className="cw-period"><AdminDataToolbar label="Период и фильтры отчёта">
     <SelectFilter label="Период · Москва" value={period} change={value=>{setError("");if(value!=="custom")setPeriod(value);else updateUrl({cw_period:"custom",cw_since:since||new Date().toLocaleDateString("en-CA",{timeZone:"Europe/Moscow"}),cw_until:until||new Date().toLocaleDateString("en-CA",{timeZone:"Europe/Moscow"}),cw_page:null});}}
-      options={[["since","После переезда"],["today","Сегодня"],["yesterday","Вчера"],["7","7 дней"],["30","30 дней"],["90","90 дней"],["custom","Свой диапазон"]]}/>
+      options={[["since",sinceLabel],["today","Сегодня"],["yesterday","Вчера"],["7","7 дней"],["30","30 дней"],["90","90 дней"],["custom","Свой диапазон"]]}/>
     {period==="custom"&&<form noValidate className="cw-date-range" onSubmit={e=>{e.preventDefault();const days=(Date.parse(to)-Date.parse(from))/86400000;
       if(!from||!to||!Number.isFinite(days)||days<0||days>=90){setError("Укажите диапазон от 1 до 90 дней");return;}
       setError("");updateUrl({cw_since:from,cw_until:to,cw_page:null,circles_referral_page:null});}}>

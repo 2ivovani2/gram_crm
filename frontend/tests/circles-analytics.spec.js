@@ -2,12 +2,13 @@ import {test,expect} from '@playwright/test';
 const origin=process.env.WELCOME_CATALOG_TEST_URL;
 test.skip(!origin,'Local Welcome server required');
 const at=new Date().toISOString();
-const coverage={financial:true,behavior:true,prepared:true,holes:0};
+const coverage={financial:true,referrals:true,behavior:true,prepared:true,holes:0};
 const meta={source_at:at,stale:false,since:'2026-11-25',until:'2026-11-30',coverage};
 const rate={numerator:6,denominator:100,percent:6};
 const cohort={conversion:rate,repeat:{numerator:2,denominator:100,percent:2},immature:20,per_user:{rub_cents:'150',usd_cents:'10',stars:'2'},funnel:[100,80,50,30,6]};
 const report={...meta,overview:{started:120,active:80,unique_opens:32,random_users:9,repeat_random_users:3,totals:{delivery:180,trial_delivery:90,like:20,dislike:3,spin:10},
   cohorts:{24:cohort,168:cohort},retention:{d1:rate,d7:rate,d30:{numerator:0,denominator:0,percent:null}},series:[{date:'2026-11-29',delivery:80,trial:40},{date:'2026-11-30',delivery:100,trial:50}]},
+  referral_finance:{commission_micro:12300000,gramly_micro:3000000,paid:2000000,merchant_fee_micro:100000,network_fee_micro:10000,valuations:10,fees_unknown:0},
   payments:{summary:{invoices:30,paid:6,pending:24,refunded:1,rub_cents:15000,usd_cents:1000,stars:65},payers:5,first_payers:4,repeat_payers:1,basis:'created',groups:[{key:'cispay',invoices:30,paid:6,pending:24,refunded:1,rub_cents:15000,usd_cents:0,stars:0,charged_amount_unknown:1,merchant_amount_unknown:1}]},
   catalogue:{authors:{total:8,active:6,inactive:2},clips:{total:24,active:20,inactive:4},categories:3},
   content:[{id:7,title:'Кружок для проверки',author:'Тестовая анкета',author_id:2,category:'female',delivery:20,view:25,open:18,like:9,dislike:1}],
@@ -62,6 +63,10 @@ for(const width of [390,430,1440])test(`workspace analytics and registries remai
   await nav.getByRole('button',{name:'Рефералы',exact:true}).click();
   await expect(page.getByRole('heading',{name:'Кто приводит покупателей'})).toBeVisible();
   await expect(page.getByText('42',{exact:true})).toBeVisible();
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  await page.getByRole('button',{name:'Финансы',exact:true}).click();
+  await expect(page.getByText('Gramly до расходов',{exact:true})).toBeVisible();
+  await page.getByRole('button',{name:'Привлечение',exact:true}).click();
   await page.screenshot({path:`output/circles-analytics-workspace-20261130/referrals-${width}.png`,fullPage:true});
   await page.getByRole('button',{name:ref.name,exact:true}).click();
   await expect(page).toHaveURL(/cw_referrer=11/);
