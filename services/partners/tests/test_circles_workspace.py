@@ -264,3 +264,25 @@ async def test_report_budget_limits_fetch_before_materializing_rows():
             return [(1,),(2,)]
     with pytest.raises(ValueError,match='working_set_limit'):
         await rows(Session(),select(Customer.id),[MAX_ROWS-1])
+
+
+async def test_collector_reports_error_class_without_exception_payload(monkeypatch,caplog):
+    from types import SimpleNamespace
+
+    from gramly_partners import circles_analytics_collect as collector
+
+    class Settings:
+        def model_copy(self,**kwargs):return self
+    class Engine:
+        disposed=False
+        async def dispose(self):self.disposed=True
+    async def fail(*args):
+        raise ValueError('private exception payload') from TimeoutError('private upstream detail')
+    engine=Engine()
+    monkeypatch.setattr(collector,'get_settings',Settings)
+    monkeypatch.setattr(collector,'build_session_factory',lambda settings:SimpleNamespace(kw={'bind':engine}))
+    monkeypatch.setattr(collector,'collect',fail)
+    await collector.main()
+    assert 'error_class=ValueError cause_class=TimeoutError' in caplog.text
+    assert 'private' not in caplog.text
+    assert engine.disposed

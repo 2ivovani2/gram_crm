@@ -1,6 +1,7 @@
 """Bounded incremental rollups; HTTP readers never invoke this collector."""
 import asyncio
 import logging
+import traceback
 from collections import Counter, defaultdict
 from datetime import datetime, time, timedelta
 from decimal import Decimal
@@ -735,8 +736,12 @@ async def main():
     try:
         async with httpx.AsyncClient() as client, asyncio.timeout(30):
             await collect(sessions, client, settings)
-    except Exception:
-        logger.warning("circles_analytics_collection_deferred")
+    except Exception as error:
+        cause = error.__cause__ or error
+        locations = [f"{frame.name}:{frame.lineno}" for frame in traceback.extract_tb(cause.__traceback__)
+                     if "/gramly_partners/" in frame.filename]
+        logger.warning("circles_analytics_collection_deferred error_class=%s cause_class=%s location=%s",
+                       type(error).__name__, type(cause).__name__, locations[-1] if locations else "unknown")
     finally:
         await sessions.kw["bind"].dispose()
 
