@@ -16,7 +16,7 @@ const report={...meta,overview:{started:120,active:80,unique_opens:32,random_use
 const ref={id:11,name:'Тестовый реферер с очень длинным именем для проверки переноса текста',username:'test_referrer',starts:42,payers:6,orders:8,conversion:rate,immature:10,earned_micro:12300000,rub_cents:15000,usd_cents:1000,stars:65};
 const user={id:21,name:'Тестовый покупатель',username:'test_buyer',telegram_id:999,views:20,trial_remaining:0,paid_orders:3,started_at:at,last_activity_at:at,inviter_id:11,delivery_blocked:false};
 const order={id:'order-123456789',customer_id:21,customer:user,kind:'views',units:20,status:'paid',financial_status:'paid',provider:'hosted',gateway_provider:'cispay',gateway_method:'sbp',gateway_amount:15000,gateway_currency:'RUB',created_at:at,paid_at:at,charged_amount:16000,merchant_amount:14900,merchant_currency:'RUB',events:[{status:'paid',observed_at:at,source_paid_at:at}]};
-async function setup(page,{partial=false,failed=false,permissions=['analytics.view','content.view','content.edit','pricing.manage','payouts.manage','access.manage']}={}){
+async function setup(page,{partial=false,behaviorGap=false,failed=false,permissions=['analytics.view','content.view','content.edit','pricing.manage','payouts.manage','access.manage']}={}){
   const requests=[];
   let failure=failed;
   await page.emulateMedia({reducedMotion:'reduce'});
@@ -27,7 +27,7 @@ async function setup(page,{partial=false,failed=false,permissions=['analytics.vi
     if(path==='/session')return route.fulfill({json:{username:'operator',permissions,is_super_admin:false,ledger_mode:'live',circles_enabled:true}});
     if(path==='/circles/analytics/workspace'){
       if(failure)return route.fulfill({status:503,json:{detail:'Отчёт временно недоступен'}});
-      return route.fulfill({json:{...report,coverage:partial?{...coverage,behavior:false,financial:false}:coverage}});
+      return route.fulfill({json:{...report,coverage:partial?{...coverage,behavior:false,financial:false}:behaviorGap?{...coverage,behavior:false}:coverage}});
     }
     if(path==='/circles/analytics/quality')return route.fulfill({json:{data:{values:{callback_p95:0.3,callback_p50:0.2,callback_samples:50,video_p95:2,video_samples:2,responses:52,errors:0,cache_hits:20,queue_age:0}},collected_at:at,source_at:at,stale:false}});
     if(path==='/circles/referrals'&&url.searchParams.get('ranking')==='true')return route.fulfill({json:{...meta,items:[ref],page:1,has_more:false,total:1}});
@@ -108,4 +108,11 @@ test('analytics navigation obeys real screen permissions',async({page})=>{
   const nav=page.getByRole('navigation',{name:'Разделы магазина'});await expect(nav).toBeVisible();
   await expect(nav.getByRole('button',{name:'Аналитика',exact:true})).toHaveCount(0);
   expect(requests.some(r=>r.path.startsWith('/circles/analytics'))).toBe(false);
+});
+
+test('financial conversion stays independent from incomplete behavioral funnel',async({page})=>{
+  await setup(page,{behaviorGap:true});await open(page);
+  await expect(page.locator('.studio-metric').filter({hasText:'Первая оплата за 24 часа'}).locator('strong')).toHaveText('6%');
+  await expect(page.getByText('Недостаточно данных для подтверждённой воронки.',{exact:true})).toBeVisible();
+  await expect(page.locator('.cw-detail-list').filter({hasText:'Повторная покупка за 7 дней'})).toContainText('2%');
 });

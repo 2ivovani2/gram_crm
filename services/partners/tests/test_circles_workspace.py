@@ -229,6 +229,24 @@ async def test_archived_payments_keep_their_original_dates_and_filters(app,clien
     assert [r['id'] for r in result.json()['items']]==['old-order']
 
 
+async def test_archived_customers_honor_dates_without_inventing_missing_starts(app,client):
+    app.include_router(router)
+    _,buyer,_=await seed(app)
+    sessions,settings,_=context(app)
+    async with sessions() as session,session.begin():
+        state=await session.get(CustomerBotState,(buyer,settings.interface_bot_id))
+        day=state.started_at.astimezone(ZoneInfo('Europe/Moscow')).date().isoformat()
+        session.add(Customer(telegram_id=99999,is_test=True,name='Unknown historical start'))
+    base=PREFIX+'/customers?workspace=true&is_test=true&scope=all'
+    all_rows=await client.get(base,headers=admin_headers())
+    selected=await client.get(base+f'&period=custom&since={day}&until={day}',headers=admin_headers())
+    empty=await client.get(base+'&period=custom&since=2026-11-23&until=2026-11-23',headers=admin_headers())
+    assert all_rows.status_code==selected.status_code==empty.status_code==200
+    assert len(all_rows.json()['items'])==5
+    assert len(selected.json()['items'])==4
+    assert empty.json()['items']==[]
+
+
 async def test_referral_finance_keeps_signed_ledger_adjustments():
     from gramly_partners.circles_workspace import combine
     day=datetime(2026,11,29).date()

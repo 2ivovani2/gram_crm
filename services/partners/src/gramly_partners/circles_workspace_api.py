@@ -103,9 +103,10 @@ async def customers(session, settings, realm, filters):
     query = select(Customer, start).outerjoin(CustomerBotState, (CustomerBotState.customer_id == Customer.id) &
                                             (CustomerBotState.interface_bot_id == settings.interface_bot_id))
     query = query.where(Customer.is_test == realm)
-    if filters.scope == 'current':
-        lower, upper = bounds(filters.period, filters.since, filters.until)
-        query = query.where(start >= max(midnight(lower), CUTOVER), start < midnight(upper+timedelta(days=1)))
+    if filters.scope == 'current' or filters.period != 'since':
+        lower, upper = bounds(filters.period, filters.since, filters.until, after_cutover=filters.scope == 'current')
+        query = query.where(start >= (max(midnight(lower), CUTOVER) if filters.scope == 'current' else midnight(lower)),
+                            start < midnight(upper+timedelta(days=1)))
     q = filters.q.strip().lstrip('@')
     if q:
         terms = [Customer.username.icontains(q, autoescape=True), Customer.name.icontains(q, autoescape=True)]

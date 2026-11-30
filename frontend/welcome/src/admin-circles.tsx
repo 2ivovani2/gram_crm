@@ -195,7 +195,7 @@ function Customers({ isTest, canGrant, guard, changed }: {
     {detail.busy&&!detail.data&&<Loading/>}{detail.data&&<CustomerDetail customer={detail.data} isTest={isTest} canGrant={canGrant} changed={changed}
       close={()=>guard(()=>{select("");res.reload();})}/>}</div>;
   return <div className="cw-page"><header className="cw-title"><div><h2>Пользователи</h2><p>Первые обращения в новый бот, активность и покупки. Баланс просмотров актуальный.</p></div></header>
-    <PeriodToolbar reload={res.reload} busy={res.busy}><SelectFilter label="История" value={scope} change={setScope} options={[["current","Новый бот"],["all","Вся база · архив"]]}/></PeriodToolbar>
+    <PeriodToolbar reload={res.reload} busy={res.busy} sinceLabel={scope==="all"?"Вся база":"После переезда"}><SelectFilter label="История" value={scope} change={setScope} options={[["current","Новый бот"],["all","Вся база · архив"]]}/></PeriodToolbar>
     <AdminSectionPanel title="Найти пользователя"><div className="cw-filters"><form noValidate className="cw-filters" onSubmit={event=>{event.preventDefault();setQ(input.trim());}}>
       <label>ID, Telegram ID, имя или @username<input value={input} maxLength={64} onChange={e=>setInput(e.target.value)}/></label><Button type="submit" variant="outline">Найти</Button></form>
       <SelectFilter label="Активность" value={activity} change={setActivity} options={[["all","Все"],["active","Активные за 24 часа"],["inactive","Неактивные за 24 часа"]]}/>
@@ -204,7 +204,7 @@ function Customers({ isTest, canGrant, guard, changed }: {
       <SelectFilter label="Доставка" value={delivery} change={setDelivery} options={[["all","Все"],["available","Доступна"],["unavailable","Недоступна"]]}/>
       <label>ID пригласившего<input inputMode="numeric" value={inviter} onChange={e=>{if(/^\d*$/.test(e.target.value))setInviter(e.target.value);}}/></label>
       <SelectFilter label="Порядок" value={sort} change={setSort} options={[["recent","Сначала новые"],["oldest","Сначала старые"],["activity","Недавно активные"],["balance","По просмотрам"]]}/>
-    </div><p className="cw-report-note">Период отбирает дату первого запуска нового бота. Оплаты — сохранённые финансовые факты, обновляются отдельно. Нулевой остаток пробного сам по себе не доказывает доставку видео.</p></AdminSectionPanel>
+    </div><p className="cw-report-note">Период отбирает дату первого запуска нового бота. В архиве «Вся база» снимает ограничение по датам; остальные периоды исключают записи без известной даты запуска. Оплаты обновляются отдельно. Нулевой остаток пробного сам по себе не доказывает доставку видео.</p></AdminSectionPanel>
     <AdminSectionPanel title="Список пользователей"><Results resource={res}><DataTable label="Пользователи нового бота" head={["Пользователь","Первый запуск","Последнее действие","Просмотры / пробные","Оплаты","Пригласил / доставка"]}>
       {res.data?.items.map(row=><tr key={row.id}><th scope="row"><Button variant="ghost" onClick={()=>select(String(row.id))}>{String(row.name||row.username||row.telegram_id)}</Button>
         <small>№{String(row.id)} · {row.username?`@${row.username} · `:""}{String(row.telegram_id)}</small></th><td>{displayDate(row.started_at)}</td><td>{displayDate(row.last_activity_at)}</td>

@@ -42,6 +42,7 @@ export default function CirclesAnalytics({isTest}:{isTest:boolean}){
   const section=selected==="activation"?"engagement":selected==="referrals"?"overview":["overview","engagement","content","quality"].includes(selected)?selected:"overview";
   const resource=useWorkspace(isTest,"&basis=paid"),data=resource.data,o=data?.overview;
   const reliable=Boolean(data?.coverage?.behavior&&!data?.stale),moneyKnown=Boolean(data?.coverage?.financial&&!data?.stale);
+  const conversionKnown=Boolean(data?.coverage?.prepared&&moneyKnown);
   const cohort=o?.cohorts?.["24"],c7=o?.cohorts?.["168"],summary=data?.payments?.summary||{};
   return <div className="cw-page">
     <header className="cw-title"><div><h2>Пульс «Кружочков»</h2><p>Кто приходит, что смотрит и где покупает. Данные нового бота после переезда.</p></div></header>
@@ -54,7 +55,7 @@ export default function CirclesAnalytics({isTest}:{isTest:boolean}){
       <div className="cw-kpis"><Metric label="Начали новый бот" value={o.started} known={data.coverage.prepared&&!data.stale} detail="Уникальные первые обращения; повторный /start не добавляет пользователя" primary/>
         <Metric label="Активные пользователи" value={o.active} known={reliable} detail="Уникальные пользователи с принятым действием за период"/>
         <Metric label="Плательщики" value={data.payments.payers} known={moneyKnown} detail="Уникальные пользователи с подтверждённой оплатой в периоде"/>
-        <Metric label="Первая оплата за 24 часа" value={percent(cohort?.conversion,reliable&&moneyKnown)} detail={`${num(cohort?.conversion.numerator)} из ${num(cohort?.conversion.denominator)}; ещё наблюдаем ${num(cohort?.immature)}`}/></div>
+        <Metric label="Первая оплата за 24 часа" value={percent(cohort?.conversion,conversionKnown)} detail={`${num(cohort?.conversion.numerator)} из ${num(cohort?.conversion.denominator)}; ещё наблюдаем ${num(cohort?.immature)}`}/></div>
       <div className="cw-split"><Trend rows={o.series}/><AdminSectionPanel title="Покупки за период" description="Дата подтверждённой оплаты. Возвращённые заказы исключены из номинала.">
         <div className="cw-kpis"><Metric label="Оплаченные заказы" value={summary.paid||0} known={moneyKnown} detail="Включая впоследствии возвращённые"/>
           <Metric label="Первые / повторные покупки" value={`${num(summary.first||0)} / ${num(summary.repeat||0)}`} known={moneyKnown} detail="По последовательности подтверждённых покупок в новом боте"/></div>
@@ -66,9 +67,9 @@ export default function CirclesAnalytics({isTest}:{isTest:boolean}){
         {!reliable||!cohort?.conversion.denominator?<Empty>Недостаточно данных для подтверждённой воронки.</Empty>:<ol className="cw-funnel">{["Первый запуск","Пробный доставлен","Открыли магазин","Создан счёт","Оплатили"].map((label,i)=><li key={label}>
           <div><span>{label}</span><strong>{num(cohort.funnel[i])}</strong></div><div><i style={{width:`${100*(cohort.funnel[i]||0)/cohort.conversion.denominator}%`}}/></div></li>)}</ol>}
       </AdminSectionPanel><AdminSectionPanel title="На что смотреть дальше" description="Сравнение отражает наблюдения, а не доказанный эффект отдельных изменений.">
-        <dl className="cw-detail-list"><div><dt>Повторная покупка за 7 дней</dt><dd>{percent(c7?.repeat,reliable&&moneyKnown)}</dd></div>
+        <dl className="cw-detail-list"><div><dt>Повторная покупка за 7 дней</dt><dd>{percent(c7?.repeat,conversionKnown)}</dd></div>
           <div><dt>Вернулись на следующий день</dt><dd>{percent(o.retention.d1,reliable)}</dd></div><div><dt>Доставлено кружков</dt><dd>{reliable?num(o.totals.delivery||0):"—"}</dd></div></dl>
-        <h3>Оплаты за 24 часа на начавшего бот</h3><Money values={cohort?.per_user||{}} known={reliable&&moneyKnown}/>
+        <h3>Оплаты за 24 часа на начавшего бот</h3><Money values={cohort?.per_user||{}} known={conversionKnown}/>
         <p className="cw-report-note">Только завершённые суточные когорты: {num(cohort?.conversion.denominator)} пользователей.</p>
       </AdminSectionPanel></div>
     </>}
