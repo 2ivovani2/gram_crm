@@ -439,3 +439,28 @@ async def test_repeat_shop_does_not_rebuild_old_cohort_but_late_retention_does(a
                 at=state.started_at+timedelta(days=offset),data={}))
             assert await roll_events(session,utcnow())==1
             assert (day in list(await session.scalars(select(AnalyticsDirty.day))))==expected
+
+
+async def test_referral_ledger_updates_buyer_and_entry_days_without_rebuilding_recipient_cohort(app):
+    from sqlalchemy import delete
+
+    from gramly_partners.circles_referral_models import ReferralEntry
+    from gramly_partners.circles_workspace import MOSCOW
+
+    inviter,buyer,_=await seed(app)
+    sessions,settings,_=context(app)
+    now=utcnow()
+    async with sessions() as session,session.begin():
+        state=await session.get(CustomerBotState,(inviter,settings.interface_bot_id))
+        state.started_at=CUTOVER
+        entry=ReferralEntry(key='sale-commission',customer_id=inviter,is_test=True,kind='sale',
+            order_id='new-order',metrics={'commission_micro':800000},at=now)
+        session.add(entry)
+        await session.flush()
+        await session.execute(delete(AnalyticsDirty))
+        await financial_fact(session,'referral',str(entry.id))
+        days=set(await session.scalars(select(AnalyticsDirty.day)))
+        buyer_state=await session.get(CustomerBotState,(buyer,settings.interface_bot_id))
+        assert buyer_state.started_at.astimezone(MOSCOW).date() in days
+        assert now.astimezone(MOSCOW).date() in days
+        assert CUTOVER.astimezone(MOSCOW).date() not in days

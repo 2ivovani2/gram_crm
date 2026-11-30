@@ -172,7 +172,7 @@ async def financial_fact(session, kind, source):
         from .circles_workspace import dirty
         entry = await session.get(ReferralEntry, int(source))
         if entry:
-            customers = {entry.customer_id}
+            customers = set()
             dates = {(entry.is_test, entry.at.astimezone(MOSCOW).date())}
             if entry.order_id:
                 order = await session.get(Order, entry.order_id)
