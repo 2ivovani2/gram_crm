@@ -286,3 +286,31 @@ async def test_collector_reports_error_class_without_exception_payload(monkeypat
     assert 'error_class=ValueError cause_class=TimeoutError' in caplog.text
     assert 'private' not in caplog.text
     assert engine.disposed
+
+
+async def test_core_snapshot_survives_timeout_in_optional_legacy_summary(app,monkeypatch):
+    import httpx
+    from sqlalchemy import delete
+
+    from gramly_partners import circles_analytics_collect as collector
+    from gramly_partners import worker
+    from gramly_partners.maintenance import ReportSnapshot
+
+    await seed(app)
+    sessions,settings,_=context(app)
+    settings.circles_analytics_enabled=True
+    key=f'circles:workspace:{settings.interface_bot_id}:1'
+    async with sessions() as session,session.begin():
+        await session.execute(delete(ReportSnapshot).where(ReportSnapshot.key==key))
+        await session.execute(delete(AnalyticsSlice))
+    async def healthy(*args):return False
+    async def timeout(*args):raise TimeoutError('optional summary exceeded its budget')
+    monkeypatch.setattr(worker,'hello_busy',healthy)
+    monkeypatch.setattr(collector,'publish_purchase_summary',timeout)
+    async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request:httpx.Response(200,json={'status':'success','data':{'result':[{'value':[0,'0']}]}}))) as client:
+        with pytest.raises(TimeoutError):
+            await collector.collect(sessions,client,settings)
+    async with sessions() as session:
+        snapshot=await session.get(ReportSnapshot,key)
+        assert snapshot and snapshot.payload['backfill_complete']
+        assert (await read(session,settings,True))['overview']['started']==4

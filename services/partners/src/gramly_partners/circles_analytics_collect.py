@@ -629,6 +629,12 @@ async def collect(sessions, client, settings, *, now=None):
                 await limits(lock_session)
                 await roll_finance(lock_session, now)
                 state = await coverage(lock_session, now, expected_writers=expected_writers)
+            for realm in (False, True):
+                if realm == (settings.payment_environment == "test") and monotonic() - started < 24:
+                    from .circles_workspace import collect_slices
+                    async with lock_session.begin():
+                        await limits(lock_session)
+                        await collect_slices(lock_session, settings, realm, now)
             async with lock_session.begin():
                 await limits(lock_session)
                 financial = await lock_session.get(ReportSnapshot, "circles:finance:backfill")
@@ -659,12 +665,6 @@ async def collect(sessions, client, settings, *, now=None):
                 return False
             except ValueError:
                 logger.warning("circles_analytics_reactions_unavailable")
-            for realm in (False, True):
-                if realm == (settings.payment_environment == "test") and monotonic() - started < 24:
-                    from .circles_workspace import collect_slices
-                    async with lock_session.begin():
-                        await limits(lock_session)
-                        await collect_slices(lock_session, settings, realm, now)
             for is_test in (False, True):
                 from .circles_referral_analytics import period_report
                 from .circles_referral_analytics import report as referral_report
