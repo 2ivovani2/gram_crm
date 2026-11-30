@@ -40,6 +40,8 @@ async def test_video_handler_with_concurrent_analytics(app, monkeypatch, tmp_pat
         await session.flush()
         session.add_all(CustomerBotState(customer_id=10000+i, interface_bot_id=settings.interface_bot_id,
             started_at=datetime.now(UTC), snapshot={}) for i in range(500))
+    root = Path(__file__).resolve().parents[3]
+    source_path = os.pathsep.join([str(root / "services/partners/src"), str(root / "shared"), os.environ.get("PYTHONPATH", "")])
     timings = {False: [], True: []}
     phases = []
     for phase, enabled in enumerate((False, True, False, True)):
@@ -60,7 +62,7 @@ async def test_video_handler_with_concurrent_analytics(app, monkeypatch, tmp_pat
         child = await asyncio.create_subprocess_exec(sys.executable,
             str(Path(__file__).with_name("circles_analytics_load_worker.py")),
             stdin=asyncio.subprocess.PIPE, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
-            env={**os.environ, "BENCH_ANALYTICS_ENABLED": str(int(enabled))})
+            env={**os.environ, "PYTHONPATH": source_path, "BENCH_ANALYTICS_ENABLED": str(int(enabled))})
         try:
             async with asyncio.timeout(20):
                 assert await child.stdout.readline() == b"READY\n"
