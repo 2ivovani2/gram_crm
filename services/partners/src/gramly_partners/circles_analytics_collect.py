@@ -41,8 +41,9 @@ logger = logging.getLogger(__name__)
 
 async def limits(session):
     # Derived aggregates and their cursor commit atomically; source operations stay durable.
+    # Allow bounded Python aggregation between queries on the CPU-limited collector.
     await session.execute(text("""SELECT set_config('synchronous_commit', 'off', true), set_config('statement_timeout', '500ms', true),
-        set_config('lock_timeout', '50ms', true), set_config('idle_in_transaction_session_timeout', '1s', true),
+        set_config('lock_timeout', '50ms', true), set_config('idle_in_transaction_session_timeout', '5s', true),
         set_config('max_parallel_workers_per_gather', '0', true), set_config('work_mem', '4MB', true)"""))
 
 
@@ -738,7 +739,7 @@ async def main():
             await collect(sessions, client, settings)
     except Exception as error:
         cause = error.__cause__ or error
-        locations = [f"{frame.name}:{frame.lineno}" for frame in traceback.extract_tb(cause.__traceback__)
+        locations = [f"{frame.name}:{frame.lineno}" for frame in traceback.extract_tb(error.__traceback__)
                      if "/gramly_partners/" in frame.filename]
         logger.warning("circles_analytics_collection_deferred error_class=%s cause_class=%s location=%s",
                        type(error).__name__, type(cause).__name__, locations[-1] if locations else "unknown")

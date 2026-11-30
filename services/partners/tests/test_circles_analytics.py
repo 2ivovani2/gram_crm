@@ -1,3 +1,4 @@
+import asyncio
 import json
 import statistics
 from collections import deque
@@ -212,8 +213,15 @@ async def test_collector_limits_are_local_and_business_commits_keep_their_durabi
         await session.commit()
         async with session.begin():
             await collector.limits(session)
-            assert tuple((await session.execute(query)).one()) == ("off", "500ms", "50ms", "1s", "0", "4MB")
+            assert tuple((await session.execute(query)).one()) == ("off", "500ms", "50ms", "5s", "0", "4MB")
         assert tuple((await session.execute(query)).one()) == original
+
+
+async def test_collector_allows_bounded_python_work_between_queries(app):
+    async with app.state.sessions() as session, session.begin():
+        await collector.limits(session)
+        await asyncio.sleep(1.2)
+        assert await session.scalar(text("SELECT 1")) == 1
 
 
 async def test_catalogue_counts_match_bot_visibility_and_partition_inactive_clips(app):
