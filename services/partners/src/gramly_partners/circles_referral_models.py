@@ -120,6 +120,7 @@ class ReferralTotal(Base):
 
 class ReferralParticipant(Base):
     __tablename__ = "circles_referral_participant"
+    __table_args__ = (Index("circles_referral_participant_inviter", "inviter_id", "joined_at", "customer_id"),)
     customer_id: Mapped[int] = mapped_column(ForeignKey("circles_customer.id"), primary_key=True)
     inviter_id: Mapped[int] = mapped_column(ForeignKey("circles_customer.id"))
     is_test: Mapped[bool]

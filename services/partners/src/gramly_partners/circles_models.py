@@ -189,6 +189,8 @@ class Order(Base):
               postgresql_where=text("target_id IS NOT NULL")),
         Index("circles_order_claim", "status", "due_at"),
         Index("circles_order_customer", "customer_id", "created_at"),
+        Index("circles_order_reporting_created", "is_test", "created_at", "id"),
+        Index("circles_order_reporting_paid", "is_test", "paid_at", "id"),
     )
     interface_bot_id: Mapped[int | None] = mapped_column(BigInteger)
     id: Mapped[str] = mapped_column(String(36), primary_key=True, default=lambda: str(uuid4()))
@@ -282,6 +284,7 @@ class RandomSpin(Base):
 class CustomerBotState(Base):
     """Archived UI state; Customer holds the materialized state of its active bot."""
     __tablename__ = "circles_customer_bot_state"
+    __table_args__ = (Index("circles_bot_started", "interface_bot_id", "started_at", "customer_id"),)
     customer_id: Mapped[int] = mapped_column(ForeignKey("circles_customer.id"), primary_key=True)
     interface_bot_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     started_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
