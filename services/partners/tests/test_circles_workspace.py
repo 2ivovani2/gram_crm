@@ -341,3 +341,32 @@ async def test_core_snapshot_survives_timeout_in_optional_legacy_summary(app,mon
         snapshot=await session.get(ReportSnapshot,key)
         assert snapshot and snapshot.payload['backfill_complete']
         assert (await read(session,settings,True))['overview']['started']==4
+
+
+async def test_three_dirty_days_fit_the_reserved_snapshot_budget(app,monkeypatch):
+    from sqlalchemy import delete
+
+    from gramly_partners import circles_workspace as workspace
+    from gramly_partners.maintenance import ReportSnapshot
+
+    await seed(app)
+    sessions,settings,_=context(app)
+    now=utcnow()
+    today=now.astimezone(workspace.MOSCOW).date()
+    clock=[0]
+    original=workspace.prepare_day
+    async def throttled(*args):
+        await original(*args)
+        clock[0]+=3
+    monkeypatch.setattr(workspace,'monotonic',lambda:clock[0])
+    monkeypatch.setattr(workspace,'prepare_day',throttled)
+    async with sessions() as session,session.begin():
+        await session.execute(delete(AnalyticsDirty))
+        await workspace.collect_slices(session,settings,True,now)
+    async with sessions() as session:
+        snapshot=await session.get(ReportSnapshot,f'circles:workspace:{settings.interface_bot_id}:1')
+        assert snapshot.payload['backfill_complete']
+        assert clock[0]==9
+        for offset in range(3):
+            row=await session.get(AnalyticsSlice,(settings.interface_bot_id,True,today-timedelta(days=offset)))
+            assert row.source_at==now

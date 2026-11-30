@@ -631,7 +631,7 @@ async def collect(sessions, client, settings, *, now=None):
                 await roll_finance(lock_session, now)
                 state = await coverage(lock_session, now, expected_writers=expected_writers)
             for realm in (False, True):
-                if realm == (settings.payment_environment == "test") and monotonic() - started < 24:
+                if realm == (settings.payment_environment == "test") and monotonic() - started < 20:
                     from .circles_workspace import collect_slices
                     async with lock_session.begin():
                         await limits(lock_session)

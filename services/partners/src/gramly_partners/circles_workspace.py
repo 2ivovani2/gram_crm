@@ -269,7 +269,7 @@ async def collect_slices(session, settings, realm, now):
         .order_by(AnalyticsDirty.day).limit(8)))
     started = monotonic()
     for item in pending:
-        if monotonic() - started > 4:
+        if monotonic() - started > 8:
             break
         await prepare_day(session, settings, realm, item.day, now)
         await session.delete(item)
