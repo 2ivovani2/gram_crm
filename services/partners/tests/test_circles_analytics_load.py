@@ -24,6 +24,7 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.skipif(os.environ.get("PARTNERS_A
 
 async def test_video_handler_with_concurrent_analytics(app, monkeypatch, tmp_path):
     sessions, settings, keys = context(app)
+    settings.circles_conversion_enabled = os.environ.get("PARTNERS_CONVERSION_LOAD_CHECK") == "1"
     settings.circles_direct_sales = True
     if os.environ.get("BENCH_REFERRALS") == "1":
         settings.circles_referrals_started_at = datetime.now(UTC)

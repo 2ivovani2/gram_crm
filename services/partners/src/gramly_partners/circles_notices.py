@@ -4,12 +4,28 @@ from datetime import datetime, timedelta
 from sqlalchemy import or_, select
 
 from .circles_bot import MOSCOW, next_scheduled_notice, notice_hours, visible
-from .circles_models import Author, Clip, Customer, NoticeConfig
+from .circles_models import Author, Clip, ClipAccess, Customer, NoticeConfig, Order
 from .circles_text import render_text
 from .circles_ui import emoji, markup
 from .interface_transport import activated, owner_sources
 from .models import InboxEvent, Outbox, utcnow
 from .payments import enqueue
+
+
+async def conversion_offer(session, user):
+    if user.views > 0 or user.trial_remaining > 0:
+        return (f"{emoji('watch')} <b>Продолжим просмотр?</b>\nВыбирай кружки, которые тебе нравятся.",
+                ("Смотреть кружки", "notice:next", "watch", "success"))
+    access = bool(await session.scalar(select(ClipAccess.clip_id).where(
+        ClipAccess.customer_id == user.id, ClipAccess.access_kind == "permanent").limit(1)))
+    if not access:
+        access = bool(await session.scalar(select(Order.id).where(
+            Order.customer_id == user.id, Order.status == "paid").limit(1)))
+    if access:
+        return (f"{emoji('watch')} <b>Продолжим просмотр?</b>\nТвои кружки и покупки ждут тебя.",
+                ("Кружки и покупки", "notice:profile", "purchases", "success"))
+    return (f"{emoji('see')} <b>Хочешь ещё?</b>\nВыбери пакет просмотров и открывай кружки, которые тебе нравятся.",
+            ("Выбрать просмотры", "notice:views", "shop", "success"))
 
 
 async def tick(sessions, settings, keyring):
@@ -19,6 +35,8 @@ async def tick(sessions, settings, keyring):
         interval = (config.interval_hours if config else 4) if settings.circles_direct_sales else None
         daily_enabled = not settings.circles_direct_sales or (settings.circles_reactivation_enabled
                                                               and config is not None and config.enabled)
+        if settings.circles_conversion_enabled:
+            daily_enabled = False
         active_slot = None
         daily_cutoff = now
         if settings.circles_direct_sales and daily_enabled and interval == 3:
@@ -45,10 +63,23 @@ async def tick(sessions, settings, keyring):
             scheduled = active_slot if active_slot and user.daily_due > now else user.daily_due
             user.daily_due = next_scheduled_notice(now, interval)
             kind = "daily"
+        conversion_metadata = {}
+        if settings.circles_conversion_enabled:
+            scheduled = user.last_activity_at + timedelta(minutes=30)
+            if scheduled > now:
+                user.idle_due = scheduled
+                return True
+            if user.marketing_reserved_at and user.marketing_reserved_at > now - timedelta(hours=24):
+                return True
         if now - scheduled > timedelta(minutes=15):
             return True
 
-        if kind == "idle":
+        if settings.circles_conversion_enabled:
+            message, button = await conversion_offer(session, user)
+            user.marketing_reserved_at = now
+            conversion_metadata = {"policy": 2, "reserved_at": now.isoformat(), "target": button[1]}
+            sticker_id = ""
+        elif kind == "idle":
             message = f"{emoji('see')} Продолжим просмотр?"
             button = ("Открыть", "notice:reminder", "open", "success")
             sticker_id = settings.circles_sticker_file_id
@@ -70,7 +101,7 @@ async def tick(sessions, settings, keyring):
             sticker_id = settings.circles_digest_sticker_file_id
         payload = {"chat_id": user.telegram_id, "text": message, "reply_markup": markup([[button]]),
                    "_circles_notice": {"kind": kind, "customer_id": user.id, "revision": user.notice_revision,
-                                       "scheduled": scheduled.isoformat()}}
+                                       "scheduled": scheduled.isoformat(), **conversion_metadata}}
         method = "sendMessage"
         if sticker_id:
             payload["sticker"] = sticker_id
@@ -89,6 +120,15 @@ async def eligible(session, settings, row: Outbox, metadata) -> bool:
     if (not user or not activated(settings, user) or not user.opted_in or user.delivery_blocked or row.chat_id != user.telegram_id
             or user.is_test != (settings.payment_environment == "test")):
         return False
+    if settings.circles_conversion_enabled:
+        if metadata.get("policy") != 2 or metadata["kind"] != "idle":
+            return False
+        reserved = datetime.fromisoformat(metadata["reserved_at"])
+        if user.marketing_reserved_at != reserved or utcnow() < user.last_activity_at + timedelta(minutes=30):
+            return False
+        _, button = await conversion_offer(session, user)
+        if metadata.get("target") != button[1]:
+            return False
     if metadata["kind"] == "daily" and settings.circles_direct_sales:
         config = await session.get(NoticeConfig, 1)
         if not settings.circles_reactivation_enabled or not config or not config.enabled:

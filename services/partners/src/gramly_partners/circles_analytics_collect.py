@@ -324,6 +324,46 @@ def trial_conversion(people, finance, now):
     return result
 
 
+def conversion_results(people, finance, now):
+    """Versioned observed new users; payment conversion is independent of the chosen CTA."""
+    people = [p for p in people if p.first_seen and parse_time(p.firsts.get("conversion_v2")) == p.first_seen]
+    orders = defaultdict(list)
+    for row in finance:
+        if row.provider != "manual_sbp":
+            orders[row.customer_id].append(row)
+    result = []
+    stages = ("trial_delivery", "trial_offer", "trial_views_cta", "trial_cta", "shop", "method",
+              "trial_like", "trial_dislike", "blocked")
+    for hours in (24, 168):
+        cohort = [p for p in people if p.first_seen + timedelta(hours=hours) <= now]
+        counts = Counter(new=len(cohort))
+        money = Counter()
+        repeats = refunds = 0
+        for person in cohort:
+            start, end = person.first_seen, person.first_seen + timedelta(hours=hours)
+            for kind in stages:
+                at = parse_time(person.firsts.get(kind))
+                counts[kind] += bool(at and start <= at < end)
+            rows = orders[person.customer_id]
+            counts["invoice"] += any(r.invoice_created and start <= r.created_at < end for r in rows)
+            paid = [r for r in rows if r.paid_at and start <= r.paid_at < end
+                    and payment_status(r) in {"paid", "refunded"}]
+            counts["paid"] += bool(paid)
+            repeats += len(paid) >= 2
+            for row in paid:
+                if payment_status(row) == "refunded":
+                    refunds += 1
+                else:
+                    money.update(usd_cents=row.usd_cents, rub_cents=row.rub_cents, stars=row.stars)
+        result.append({"hours": hours, "cohort": len(cohort), "immature": len(people) - len(cohort),
+            "purchase_conversion": rate(counts["paid"], len(cohort)),
+            "repeat_purchase_conversion": rate(repeats, len(cohort)),
+            "stages": [{"key": kind, "users": counts[kind]} for kind in ("new", *stages, "invoice", "paid")],
+            "revenue_per_new": {kind: str(Decimal(money[kind]) / len(cohort)) if cohort else None
+                                for kind in ("rub_cents", "usd_cents", "stars")}, "refunded_orders": refunds})
+    return {"version": 2, "tracking_since": min((p.first_seen.isoformat() for p in people), default=None), "cohorts": result}
+
+
 async def product_data(session, days, is_test, now):
     budget = [0]
     end_day = now.astimezone(MOSCOW).date() + timedelta(days=1)
@@ -435,6 +475,7 @@ async def product_data(session, days, is_test, now):
     return {"overview": overview, "activation": {"activation": activation, "checkout": funnel,
         "payment_breakdown": breakdown(finance, start, now),
         "trial_conversion": trial_conversion(cohort_people, finance, now),
+        "conversion_v2": conversion_results(cohort_people, finance, now),
         "trial_ranking": {"source_at": ranking.collected_at.isoformat(), "age_seconds": max(0, (now - ranking.collected_at).total_seconds())} if ranking else None,
         "method_shown": {m: totals["method_" + m] for m in ("stars", "crypto", "sbp", "card", "stripe", "cashcrypto")},
         "by_provider": [{"provider": provider, "orders": sum(r.provider == provider for r in paid)} for provider in ("telegram_stars", "crypto_pay", "cispay", "bigpay")],

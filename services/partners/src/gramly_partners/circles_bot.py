@@ -120,6 +120,8 @@ async def customer(session, actor, is_test, at, ref, *, keyring, direct=False, i
         stage(session, user, "new", at=at)
         if direct and transport and transport.circles_trial_enabled:
             stage(session, user, "trial_policy", at=at)
+            if transport.circles_conversion_enabled:
+                stage(session, user, "conversion_v2", at=at)
     settings = session.info.get("transport_settings")
     if settings is not None:
         from .interface_transport import activate
@@ -129,7 +131,7 @@ async def customer(session, actor, is_test, at, ref, *, keyring, direct=False, i
         user.delivery_blocked = False
         user.notice_revision += 1
         if user.opted_in:
-            user.idle_due = at + timedelta(minutes=IDLE_NOTICE_MINUTES)
+            user.idle_due = at + timedelta(minutes=30 if settings.circles_conversion_enabled else IDLE_NOTICE_MINUTES)
             next_notice = next_scheduled_notice(at, interval if direct else None)
             if user.daily_due is None or next_notice < user.daily_due:
                 user.daily_due = next_notice
@@ -159,8 +161,9 @@ def method_rows(session, kind, target, prices):
                  "crypto": settings.circles_direct_checkout_enabled and enabled(settings, "crypto_pay") and bool(prices["crypto"]),
                  **{method: cash_available(settings, method) and bool(
                      prices.get("rub") if method in {"sbp", "card"} else cash_usd) for method in CASH_METHODS}}
+    methods = {"sbp": METHODS["sbp"], **METHODS} if settings.circles_conversion_enabled else METHODS
     return [[(label, f"method:{kind}:{method}:{target}", icon, "primary")]
-            for method, (label, icon) in METHODS.items() if available[method]]
+            for method, (label, icon) in methods.items() if available[method]]
 
 
 async def shop(session, keyring, user, kind, page=0, note="", *, direct=False, stars=False, method=None):
@@ -168,6 +171,8 @@ async def shop(session, keyring, user, kind, page=0, note="", *, direct=False, s
     title = "Просмотры кружков" if direct else "Магазин"
     balance_label = "Мои просмотры" if direct else "Просмотров кружков" if kind == "views" else "Раскрытий авторов"
     text = f"{emoji('shop')} <b>{title}</b>\n\n{emoji('balance')} {balance_label}: <b>{balance}</b>"
+    if direct and session.info["circles_screen"]["settings"].circles_conversion_enabled:
+        text += "\n\nОдин просмотр открывает один кружок. Открытый за просмотр кружок можно пересматривать из «Мои кружки»."
     if note:
         text += f"\n{escape(note)}"
     if direct and method is None:
@@ -820,9 +825,9 @@ async def handle(session, settings, keyring, event, update):
                 or keyboard[0][0].get("callback_data") != "circles:next"):
             return
     if action == "notice":
-        if args not in (["next"], ["reminder"], ["random"], ["profile"]):
+        if args not in (["next"], ["reminder"], ["random"], ["profile"], ["views"]):
             return
-        action, args = args[0], []
+        action, args = ("shop", ["views", "0"]) if args == ["views"] else (args[0], [])
     if (in_progress and action == "next" and pending.get("action") == "next"
             and (not callback or message.get("video_note"))):
         return
@@ -888,7 +893,7 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
                            request_key=f"screen:{version}:{code}:{kind_code}:{target}:{revision}")
     elif action == "notices" and args in (["on"], ["off"]):
         user.opted_in = args == ["on"]
-        user.idle_due = user.last_activity_at + timedelta(minutes=IDLE_NOTICE_MINUTES) if user.opted_in else None
+        user.idle_due = user.last_activity_at + timedelta(minutes=30 if settings.circles_conversion_enabled else IDLE_NOTICE_MINUTES) if user.opted_in else None
         user.daily_due = next_scheduled_notice(utcnow(), interval) if user.opted_in else None
         if not user.opted_in:
             await session.execute(sql_update(Outbox).where(Outbox.circles_notice, Outbox.bot_id.is_(None),
@@ -898,8 +903,10 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
     elif action == "notices":
         hours = ", ".join(f"{hour}:00" for hour in notice_hours(interval))
         send(session, keyring, user.telegram_id,
-             f"<b>Уведомления</b>\n\nНапоминание через {IDLE_NOTICE_MINUTES} минуты бездействия. "
-             f"Уведомления по расписанию — {hours} по Москве.",
+             ("<b>Уведомления</b>\n\nОдно напоминание через 30 минут бездействия, не чаще раза за 24 часа. "
+              "Платёжные и реферальные уведомления приходят отдельно." if settings.circles_conversion_enabled else
+              f"<b>Уведомления</b>\n\nНапоминание через {IDLE_NOTICE_MINUTES} минуты бездействия. "
+              f"Уведомления по расписанию — {hours} по Москве."),
              [[("Отключить", "notices:off")] if user.opted_in else [("Включить", "notices:on")]])
     elif action == "support":
         name = settings.payment_support_username.lstrip("@")
@@ -931,6 +938,10 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
                    author_id=value if action == "more" else None, direct=direct, stars=stars, after_id=value if action == "skip" else None)
     elif action in {"author", "reveal"} and value:
         await author_screen(session, keyring, user, value, reveal=action == "reveal", direct=direct, stars=stars)
+    elif action == "trialviews" and value:
+        from .circles_analytics import stage
+        stage(session, user, "trial_views_cta", author_id=value)
+        await shop(session, keyring, user, "views", direct=direct)
     elif action == "trialbuy" and value:
         from .circles_analytics import stage
         stage(session, user, "trial_cta", author_id=value)
@@ -942,6 +953,8 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
             from .circles_analytics import stage
             stage(session, user, "active")
             stage(session, user, action, clip_id=clip.id, author_id=clip.author_id)
+            if access.access_kind == "trial" and access.trial_delivered_at:
+                stage(session, user, "trial_" + action, clip_id=clip.id, author_id=clip.author_id)
             access.reaction = 1 if action == "like" else -1
             await session.flush()
             if callback_message_id:

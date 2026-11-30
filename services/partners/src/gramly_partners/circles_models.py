@@ -1,5 +1,6 @@
 """Storefront records. The legacy partner ledger remains independent."""
 from datetime import date, datetime
+from decimal import Decimal
 from uuid import uuid4
 
 from sqlalchemy import (
@@ -10,6 +11,7 @@ from sqlalchemy import (
     ForeignKey,
     Index,
     Integer,
+    Numeric,
     String,
     Text,
     UniqueConstraint,
@@ -49,6 +51,7 @@ class Customer(Base):
     last_activity_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     idle_due: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     daily_due: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    marketing_reserved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     screen: Mapped[dict] = mapped_column(JSONB, default=dict, server_default=text("'{}'::jsonb"))
     notice_revision: Mapped[int] = mapped_column(default=0)
 
@@ -129,6 +132,9 @@ class TrialRank(Base):
         Index("circles_trial_rank_top", "is_test", text("likes DESC"), "sort_order", "clip_id"),
         Index("circles_trial_rank_author", "is_test", "author_id", text("likes DESC"), "sort_order", "clip_id"),
         Index("circles_trial_rank_category", "is_test", "category", text("likes DESC"), "sort_order", "clip_id"),
+        *(Index("circles_trial_quality_" + suffix, "is_test", *keys, text("quality DESC NULLS LAST"),
+                text("reactions DESC"), "clip_id")
+          for suffix, keys in [("top", []), ("author", ["author_id"]), ("category", ["category"])]),
     )
     is_test: Mapped[bool] = mapped_column(primary_key=True)
     clip_id: Mapped[int] = mapped_column(primary_key=True)
@@ -136,6 +142,8 @@ class TrialRank(Base):
     category: Mapped[str] = mapped_column(String(8))
     sort_order: Mapped[int]
     likes: Mapped[int]
+    quality: Mapped[Decimal | None] = mapped_column(Numeric(24, 18))
+    reactions: Mapped[int] = mapped_column(default=0, server_default="0")
 
 
 class AuthorAccess(Base):

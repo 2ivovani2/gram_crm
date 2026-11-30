@@ -16,7 +16,7 @@ const snapshot=(section)=>({status:"ready",collected_at:now,source_at:now,covera
     totals:{spin:4,random_confirm:8,random_delivery:4,empty:2},clips:[{id:7,delivery:8,open:4,like:2}],authors:[],categories:[],random_users:3,repeat_random_users:1}:
     {values:{callback_p95:0.3,callback_samples:50,video_p95:2,video_samples:2,responses:52,errors:0,cache_hits:20,queue_age:0}}});
 
-async function setup(page,{failure=false,partial=false,permissions=["analytics.view","content.view","content.edit","pricing.manage"]}={}) {
+async function setup(page,{failure=false,partial=false,conversion=null,permissions=["analytics.view","content.view","content.edit","pricing.manage"]}={}) {
   await page.emulateMedia({reducedMotion:"reduce"});
   const reads=[];
   let failed=failure;
@@ -29,6 +29,7 @@ async function setup(page,{failure=false,partial=false,permissions=["analytics.v
       reads.push(url.search);
       if(failed)return route.fulfill({status:503,json:{detail:"Снимок временно недоступен"}});
       const data=snapshot(path.split("/").at(-1));
+      if(conversion&&data.data)data.data.conversion_v2=conversion;
       if(partial)data.coverage={state:"partial",financial_state:"partial",tracking_since:now,holes:[{since:now,until:now}]};
       return route.fulfill({json:data});
     }
@@ -181,4 +182,27 @@ test("unavailable catalogue and current ratings remain unknown",async({page})=>{
   await page.getByRole("group",{name:"Экран аналитики"}).getByRole("button",{name:"Удержание и контент",exact:true}).click();
   await expect(page.getByText("Текущие оценки пока неизвестны. Нужен готовый снимок.")).toBeVisible();
   await expect(page.getByText("Оценок пока нет.",{exact:true})).toHaveCount(0);
+});
+
+
+for(const width of [390,430,1440])test(`conversion v2 independent purchase paths ${width}`,async({page})=>{
+  await page.setViewportSize({width,height:1000});
+  const cohort={hours:24,cohort:10,immature:20,purchase_conversion:{numerator:3,denominator:10,percent:30},
+    repeat_purchase_conversion:{numerator:0,denominator:10,percent:0},
+    stages:[{key:"trial_views_cta",users:5},{key:"trial_cta",users:0},{key:"paid",users:3}],
+    revenue_per_new:{rub_cents:"150",usd_cents:"0",stars:"2"},refunded_orders:0};
+  await setup(page,{conversion:{version:2,tracking_since:now,cohorts:[cohort,{...cohort,hours:168,cohort:0,immature:30}]}});
+  await page.goto(`${origin}/admin.html?section=GramlyPartners&circles_tab=${encodeURIComponent("Аналитика")}&circles_analytics=activation`);
+  const panel=page.locator(".studio-panel").filter({has:page.getByRole("heading",{name:"Новый путь покупки · версия 2",exact:true})});
+  await expect(panel.getByText("30%",{exact:true})).toBeVisible();
+  await expect(panel.getByText("Нажали «Выбрать просмотры»",{exact:true})).toBeVisible();
+  await expect(panel.getByText("Когорта ещё не созрела; результат неизвестен.")).toBeVisible();
+  await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
+  await page.screenshot({path:`output/circles-conversion-20261130/analytics-${width}.png`,fullPage:true});
+});
+
+test("conversion v2 missing cohort does not show a false zero",async({page})=>{
+  await setup(page,{conversion:{version:2,tracking_since:null,cohorts:[]}});
+  await page.goto(`${origin}/admin.html?section=GramlyPartners&circles_tab=${encodeURIComponent("Аналитика")}&circles_analytics=activation`);
+  await expect(page.getByText("Новая когорта ещё не накоплена. Конверсия пока неизвестна.")).toBeVisible();
 });

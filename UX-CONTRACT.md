@@ -230,7 +230,7 @@ Staging is not an active product contour. Its workloads default to zero, schedul
 
 ## Circles checkout and trial views
 
-- New direct-store customers receive two trial views once. Existing trial and purchased balances are preserved; repeated starts never refill them. Random clips still consume only the purchased balance.
+- New direct-store customers receive one trial view once when the single-trial policy is enabled. Existing trial and purchased balances are preserved; repeated starts never refill them. Random clips still consume only the purchased balance.
 - Every checkout starts with a payment-method choice, then shows only that method's available prices. Stars and Crypto Pay are independent gates; missing prices are hidden. SBP, Stripe and hosted cryptocurrency methods create immutable provider invoices. Manual grants remain separate. The external descriptor is «Пополнение баланса Gramly»; Circles bot copy says «Счёт».
 - Existing invoices retain their original currency, price and purchase snapshot. Changing the method never cancels or reprices an active invoice. Replayed payment events and clicks cannot grant twice.
 - Transactional receipt buttons open a fresh interactive screen below the receipt when the previous control message is elsewhere. Receipts remain separate from navigation.
@@ -267,3 +267,12 @@ Staging is not an active product contour. Its workloads default to zero, schedul
 - Refunds append compensating entries. Pending requests can cancel; in-flight transfers remain reserved for review. Paid reversals are covered by future earnings. Disabling new commissions preserves history, payout processing and outstanding financial obligations.
 - Bot navigation uses circles_screen and verified emoji with fallback. Hello-admin reuses native fields/selects, Lumen Button, Confirm, useMutation/useResource, server pagination and URL state. Error/conflict keeps the financial draft; the confirmation dialog itself exposes the failure. No optimistic money or extra UI kit.
 - Staff referral lists read indexed financial state; analytics reads only prepared snapshots. The existing bounded collector consumes durable financial changes once, reads at most 90 daily aggregates once per realm and derives all periods in memory. Monetary gaps, stale FX, missing merchant costs and immature cohorts stay explicit. Source native currencies and USDT equivalents remain separate. Details and validation: docs/implementation/circles-referrals-20261125.md.
+
+
+## Circles conversion update · 30 November 2026
+
+- The conversion rollout flag preserves the previous behavior until the additive schema and all components are ready. Available checkout methods appear SBP, Stars, Crypto Pay, then the remaining existing methods. Existing invoices retain their immutable quote.
+- The trial offer makes view packs the primary next step; the author bundle remains secondary when available. A trial is delivered once, expires after one minute and never appears in permanent history. Opened paid-view clips are replayed through «Мои кружки»; «Мои покупки» is the order history.
+- Trial selection reads a prepared indexed quality score `(likes + 2) / (likes + dislikes + 4)`, then reaction count and stable clip ID. Runtime does not scan reactions; collector timeouts retain the prior complete ranking.
+- Marketing is one idle notice after 30 minutes, with an atomic rolling 24-hour reservation. New activity, opt-out, delivery restrictions, outdated policy and changed eligibility are checked again before sending. Periodic marketing is disabled; financial/referral deliveries keep their existing owners.
+- The version-2 report covers observed new accounts marked at creation, with separate mature 24-hour and 7-day windows. Purchase conversion is independent of the post-trial CTA; action counts are not presented as a sequential funnel. Currencies stay separate, refunds reduce amounts, and missing coverage or immature windows never become a false zero.

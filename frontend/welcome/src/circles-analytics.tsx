@@ -32,6 +32,9 @@ type Data = {
   payment_breakdown?:PaymentBreakdown[];
   trial_ranking?:{source_at:string;age_seconds:number}|null;
   trial_conversion?:{hours:number;cohort:number;funnel:Funnel[];revenue_per_new:Record<string,string|null>;refunded_orders:number;blocked_users:number}[];
+  conversion_v2?:{version:number;tracking_since:string|null;cohorts:{hours:number;cohort:number;immature:number;
+    purchase_conversion:Ratio;repeat_purchase_conversion:Ratio;stages:Funnel[];
+    revenue_per_new:Record<string,string|null>;refunded_orders:number}[]};
   cohorts?:Cohort[]; totals?:Record<string,number>; clips?:Rank[]; authors?:Rank[]; categories?:Rank[];
   active_days_per_user?:number|null; deliveries_per_user?:number|null; random_users?:number; repeat_random_users?:number;
   values?:Record<string,number|null>; sample_sufficient?:boolean; sample_window_seconds?:number;
@@ -44,7 +47,7 @@ const screens = [{value:"overview",label:"Обзор"},{value:"activation",label
 const numbers = new Intl.NumberFormat("ru-RU",{maximumFractionDigits:2});
 const number = (value:number|null|undefined) => value == null ? "—" : numbers.format(value);
 const names:Record<string,string> = {new:"Новые пользователи",delivery:"Первый доставленный кружок",trial_exhausted:"Пробные кружки использованы",
-  trial_delivery:"Доставлен пробный кружок",trial_offer:"Доставлено предложение",trial_cta:"Нажали «Все кружки автора»",
+  trial_delivery:"Доставлен пробный кружок",trial_offer:"Доставлено предложение",trial_views_cta:"Нажали «Выбрать просмотры»",trial_like:"Поставили лайк пробному",trial_dislike:"Поставили дизлайк пробному",blocked:"Доставка запрещена Telegram",trial_cta:"Нажали «Все кружки автора»",
   shop:"Открыли магазин",method:"Выбрали способ",invoice:"Создан счёт",paid:"Подтверждена оплата",stars:"Telegram Stars",crypto:"Crypto Pay",sbp:"СБП",
   card:"Карта РФ",stripe:"Stripe",cashcrypto:"Криптовалюта",cispay:"cisPay",bigpay:"BigPay24",hosted:"Касса ещё не выбрана",
   telegram_stars:"Telegram Stars",crypto_pay:"Crypto Pay",views:"Просмотры",clip:"Кружок",author:"Комплект автора"};
@@ -164,6 +167,35 @@ function Ranking({title,rows,label}:{title:string;rows:Rank[];label:string}) {
   </AdminSectionPanel>;
 }
 
+
+function ConversionReport({data,reliable}:{data:Data["conversion_v2"];reliable:boolean}) {
+  return <AdminSectionPanel title="Новый путь покупки · версия 2"
+    description="Новые пользователи после включения обновления. Покупка учитывается по любому пути; действия ниже не являются последовательной воронкой.">
+    {!data?.tracking_since?<Empty>Новая когорта ещё не накоплена. Конверсия пока неизвестна.</Empty>:<>
+      <p>Начало наблюдения: {date(data.tracking_since)}. История до обновления не пересчитывается.</p>
+      {data.cohorts.map(row=><section key={row.hours} aria-label={`Новая когорта · ${row.hours} часов`}>
+        <h4>{row.hours===24?"Первые 24 часа":"Первые 7 дней"}</h4>
+        <p>Полное окно: {number(row.cohort)} пользователей. Ещё наблюдаем: {number(row.immature)}.</p>
+        {!row.cohort?<Empty>Когорта ещё не созрела; результат неизвестен.</Empty>:<>
+          {!reliable&&<p role="status">Покрытие неполное или снимок устарел: конверсия и суммы не подтверждены. Ниже — только наблюдаемые действия.</p>}
+          <div className="circles-kpi-grid">
+            <AdminMetricCard label="Первая покупка" value={reliable&&row.purchase_conversion.percent!=null?`${number(row.purchase_conversion.percent)}%`:"—"}
+              detail={`${number(row.purchase_conversion.numerator)} покупателей из ${number(row.cohort)}`}/>
+            {row.hours===168&&<AdminMetricCard label="Повторная покупка за 7 дней"
+              value={reliable&&row.repeat_purchase_conversion.percent!=null?`${number(row.repeat_purchase_conversion.percent)}%`:"—"}
+              detail="Не менее двух подтверждённых покупок; знаменатель — все новые пользователи когорты"/>}
+          </div>
+          <div className="circles-money-grid">{[["RUB","rub_cents",100],["USD","usd_cents",100],["Stars","stars",1]].map(([label,key,scale])=><div key={String(key)}>
+            <span>{label} / нового пользователя</span><strong>{reliable&&row.revenue_per_new[String(key)]!=null?number(Number(row.revenue_per_new[String(key)])/Number(scale)):"—"}</strong>
+          </div>)}</div>
+          <ul className="circles-breakdown">{row.stages.map(stage=><li key={stage.key}><span>{names[stage.key]||stage.key}</span><strong>{number(stage.users)}</strong></li>)}</ul>
+          <p>Возвращённых заказов: {number(row.refunded_orders)}. Возвраты исключены из сумм; факт первоначальной покупки сохраняется. Валюты не складываются. Сравнение до и после не доказывает причинный эффект.</p>
+        </>}
+      </section>)}
+    </>}
+  </AdminSectionPanel>;
+}
+
 function CatalogueSummary({data}:{data:Catalogue|null|undefined}) {
   return <AdminSectionPanel title="Каталог сейчас" description="Общий каталог для реального и тестового учёта. Количество на момент сбора, независимо от выбранного периода.">
     <div className="circles-kpi-grid">
@@ -237,7 +269,7 @@ export default function CirclesAnalytics({isTest}:{isTest:boolean}) {
         {[1,7,30].map(n=><AdminMetricCard key={n} label={`Возвращаемость D${n}`} value={ratio(data.retention?.[`d${n}`])}
           detail={data.retention?.[`d${n}`]?.denominator ? `Зрелая когорта: ${number(data.retention[`d${n}`].denominator)} пользователей` : "Когорта ещё не созрела"}/>)}
       </div><Trend rows={data.series||[]}/>
-      <AdminSectionPanel title="Оплаты и ручные начисления" description="Валюты не пересчитываются. СБП — выдача администратором, без подтверждённой суммы выручки.">
+      <AdminSectionPanel title="Оплаты и ручные начисления" description="Валюты не пересчитываются. Ручные выдачи не считаются денежной выручкой.">
         <div className="circles-money-grid"><div><span>Покупки · без возвращённых заказов</span><strong>{money?number((data.usd_cents||0)/100):"—"} USD</strong></div>
           <div><span>Покупки через кассы</span><strong>{money&&data.rub_cents!=null?number(data.rub_cents/100):"—"} RUB</strong></div>
           <div><span>Telegram Stars · без возвращённых заказов</span><strong>{money?number(data.stars):"—"} Stars</strong></div>
@@ -246,6 +278,7 @@ export default function CirclesAnalytics({isTest}:{isTest:boolean}) {
       </AdminSectionPanel>
     </>}
     {data&&section==="activation"&&<>
+      <ConversionReport data={data.conversion_v2} reliable={ratesReliable&&money}/>
       <PaymentReport rows={data.payment_breakdown} reliable={money}/>
       <p className="muted">Рейтинг для пробного кружка: {data.trial_ranking?`срез ${date(data.trial_ranking.source_at)} · возраст ${number(Math.round(data.trial_ranking.age_seconds/60))} мин`:"полный срез ещё не готов"}.</p>
       <div className="circles-insight-columns">{data.trial_conversion?.map(row=><FunnelCard key={row.hours}
@@ -259,7 +292,7 @@ export default function CirclesAnalytics({isTest}:{isTest:boolean}) {
       </AdminSectionPanel>)}
       <div className="circles-insight-columns"><FunnelCard title="Первые 24 часа" rows={data.activation||[]} reliable={ratesReliable} detail="Только наблюдаемые новые пользователи, для которых завершились первые сутки."/>
         <FunnelCard title="От магазина до оплаты" rows={data.checkout||[]} reliable={ratesReliable&&money} detail="Окно 7 дней после первого открытия магазина; незрелые пользователи исключены."/></div>
-      <AdminSectionPanel title="Способы и типы покупки" description="СБП означает показ условий. Внешний переход и банковскую оплату бот не подтверждает.">
+      <AdminSectionPanel title="Способы и типы покупки" description="Количество открытий экрана выбранного способа, не уникальные пользователи. Оплаты через кассы подтверждаются отдельно.">
         <div className="circles-money-grid">{Object.entries(data.method_shown||{}).map(([key,value])=><div key={key}><span>{names[key]}</span><strong>{number(value)}</strong></div>)}</div>
         <ul className="circles-breakdown">{[...(data.by_provider||[]).map(r=>({label:names[r.provider],value:r.orders})),
           ...(data.by_product||[]).map(r=>({label:names[r.kind],value:r.orders}))].map(row=><li key={row.label}><span>{row.label}</span><strong>{money?number(row.value):"—"} оплат</strong></li>)}</ul>

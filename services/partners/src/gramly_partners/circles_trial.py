@@ -1,6 +1,7 @@
 """Single-delivery trial grants; all continuations use the durable outbox."""
 import asyncio
 from datetime import timedelta
+from decimal import Decimal
 from json import dumps, loads
 
 from sqlalchemy import delete, select
@@ -24,25 +25,28 @@ async def publish_rank(session, is_test, counts):
         previous = list(await session.scalars(select(TrialRank).where(TrialRank.is_test == is_test).limit(50_001)))
         if max(len(catalog), len(previous)) > 50_000:
             raise ValueError("trial_rank_working_set_limit")
-        old = {r.clip_id: (r.author_id, r.category, r.sort_order, r.likes) for r in previous}
-        current = {c.id: (c.author_id, c.gender, c.sort_order, counts[c.id]["likes"]) for c in catalog}
+        old = {r.clip_id: (r.author_id, r.category, r.sort_order, r.likes, r.quality, r.reactions) for r in previous}
+        current = {c.id: (c.author_id, c.gender, c.sort_order, counts[c.id]["likes"],
+                         (Decimal(counts[c.id]["likes"] + 2) / Decimal(sum(counts[c.id].values()) + 4)).quantize(Decimal("1e-18")),
+                         sum(counts[c.id].values())) for c in catalog}
         changed = [{"is_test": is_test, "clip_id": ident, "author_id": row[0], "category": row[1],
-                    "sort_order": row[2], "likes": row[3]} for ident, row in current.items() if old.get(ident) != row]
+                    "sort_order": row[2], "likes": row[3], "quality": row[4], "reactions": row[5]} for ident, row in current.items() if old.get(ident) != row]
         for offset in range(0, len(changed), 500):
             statement = insert(TrialRank).values(changed[offset:offset + 500])
             await session.execute(statement.on_conflict_do_update(index_elements=[TrialRank.is_test, TrialRank.clip_id],
-                set_={k: getattr(statement.excluded, k) for k in ("author_id", "category", "sort_order", "likes")}))
+                set_={k: getattr(statement.excluded, k) for k in ("author_id", "category", "sort_order", "likes", "quality", "reactions")}))
         removed = list(old.keys() - current.keys())
         for offset in range(0, len(removed), 500):
             await session.execute(delete(TrialRank).where(TrialRank.is_test == is_test, TrialRank.clip_id.in_(removed[offset:offset + 500])))
-        await session.execute(insert(ReportSnapshot).values(key=rank_key(is_test), parameters={}, payload={"clips": len(current)},
+        await session.execute(insert(ReportSnapshot).values(key=rank_key(is_test), parameters={}, payload={"clips": len(current), "quality_version": 2},
             collected_at=utcnow()).on_conflict_do_update(index_elements=[ReportSnapshot.key],
-                set_={"payload": {"clips": len(current)}, "collected_at": utcnow()}))
+                set_={"payload": {"clips": len(current), "quality_version": 2}, "collected_at": utcnow()}))
 
 
 async def best_clip(session, user, author_id=None):
     from .circles_bot import visible
-    if await session.get(ReportSnapshot, rank_key(user.is_test)) is None:
+    snapshot = await session.get(ReportSnapshot, rank_key(user.is_test))
+    if snapshot is None:
         return None
     query = select(Clip).join(Author).join(TrialRank, TrialRank.clip_id == Clip.id).where(
         TrialRank.is_test == user.is_test, *visible(), ~select(ClipAccess.clip_id).where(
@@ -53,7 +57,12 @@ async def best_clip(session, user, author_id=None):
         query = query.where(TrialRank.author_id == author_id, Clip.author_id == author_id)
     elif user.gender != "all":
         query = query.where(TrialRank.category == user.gender, Author.gender == user.gender)
-    return await session.scalar(query.order_by(TrialRank.likes.desc(), TrialRank.sort_order, TrialRank.clip_id).limit(1))
+    settings = session.info.get("transport_settings")
+    if settings and settings.circles_conversion_enabled and snapshot.payload.get("quality_version") == 2:
+        query = query.order_by(TrialRank.quality.desc().nulls_last(), TrialRank.reactions.desc(), TrialRank.clip_id)
+    else:
+        query = query.order_by(TrialRank.likes.desc(), TrialRank.sort_order, TrialRank.clip_id)
+    return await session.scalar(query.limit(1))
 
 
 async def delivered(session, settings, keyring, user, clip_id, outbox_id, message_id, metadata):
@@ -83,17 +92,24 @@ async def delivered(session, settings, keyring, user, clip_id, outbox_id, messag
     purchased = await paid_target(session, user, "author", author.id)
     text = (f"{emoji('see')} <b>Понравилось, пупсик?</b>\nЭто был пробный кружок. "
             f"Хочешь продолжение с <b>{render_text(author, 'name', transform=public_copy)}</b>?\n\n")
-    rows = []
+    conversion = settings.circles_conversion_enabled
+    if conversion:
+        text = (f"{emoji('see')} <b>Понравилось, пупсик?</b>\n"
+                "Продолжим? Выбери пакет просмотров и открывай кружки, которые тебе нравятся.\n\n")
+    rows = [[("Хочу ещё · выбрать просмотры", f"trialviews:{author.id}", "shop", "success")]] if conversion else []
     if purchased:
         rows.append([("Открыть покупку", f"bought:{purchased.id}", "purchases", "success")])
-        text += "Комплект уже куплен и доступен в разделе «Мои покупки»."
+        if not conversion:
+            text += "Комплект уже куплен и доступен в разделе «Мои покупки»."
     elif product:
         rows.append([("Все кружки автора", f"trialbuy:{author.id}", "purchases", "success")])
-        text += "Открой комплект — купленные кружки останутся доступны для повторного просмотра."
-    else:
+        if not conversion:
+            text += "Открой комплект — купленные кружки останутся доступны для повторного просмотра."
+    elif not conversion:
         text += "Продолжим знакомство? Купи просмотры и выбирай интересных авторов."
-    rows.extend([[("Купить просмотры", "shop:views:0", "shop", "primary")],
-                 [("Другие анкеты", "authors:0", "authors", None)],
+    if not conversion:
+        rows.append([("Купить просмотры", "shop:views:0", "shop", "primary")])
+    rows.extend([[("Другие анкеты", "authors:0", "authors", None)],
                  [("Нравится", f"like:{clip_id}", "like", None), ("Не нравится", f"dislike:{clip_id}", "dislike", None)]])
     text += "\n\n<i>Пробное видео доступно одну минуту после отправки и не сохраняется в «Мои кружки».</i>"
     request = {"customer": user, "settings": settings, "force_send": True, "trial_offer": clip_id,
