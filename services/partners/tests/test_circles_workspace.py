@@ -256,6 +256,33 @@ async def test_referral_finance_keeps_signed_ledger_adjustments():
     assert data['referral_finance']=={'commission_micro':720000,'gramly_micro':180000,'paid':500000,'network_fee_micro':1000}
 
 
+async def test_unattributed_finance_keeps_totals_without_a_null_referrer(app):
+    from gramly_partners.circles_referral_models import ReferralEntry
+    from gramly_partners.circles_workspace import MOSCOW, prepare_day
+    sessions,settings,_=context(app)
+    now=utcnow()
+    day=now.astimezone(MOSCOW).date()
+    async with sessions() as session,session.begin():
+        session.add(ReferralEntry(key='unattributed-sale',customer_id=None,is_test=True,
+            kind='sale',metrics={'gramly_micro':300000},at=now-timedelta(seconds=1)))
+        await session.flush()
+        await prepare_day(session,settings,True,day,now)
+    async with sessions() as session:
+        row=await session.get(AnalyticsSlice,(settings.interface_bot_id,True,day))
+        assert row.payload['earnings']=={}
+        assert row.payload['referral_finance']=={'gramly_micro':300000}
+        assert (await read(session,settings,True))['referral_finance']=={'gramly_micro':300000}
+
+
+async def test_legacy_null_referrer_slice_remains_readable():
+    from gramly_partners.circles_workspace import combine
+    day=datetime(2026,11,29).date()
+    data=combine([(day,{'earnings':{'null':0},'referral_finance':{'gramly_micro':300000}})],
+        day,day,utcnow())
+    assert data['referral_finance']=={'gramly_micro':300000}
+    assert data['referrers']==[]
+
+
 async def test_report_budget_limits_fetch_before_materializing_rows():
     from gramly_partners.circles_workspace import MAX_ROWS, rows
     class Session:

@@ -231,7 +231,8 @@ async def prepare_day(session, settings, realm, day, now):
     referral_finance = Counter()
     for entry, in earnings:
         referral_finance.update(entry.metrics)
-        earned[entry.customer_id] += entry.metrics.get("commission_micro", 0)
+        if entry.customer_id is not None:
+            earned[entry.customer_id] += entry.metrics.get("commission_micro", 0)
     from .circles_analytics_models import AnalyticsContentDay
     contents = await rows(session, select(AnalyticsContentDay, Clip.title, Author.name)
         .join(Clip, Clip.id == AnalyticsContentDay.clip_id).join(Author, Author.id == AnalyticsContentDay.author_id)
@@ -306,7 +307,7 @@ def combine(slices, lower, upper, now, filters=None, basis="created", group="day
             openings.update(tuple(r) for r in payload.get("openings", []))
             payments.extend({**r, "day": day.isoformat()} for r in payload.get("payments", [])
                             if r["basis"] == basis and payment_matches(r, filters))
-            earnings.update({int(k): v for k, v in payload.get("earnings", {}).items()})
+            earnings.update({int(k): v for k, v in payload.get("earnings", {}).items() if k != "null"})
     active = {r["id"] for r in activity if r.get("active")}
     totals = Counter()
     daily = defaultdict(Counter)
