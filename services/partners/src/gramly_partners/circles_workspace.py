@@ -113,6 +113,9 @@ def cohort(started, firsts, orders, days, now, refunds=None):
     start = started.started_at
     for hours in (24, 168):
         mature = start + timedelta(hours=hours) <= now
+        if not mature:
+            result[str(hours)] = {"mature": False}
+            continue
         paid = [r for r in orders if r.paid_at and start <= r.paid_at < start + timedelta(hours=hours)
                 and payment_status(r) in {"paid", "refunded"}]
         # Each stage is ordered, unlike the old collection of unrelated event counts.
