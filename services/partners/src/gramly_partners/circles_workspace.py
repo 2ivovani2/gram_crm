@@ -89,7 +89,7 @@ async def dirty(session, customers, dates=()):
 
 
 async def rows(session, query, budget):
-    result = list(await session.execute(query.limit(MAX_ROWS + 1)))
+    result = list(await session.execute(query.limit(max(0, MAX_ROWS - budget[0]) + 1)))
     budget[0] += len(result)
     if budget[0] > MAX_ROWS:
         raise ValueError("workspace_working_set_limit")

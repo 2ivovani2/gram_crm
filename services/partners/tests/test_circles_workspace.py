@@ -236,3 +236,13 @@ async def test_referral_finance_keeps_signed_ledger_adjustments():
                   (day+timedelta(days=1),{'referral_finance':{'commission_micro':-80000,'gramly_micro':-20000,'network_fee_micro':1000}})],
                  day,day+timedelta(days=1),utcnow())
     assert data['referral_finance']=={'commission_micro':720000,'gramly_micro':180000,'paid':500000,'network_fee_micro':1000}
+
+
+async def test_report_budget_limits_fetch_before_materializing_rows():
+    from gramly_partners.circles_workspace import MAX_ROWS, rows
+    class Session:
+        async def execute(self,query):
+            assert query._limit_clause.value==2
+            return [(1,),(2,)]
+    with pytest.raises(ValueError,match='working_set_limit'):
+        await rows(Session(),select(Customer.id),[MAX_ROWS-1])

@@ -295,7 +295,7 @@ def rate(numerator, denominator):
 
 async def report_rows(session, query, budget):
     # shortcut: cap report working sets; add global daily rollups if this ceiling is reached.
-    rows = list(await session.scalars(query.limit(50_001)))
+    rows = list(await session.scalars(query.limit(max(0, 50_000 - budget[0]) + 1)))
     budget[0] += len(rows)
     if budget[0] > 50_000:
         raise ValueError("analytics_report_working_set_limit")
