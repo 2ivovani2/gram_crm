@@ -619,7 +619,7 @@ async def collect(sessions, client, settings, *, now=None):
         try:
             # Reuse the same checked-out connection; this collector has exactly one connection.
             for _ in range(20):
-                if monotonic() - started > 18:
+                if monotonic() - started >= 12:
                     break
                 async with lock_session.begin():
                     await limits(lock_session)

@@ -332,8 +332,14 @@ async def test_core_snapshot_survives_timeout_in_optional_legacy_summary(app,mon
         await session.execute(delete(AnalyticsSlice))
     async def healthy(*args):return False
     async def timeout(*args):raise TimeoutError('optional summary exceeded its budget')
+    clock=[0]
+    async def saturated(*args):
+        clock[0]+=6
+        return 500
     monkeypatch.setattr(worker,'hello_busy',healthy)
     monkeypatch.setattr(collector,'publish_purchase_summary',timeout)
+    monkeypatch.setattr(collector,'roll_events',saturated)
+    monkeypatch.setattr(collector,'monotonic',lambda:clock[0])
     async with httpx.AsyncClient(transport=httpx.MockTransport(lambda request:httpx.Response(200,json={'status':'success','data':{'result':[{'value':[0,'0']}]}}))) as client:
         with pytest.raises(TimeoutError):
             await collector.collect(sessions,client,settings)
@@ -341,6 +347,7 @@ async def test_core_snapshot_survives_timeout_in_optional_legacy_summary(app,mon
         snapshot=await session.get(ReportSnapshot,key)
         assert snapshot and snapshot.payload['backfill_complete']
         assert (await read(session,settings,True))['overview']['started']==4
+        assert clock[0]==12
 
 
 async def test_three_dirty_days_fit_the_reserved_snapshot_budget(app,monkeypatch):
