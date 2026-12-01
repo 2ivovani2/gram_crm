@@ -29,6 +29,9 @@ async def conversion_offer(session, user):
 
 
 async def tick(sessions, settings, keyring):
+    if settings.circles_campaigns_enabled:
+        from .circles_campaigns import tick as campaign_tick
+        return await campaign_tick(sessions, settings, keyring)
     now = utcnow()
     async with sessions() as session, session.begin():
         config = await session.get(NoticeConfig, 1) if settings.circles_direct_sales else None
@@ -114,6 +117,8 @@ async def tick(sessions, settings, keyring):
 
 
 async def eligible(session, settings, row: Outbox, metadata) -> bool:
+    if settings.circles_campaigns_enabled:
+        return False
     if not settings.circles_enabled or utcnow() - datetime.fromisoformat(metadata["scheduled"]) > timedelta(minutes=15):
         return False
     user = await session.get(Customer, metadata["customer_id"])

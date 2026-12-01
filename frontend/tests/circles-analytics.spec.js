@@ -48,7 +48,7 @@ for(const width of [390,430,1440])test(`workspace analytics and registries remai
   await expect(page.getByText('Финансовые данные сверены',{exact:true})).toBeVisible();
   await expect(page.locator('.studio-metric').filter({hasText:'Начали новый бот'}).locator('strong')).toHaveText('120');
   const nav=page.getByRole('navigation',{name:'Разделы магазина'});
-  expect(await nav.getByRole('button').allTextContents()).toEqual(['Аналитика','Рефералы','Пользователи','Платежи','Кружки','Тарифы','Уведомления']);
+  expect(await nav.getByRole('button').allTextContents()).toEqual(['Аналитика','Рефералы','Пользователи','Платежи','Кружки','Тарифы','Задания','Уведомления']);
   await page.getByLabel('Период · Москва').selectOption('30');await expect(page).toHaveURL(/cw_period=30/);
   await page.getByRole('button',{name:'Вовлечённость',exact:true}).click();
   await expect(page.getByText('Удержание D7',{exact:true})).toBeVisible();

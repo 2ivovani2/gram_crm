@@ -228,8 +228,11 @@ class Task(Base):
     __tablename__ = "circles_task"
     rich_text: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))
     __table_args__ = (CheckConstraint(
-        "kind IN ('clips','streak','invite') AND target > 0 AND reward_kind IN ('views','reveals') "
-        "AND (reward IS NULL OR reward > 0) AND (NOT published OR reward IS NOT NULL)", name="circles_task_reward_check"),)
+        "kind IN ('clips','streak','invite','channel') AND target > 0 AND reward_kind IN ('views','reveals') "
+        "AND (reward IS NULL OR reward > 0) AND (NOT published OR reward IS NOT NULL) "
+        "AND (kind <> 'channel' OR (channel_id IS NOT NULL AND reward_kind = 'views' AND target = 1))",
+        name="circles_task_reward_check"),
+        Index("circles_task_channels", "is_test", "channel_id", "published"),)
     id: Mapped[int] = mapped_column(primary_key=True)
     title: Mapped[str] = mapped_column(String(128))
     kind: Mapped[str] = mapped_column(String(8))
@@ -237,6 +240,14 @@ class Task(Base):
     reward_kind: Mapped[str] = mapped_column(String(8))
     reward: Mapped[int | None]
     published: Mapped[bool] = mapped_column(default=False)
+    is_test: Mapped[bool] = mapped_column(default=False, server_default=text("false"))
+    channel_id: Mapped[int | None] = mapped_column(BigInteger)
+    channel_url: Mapped[str | None] = mapped_column(String(512))
+    channel_bot_id: Mapped[int | None] = mapped_column(BigInteger)
+    channel_check_status: Mapped[str] = mapped_column(String(24), default="unknown", server_default=text("'unknown'"))
+    channel_checked_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
+    revision: Mapped[int] = mapped_column(default=1, server_default=text("1"))
+    first_published_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class TaskClaim(Base):
@@ -246,6 +257,31 @@ class TaskClaim(Base):
     reward_kind: Mapped[str] = mapped_column(String(8))
     reward: Mapped[int]
     claimed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class TaskChannel(Base):
+    __tablename__ = "circles_task_channel"
+    interface_bot_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    is_test: Mapped[bool] = mapped_column(primary_key=True)
+    channel_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    title: Mapped[str] = mapped_column(String(128))
+    username: Mapped[str | None] = mapped_column(String(64))
+    admin_ready: Mapped[bool] = mapped_column(default=False)
+    checked_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class TaskChannelClaim(Base):
+    __tablename__ = "circles_task_channel_claim"
+    __table_args__ = (Index("circles_task_channel_claim_task", "task_id", "claimed_at"),
+        Index("circles_task_channel_claim_pending", "claimed_at", "customer_id", "channel_id",
+              postgresql_where=text("analytics_processed_at IS NULL")),
+        CheckConstraint("reward > 0", name="circles_task_channel_claim_reward"),)
+    customer_id: Mapped[int] = mapped_column(ForeignKey("circles_customer.id"), primary_key=True)
+    channel_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    task_id: Mapped[int] = mapped_column(ForeignKey("circles_task.id"))
+    reward: Mapped[int]
+    claimed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    analytics_processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
 class NoticeConfig(Base):

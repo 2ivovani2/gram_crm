@@ -62,7 +62,8 @@ jobs:
         env:
           PARTNERS_ANALYTICS_LOAD_CHECK: "1"
           PARTNERS_CONVERSION_LOAD_CHECK: "1"
-        run: python -m pytest services/partners/tests/test_circles_analytics_load.py -q
+          PARTNERS_ENGAGEMENT_LOAD_CHECK: "1"
+        run: python -m pytest services/partners/tests/test_circles_analytics_load.py services/partners/tests/test_circles_campaign_load.py -q
       - name: Isolated content and payment protocol suites
         run: |
           python - <<'PY'

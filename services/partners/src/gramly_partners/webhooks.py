@@ -31,14 +31,19 @@ async def bounded_update(request: Request) -> dict[str, Any]:
         identifier = update.get("update_id")
         if type(identifier) is not int or not 0 <= identifier <= 2**63 - 1:
             raise ValueError
-        for name in ("message", "callback_query", "pre_checkout_query"):
+        for name in ("message", "callback_query", "pre_checkout_query", "my_chat_member"):
             node = update.get(name)
             if node is not None and not isinstance(node, dict):
                 raise ValueError
             if isinstance(node, dict):
-                for child in ("from", "chat", "message"):
+                for child in ("from", "chat", "message", "new_chat_member", "old_chat_member"):
                     if child in node and not isinstance(node[child], dict):
                         raise ValueError
+                if name == "my_chat_member":
+                    for child in ("old_chat_member", "new_chat_member"):
+                        member = node.get(child, {})
+                        if "user" in member and not isinstance(member["user"], dict):
+                            raise ValueError
     except (ValueError, RecursionError) as exc:
         raise HTTPException(400, "Некорректное событие") from exc
     return update

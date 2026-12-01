@@ -1,4 +1,5 @@
 """Hello-admin storefront catalogue, customers and reconciliation reports."""
+from datetime import datetime
 from json import dumps
 from typing import Annotated, Literal
 from uuid import uuid4
@@ -7,7 +8,7 @@ import httpx
 from fastapi import APIRouter, HTTPException, Query, Request
 from fastapi.encoders import jsonable_encoder
 from pydantic import BaseModel, Field, StringConstraints, model_validator
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import func, or_, select, text, update
 from sqlalchemy.dialects.postgresql import insert
 from sqlalchemy.exc import IntegrityError
 
@@ -22,6 +23,8 @@ from .circles_models import (
     Order,
     Pack,
     Task,
+    TaskChannel,
+    TaskChannelClaim,
     TaskClaim,
 )
 from .circles_text import Span, validate_text
@@ -80,11 +83,29 @@ class PackInput(BaseModel):
 class TaskInput(BaseModel):
     rich_text: dict[str, list[Span]] = Field(default_factory=dict, max_length=3)
     title: Title
-    kind: Literal["clips", "streak", "invite"]
-    target: int = Field(gt=0, le=10_000)
-    reward_kind: Kind
+    kind: Literal["clips", "streak", "invite", "channel"]
+    target: int = Field(default=1, gt=0, le=10_000)
+    reward_kind: Kind = "views"
     reward: int | None = Field(default=None, gt=0, le=10_000)
     published: bool = False
+    channel_url: str | None = Field(default=None, max_length=512)
+    channel_id: int | None = Field(default=None, strict=True, lt=0, gt=-(2**63))
+    is_test: bool = False
+
+    @model_validator(mode="after")
+    def channel_task(self):
+        if self.kind == "channel":
+            from .circles_tasks import channel_reference
+            channel_reference(self.channel_url, self.channel_id)
+            if self.target != 1 or self.reward_kind != "views" or not self.reward:
+                raise ValueError("Укажите награду просмотрами за одну подписку")
+        return self
+
+
+class TaskChannelInput(BaseModel):
+    channel_url: str = Field(min_length=1, max_length=512)
+    channel_id: int | None = Field(default=None, strict=True, lt=0, gt=-(2**63))
+    is_test: bool = False
 
 
 def mapping(row, keys):
@@ -101,7 +122,7 @@ def serialize(resource, row):
                 "photo_url": f"/api/admin/v1/partners/media/{row.photo_id}" if row.photo_id else None}
     return mapping(row, {
         "packs": "id kind units price_cents stars_price rub_price_cents published",
-        "tasks": "id title kind target reward_kind reward published rich_text",
+        "tasks": "id title kind target reward_kind reward published rich_text is_test channel_id channel_url channel_bot_id channel_check_status channel_checked_at revision first_published_at",
     }[resource])
 
 
@@ -209,6 +230,11 @@ async def referral_payout_action(ident: str, body: ReferralPayoutAction, request
     except IntegrityError:
         await session.rollback()
         raise HTTPException(409, "Финансовые данные изменились или транзакция уже использована. Откройте заявку заново") from None
+
+
+from .circles_engagement_analytics import router as engagement_router  # noqa: E402
+
+router.include_router(engagement_router)
 
 
 @router.get("/analytics/{section}")
@@ -471,15 +497,80 @@ async def save_notifications(body: NoticeInput, request: Request, admin: Mutatio
                         actor=admin.username, resource="circles_notifications")
 
 
+async def probe_task_channel(request, body):
+    from .circles_tasks import inspect_channel
+    settings = request.app.state.settings
+    try:
+        async with httpx.AsyncClient(trust_env=False, timeout=8) as client:
+            return await inspect_channel(Telegram(client, settings.telegram_api_base_url,
+                test_environment=settings.telegram_test_environment), settings, body.channel_url, body.channel_id)
+    except ValueError as exc:
+        raise HTTPException(422, str(exc)) from None
+
+
+@router.post("/tasks/check-channel")
+async def check_task_channel(body: TaskChannelInput, request: Request, admin: MutationAdminDep, session: SessionDep):
+    from .circles_tasks import remember_channel
+    await session.commit()
+    result = await probe_task_channel(request, body)
+    written = await remember_channel(session, request.app.state.settings, result, body.is_test)
+    if result.get("channel_id") and written:
+        await session.execute(update(Task).where(Task.kind == "channel", Task.channel_id == result["channel_id"],
+            Task.is_test == body.is_test, Task.channel_bot_id == request.app.state.settings.interface_bot_id).values(
+                channel_check_status=result["channel_check_status"],
+                channel_checked_at=datetime.fromisoformat(result["channel_checked_at"])))
+    elif result.get("channel_id"):
+        latest = await session.get(TaskChannel, (request.app.state.settings.interface_bot_id,
+            body.is_test, result["channel_id"]))
+        if latest:
+            result.update(channel_check_status="ready" if latest.admin_ready else "not_admin",
+                          channel_checked_at=latest.checked_at.isoformat())
+    await session.commit()
+    return result
+
+
+@router.get("/task-channels")
+async def task_channels(request: Request, admin: AdminDep, session: SessionDep, is_test: bool = False):
+    rows = list(await session.scalars(select(TaskChannel).where(
+        TaskChannel.interface_bot_id == request.app.state.settings.interface_bot_id,
+        TaskChannel.is_test == is_test).order_by(TaskChannel.checked_at.desc(), TaskChannel.channel_id).limit(101)))
+    return {"items": [mapping(row, "channel_id title username admin_ready checked_at") for row in rows[:100]],
+            "has_more": len(rows) > 100}
+
+
+@router.get("/tasks/{task_id}/claims")
+async def task_claims(task_id: int, admin: AdminDep, session: SessionDep, page: Page = 1, is_test: bool = False):
+    rows = (await session.execute(select(TaskChannelClaim, Customer).join(Customer,
+        Customer.id == TaskChannelClaim.customer_id).where(TaskChannelClaim.task_id == task_id,
+        Customer.is_test == is_test).order_by(TaskChannelClaim.claimed_at.desc(), TaskChannelClaim.customer_id)
+        .offset((page - 1) * PAGE).limit(PAGE + 1))).all()
+    return list_result(rows, page, lambda pair: {
+        **mapping(pair[0], "customer_id claimed_at reward"), **mapping(pair[1], "name telegram_id")})
+
+
+@router.get("/tasks/{task_id}")
+async def task_detail(task_id: int, admin: AdminDep, session: SessionDep, is_test: bool = False):
+    task = await session.get(Task, task_id)
+    if not task or task.kind != "channel" or task.is_test != is_test:
+        raise HTTPException(404, "Задание не найдено")
+    return serialize("tasks", task)
+
+
 @router.get("/{resource}")
 async def catalogue(resource: Literal["authors", "clips", "packs", "tasks"], admin: AdminDep,
                     session: SessionDep, page: Page = 1,
                     q: Annotated[str, Query(max_length=64)] = "", author_id: int | None = None,
                     status: Literal["draft", "published", "archived"] | None = None,
                     processing: Literal["processed", "legacy"] | None = None,
-                    sort: Literal["newest", "oldest"] = "newest"):
+                    sort: Literal["newest", "oldest"] = "newest", is_test: bool | None = None,
+                    kind: Literal["channel"] | None = None):
     model = TABLES[resource]
     query = select(model)
+    if resource == "tasks":
+        if kind == "channel":
+            query = query.where(Task.kind == "channel")
+        if is_test is not None:
+            query = query.where(Task.is_test == is_test)
     if resource == "authors" and q.strip():
         query = query.where(Author.name.icontains(q.strip(), autoescape=True))
     if resource == "clips":
@@ -510,9 +601,10 @@ async def catalogue(resource: Literal["authors", "clips", "packs", "tasks"], adm
     rows = await page_rows(session, query.order_by(model.id.desc()), page)
     result = list_result(rows, page, lambda row: serialize(resource, row))
     if resource == "tasks" and result["items"]:
-        counts = dict((await session.execute(select(TaskClaim.task_id, func.count())
-            .where(TaskClaim.task_id.in_([item["id"] for item in result["items"]]))
-            .group_by(TaskClaim.task_id))).all())
+        claims = TaskChannelClaim if kind == "channel" else TaskClaim
+        counts = dict((await session.execute(select(claims.task_id, func.count())
+            .where(claims.task_id.in_([item["id"] for item in result["items"]]))
+            .group_by(claims.task_id))).all())
         for item in result["items"]:
             item["completed"] = counts.get(item["id"], 0)
     return result
@@ -520,12 +612,42 @@ async def catalogue(resource: Literal["authors", "clips", "packs", "tasks"], adm
 
 async def save(request, admin, session, resource, item_id, body):
     verified = await verified_emojis(body, request) if hasattr(body, "rich_text") else {}
+    channel = None
+    if resource == "tasks" and body.kind == "channel":
+        await session.commit()
+        channel = await probe_task_channel(request, body)
+        if not channel.get("channel_id"):
+            raise HTTPException(422, "Не удалось определить канал. Проверьте ссылку и права бота")
+        if body.published and channel["channel_check_status"] != "ready":
+            raise HTTPException(422, {"message": "Бот должен быть администратором канала. Добавьте его и повторите проверку", **channel})
+
     async def operation():
         model = TABLES[resource]
         row = None if item_id is None else await session.get(model, item_id, with_for_update=True)
         if item_id is not None and row is None:
             raise HTTPException(404, "Запись не найдена")
+        previously_published = bool(row and resource == "clips" and row.published_at)
         values = body.model_dump()
+        if channel is not None:
+            from .circles_tasks import remember_channel
+            if row and row.channel_id != channel["channel_id"]:
+                raise HTTPException(409, "Канал задания менять нельзя. Создайте новое задание")
+            if row and (row.kind != "channel" or row.is_test != body.is_test):
+                raise HTTPException(409, "Тип и окружение задания менять нельзя")
+            written = await remember_channel(session, request.app.state.settings, channel, body.is_test)
+            if not written:
+                latest = await session.get(TaskChannel, (request.app.state.settings.interface_bot_id,
+                    body.is_test, channel["channel_id"]))
+                if latest:
+                    channel["channel_check_status"] = "ready" if latest.admin_ready else "not_admin"
+                    channel["channel_checked_at"] = latest.checked_at.isoformat()
+                if body.published and channel["channel_check_status"] != "ready":
+                    raise HTTPException(422, "Права бота изменились. Проверьте канал повторно")
+            values.update({key: value for key, value in channel.items() if key != "username"})
+            values["channel_checked_at"] = datetime.fromisoformat(channel["channel_checked_at"])
+            values["revision"] = row.revision + 1 if row else 1
+        elif resource == "tasks" and row and row.kind == "channel":
+            raise HTTPException(409, "Тип задания менять нельзя")
         if resource == "authors" and await session.get(Category, body.gender) is None:
             raise HTTPException(422, "Выберите существующую категорию")
         text_fields = {"authors": ("name", "teaser", "profile"), "clips": ("title",), "tasks": ("title",)}
@@ -585,6 +707,13 @@ async def save(request, admin, session, resource, item_id, body):
             await session.flush()
         except IntegrityError:
             raise HTTPException(409, "Такая запись уже существует") from None
+        if resource == "clips" and row.published_at and not previously_published:
+            from .circles_campaigns import record_publication
+            await record_publication(session, request.app.state.settings, "clip", row.id)
+        if resource == "tasks" and row.kind == "channel" and row.published and row.first_published_at is None:
+            row.first_published_at = utcnow()
+            from .circles_campaigns import record_publication
+            await record_publication(session, request.app.state.settings, "task", row.id)
         result = serialize(resource, row)
         return {key: value.isoformat() if key.endswith("_at") and value else value for key, value in result.items()}
 
@@ -620,4 +749,7 @@ async def save_task(body: TaskInput, request: Request, admin: MutationAdminDep, 
     return await save(request, admin, session, "tasks", item_id, body)
 
 
+from .circles_campaign_admin import router as campaign_router  # noqa: E402
+
+router.include_router(campaign_router)
 router.include_router(workspace_router)

@@ -54,3 +54,29 @@ def pin_interface_origin(session, flush_context, instances):
         if isinstance(row, (InboxEvent, Outbox, Order, RandomSpin)) and row.interface_bot_id is None:
             if not isinstance(row, (InboxEvent, Outbox)) or row.bot_id is None:
                 row.interface_bot_id = session.info.get("interface_origin", settings.interface_bot_id)
+
+
+@event.listens_for(Session, "after_flush")
+def attribute_campaign_orders(session, flush_context):
+    settings = session.info.get("transport_settings")
+    if not settings or not settings.circles_enabled or not settings.circles_campaigns_enabled:
+        return
+    from datetime import timedelta
+
+    from sqlalchemy import func, literal, select
+    from sqlalchemy.dialects.postgresql import insert
+
+    from .circles_campaign_models import CampaignAttribution, CampaignRecipient
+    from .circles_models import Order
+
+    orders = [row for row in session.new if isinstance(row, Order)]
+    for order in orders:
+        click_at = func.coalesce(CampaignRecipient.last_clicked_at, CampaignRecipient.clicked_at)
+        candidate = select(literal(order.id), CampaignRecipient.id, click_at).where(
+            CampaignRecipient.customer_id == order.customer_id,
+            CampaignRecipient.interface_bot_id == order.interface_bot_id,
+            CampaignRecipient.is_test == order.is_test,
+            click_at <= order.created_at, click_at >= order.created_at - timedelta(hours=24),
+        ).order_by(click_at.desc(), CampaignRecipient.id.desc()).limit(1)
+        session.connection().execute(insert(CampaignAttribution).from_select(
+            ["order_id", "recipient_id", "clicked_at"], candidate).on_conflict_do_nothing())

@@ -58,6 +58,7 @@ def send(session, keyring, buyer, text, rows=(), *, welcome=False, direct=False,
     if welcome:
         settings = session.info.get("transport_settings")
         payload["reply_markup"] = menu(direct=direct, random_enabled=random_enabled,
+            tasks_enabled=bool(settings and settings.circles_tasks_enabled),
             referrals_enabled=bool(settings and (settings.circles_referrals_enabled or settings.circles_referrals_started_at)))
     else:
         payload["reply_markup"] = markup(rows, navigation=True)
@@ -815,11 +816,18 @@ async def handle(session, settings, keyring, event, update):
     pending = state.get("pending", {})
     in_progress = bool(pending and await session.scalar(select(Outbox.status).where(
         Outbox.id == pending["id"])) in IN_PROGRESS)
-    if callback and version:
+    campaign_click = bool(callback and isinstance(raw, str) and raw.startswith("circles:campaign:"))
+    if campaign_click:
+        from .circles_campaigns import handle_click
+        target = await handle_click(session, settings, user, callback, raw.removeprefix("circles:"))
+        if target is None:
+            return
+        action, *args = target.split(":")
+    if callback and version and not campaign_click:
         if (not state.get("message_id") or version != state.get("version")
                 or callback_message_id != state["message_id"] or in_progress):
             return
-    elif callback and state.get("message_id") and action not in {"bought", "reminder", "notice", "random", "referrals", "refadmin", "cancelinvoice"}:
+    elif callback and not campaign_click and state.get("message_id") and action not in {"bought", "reminder", "notice", "random", "referrals", "refadmin", "cancelinvoice"}:
         # Old scheduled notifications could link directly to «Смотреть кружки».
         keyboard = (message or {}).get("reply_markup", {}).get("inline_keyboard")
         single_button = keyboard and len(keyboard) == 1 and len(keyboard[0]) == 1
@@ -827,17 +835,19 @@ async def handle(session, settings, keyring, event, update):
                 or keyboard[0][0].get("callback_data") != "circles:next"):
             return
     if action == "notice":
-        if args not in (["next"], ["reminder"], ["random"], ["profile"], ["views"]):
+        if args not in (["next"], ["reminder"], ["random"], ["profile"], ["views"], ["tasks"]):
             return
         action, args = ("shop", ["views", "0"]) if args == ["views"] else (args[0], [])
     if (in_progress and action == "next" and pending.get("action") == "next"
             and (not callback or message.get("video_note"))):
         return
 
-    external = callback and not version and raw.removeprefix("circles:").split(":", 1)[0] in {"notice", "random", "bought", "reminder", "referrals", "refadmin", "cancelinvoice"}
+    external = campaign_click or callback and not version and raw.removeprefix("circles:").split(":", 1)[0] in {"notice", "random", "bought", "reminder", "referrals", "refadmin", "cancelinvoice"}
     request = {"customer": user, "settings": settings,
                "force_send": bool(not callback and command == "/start" or external and callback_message_id != state.get("message_id"))}
     session.info["circles_screen"] = request
+    if action != "claim" and user.screen.get("task_check_operation"):
+        user.screen = {**user.screen, "task_check_operation": None}
     try:
         await route_screen(session, settings, keyring, user, action, args, direct, interval,
                            actor, command, callback, callback_message_id, version)
@@ -905,7 +915,11 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
     elif action == "notices":
         hours = ", ".join(f"{hour}:00" for hour in notice_hours(interval))
         send(session, keyring, user.telegram_id,
-             ("<b>Уведомления</b>\n\nОдно напоминание через 30 минут бездействия, не чаще раза за 24 часа. "
+             ("<b>Уведомления</b>\n\nНовости заданий и кружков — до 4 сообщений за 24 часа, "
+              "с интервалом не менее 4 часов.\n\n"
+              "Можно отключить их в любой момент. Платёжные и реферальные уведомления приходят отдельно."
+              if settings.circles_campaigns_enabled else
+              "<b>Уведомления</b>\n\nОдно напоминание через 30 минут бездействия, не чаще раза за 24 часа. "
               "Платёжные и реферальные уведомления приходят отдельно." if settings.circles_conversion_enabled else
               f"<b>Уведомления</b>\n\nНапоминание через {IDLE_NOTICE_MINUTES} минуты бездействия. "
               f"Уведомления по расписанию — {hours} по Москве."),
@@ -996,6 +1010,14 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
              [[("Смотреть кружки", "next", "watch", "success")]])
     elif action == "authors":
         await browse_authors(session, keyring, user, value if direct else min(value, 9_999), direct=direct, stars=stars)
+    elif direct and settings.circles_tasks_enabled and action in {"tasks", "claim", "task"}:
+        from .circles_tasks import queue_check, show_task, show_tasks
+        if action == "tasks":
+            await show_tasks(session, settings, keyring, user, value)
+        elif action == "task":
+            await show_task(session, settings, keyring, user, value)
+        else:
+            await queue_check(session, settings, keyring, user, value)
     elif direct and action in {"tasks", "claim", "task"}:
         send(session, keyring, user.telegram_id, "В «Кружочках» теперь отдельные покупки.",
              [[("Смотреть анкеты", "authors:0")]])

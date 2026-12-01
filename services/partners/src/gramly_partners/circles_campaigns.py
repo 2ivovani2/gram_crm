@@ -1,0 +1,358 @@
+"""Bounded optional campaigns; business replies and payments always win."""
+import json
+from datetime import timedelta
+
+from sqlalchemy import case, func, or_, select
+from sqlalchemy.dialects.postgresql import insert
+
+from .circles_campaign_models import (
+    Campaign,
+    CampaignAttempt,
+    CampaignAttribution,
+    CampaignChange,
+    CampaignPolicy,
+    CampaignPublication,
+    CampaignRecipient,
+    CampaignTemplate,
+)
+from .circles_models import Author, Clip, ClipAccess, Customer, Task, TaskChannelClaim
+from .circles_text import render_text
+from .circles_ui import EMOJI, markup
+from .interface_transport import activated, origin
+from .models import Outbox, utcnow
+
+MAX_PER_DAY = 4
+INTERVAL = timedelta(hours=4)
+IDLE = timedelta(minutes=30)
+DEFAULTS = (
+    ('task', 'Хочешь просмотры бесплатно? Забирай за подписку ✨'),
+    ('task', 'Пупсик, для тебя новое задание 👀 Подпишись на канал и получи просмотры.'),
+    ('task', 'Пополнить просмотры можно бесплатно ✨ Открой новое задание.'),
+    ('task', 'Есть новое задание с наградой 🎁 Заглянешь за просмотрами?'),
+    ('clips', 'Пупсик, появились новые кружки 👀 Заходи знакомиться с авторами.'),
+    ('clips', 'В каталоге новые кружки ✨ Выбирай, что посмотреть дальше.'),
+    ('clips', 'Лови свежую подборку 👀 Новые кружки уже в каталоге.'),
+    ('clips', 'Есть кое-что новенькое ✨ Загляни в каталог кружков.'),
+    ('repeat', 'Пупсик, заглянешь? 👀 Выбирай кружки, которые тебе нравятся.'),
+    ('repeat', 'Продолжим знакомство? ✨ Твоя следующая подборка ждёт.'),
+    ('repeat', 'Хочется ещё? 👀 Открой каталог, магазин или задания с наградой.'),
+    ('repeat', 'Загляни на минутку ✨ Выбирай, чем продолжить просмотр.'),
+)
+
+
+def enabled(settings):
+    return bool(settings.circles_enabled and getattr(settings, 'circles_campaigns_enabled', False))
+
+
+def seed_templates():
+    rows = []
+    for ident, (kind, message) in enumerate(DEFAULTS, 1):
+        fallback = EMOJI['see'][1]
+        text = fallback + ' ' + message
+        rows.append(dict(id=ident, kind=kind, message=text, enabled=True,
+                         rich_text={'message': [{'type': 'custom_emoji', 'offset': 0,
+                            'length': len(fallback.encode('utf-16-le')) // 2, 'custom_emoji_id': EMOJI['see'][0]}]}))
+    return rows
+
+
+def changed(session, recipient, event):
+    session.add(CampaignChange(interface_bot_id=recipient.interface_bot_id, is_test=recipient.is_test,
+        campaign_id=recipient.campaign_id, recipient_id=recipient.id, event=event,
+        data={'customer_id': recipient.customer_id, 'status': recipient.status, 'template_id': recipient.template_id,
+              'target': recipient.target, 'created_at': recipient.created_at.isoformat(), 'attempted_at': recipient.attempted_at.isoformat() if recipient.attempted_at else None,
+              'sent_at': recipient.sent_at.isoformat() if recipient.sent_at else None,
+              'clicked_at': recipient.clicked_at.isoformat() if recipient.clicked_at else None,
+              'last_clicked_at': recipient.last_clicked_at.isoformat() if recipient.last_clicked_at else None,
+              'error_code': recipient.error_code}))
+
+
+async def record_publication(session, settings, kind, resource_id):
+    if not enabled(settings) or kind not in {'task', 'clip'}:
+        return
+    policy = await session.get(CampaignPolicy, 1, with_for_update=True)
+    if not policy or not policy.enabled or not getattr(policy, 'new_tasks' if kind == 'task' else 'new_clips'):
+        return
+    realm = settings.payment_environment == 'test'
+    scope = (CampaignPublication.interface_bot_id == settings.interface_bot_id,
+             CampaignPublication.is_test == realm, CampaignPublication.kind == kind,
+             CampaignPublication.resource_id == resource_id)
+    if await session.scalar(select(CampaignPublication.id).where(*scope)):
+        return
+    now = utcnow()
+    campaign = await session.scalar(select(Campaign).where(Campaign.interface_bot_id == settings.interface_bot_id,
+        Campaign.is_test == realm, Campaign.kind == kind, Campaign.ready_at > now).order_by(Campaign.id).limit(1))
+    if campaign is None:
+        campaign = Campaign(interface_bot_id=settings.interface_bot_id, is_test=realm, kind=kind,
+                            ready_at=now + timedelta(minutes=10))
+        session.add(campaign)
+        await session.flush()
+    session.add(CampaignPublication(interface_bot_id=settings.interface_bot_id, is_test=realm,
+                                   kind=kind, resource_id=resource_id, campaign_id=campaign.id))
+
+
+async def task_target(session, user, resource_ids=None):
+    transport = session.info.get('transport_settings')
+    if not hasattr(Task, 'channel_id') or not transport or not transport.circles_tasks_enabled:
+        return None
+    query = select(Task.id).where(Task.kind == 'channel', Task.published,
+        Task.is_test == user.is_test, Task.channel_check_status == 'ready',
+        Task.channel_bot_id == user.interface_bot_id,
+        ~select(TaskChannelClaim.task_id).where(TaskChannelClaim.customer_id == user.id,
+                                       TaskChannelClaim.channel_id == Task.channel_id).exists())
+    if resource_ids is not None:
+        query = query.where(Task.id.in_(resource_ids))
+    ident = await session.scalar(query.order_by(Task.id.desc()).limit(1))
+    return f'task:{ident}' if ident else None
+
+
+async def clip_target(session, user, resource_ids=None):
+    query = select(Clip.author_id).join(Author).where(Author.published,
+        Clip.published_at.is_not(None), Clip.archived_at.is_(None),
+        ~select(ClipAccess.clip_id).where(ClipAccess.customer_id == user.id,
+            ClipAccess.clip_id == Clip.id, ClipAccess.access_kind == 'permanent').exists())
+    if resource_ids is not None:
+        query = query.where(Clip.id.in_(resource_ids))
+    ident = await session.scalar(query.order_by(Clip.id.desc()).limit(1))
+    return f'author:{ident}' if ident else None
+
+
+async def target_for(session, user, campaign, previous=None):
+    if campaign.kind in {'task', 'clip'}:
+        ids = list(await session.scalars(select(CampaignPublication.resource_id).where(
+            CampaignPublication.campaign_id == campaign.id).order_by(CampaignPublication.id).limit(1000)))
+        return await (task_target(session, user, ids) if campaign.kind == 'task' else clip_target(session, user, ids))
+    options = [await task_target(session, user), await clip_target(session, user)]
+    if options[1] and user.views <= 0 and user.trial_remaining <= 0:
+        options.append('shop:views:0')
+    options = [x for x in options if x]
+    if not options:
+        return None
+    previous_kind = (previous or '').split(':')[0]
+    for index, option in enumerate(options):
+        if option.split(':')[0] == previous_kind:
+            return options[(index + 1) % len(options)]
+    return options[0]
+
+
+async def available(session, settings, user, recipient=None):
+    if not user or not user.opted_in or user.delivery_blocked or not activated(settings, user):
+        return False
+    if user.is_test != (settings.payment_environment == 'test'):
+        return False
+    if recipient:
+        campaign = await session.get(Campaign, recipient.campaign_id)
+        if campaign is None or campaign.interface_bot_id != settings.interface_bot_id or campaign.is_test != user.is_test:
+            return False
+        if recipient.target.startswith('task:'):
+            return await task_target(session, user, [int(recipient.target.split(':')[1])]) == recipient.target
+        if recipient.target.startswith('author:'):
+            return bool(await session.scalar(select(Clip.id).join(Author).where(
+                Author.id == int(recipient.target.split(':')[1]), Author.published,
+                Clip.published_at.is_not(None), Clip.archived_at.is_(None),
+                ~select(ClipAccess.clip_id).where(ClipAccess.customer_id == user.id,
+                    ClipAccess.clip_id == Clip.id, ClipAccess.access_kind == 'permanent').exists()).limit(1)))
+        if recipient.target.startswith('shop:'):
+            return bool(await clip_target(session, user))
+    return True
+
+
+async def tick(sessions, settings, keyring):
+    if not enabled(settings):
+        return False
+    now = utcnow()
+    async with sessions() as session, session.begin():
+        from sqlalchemy import text
+        await session.execute(text("SET LOCAL statement_timeout='500ms'"))
+        await session.execute(text("SET LOCAL lock_timeout='50ms'"))
+        policy = await session.scalar(select(CampaignPolicy).where(CampaignPolicy.id == 1).with_for_update(skip_locked=True))
+        if not policy or not policy.enabled or policy.scan_due_at and policy.scan_due_at > now:
+            return False
+        policy.scan_due_at = now + timedelta(seconds=1)
+        stale = list((await session.execute(select(CampaignRecipient, Outbox.status).outerjoin(Outbox,
+            Outbox.id == CampaignRecipient.outbox_id).where(CampaignRecipient.status.in_(('queued', 'sending')),
+            or_(Outbox.id.is_(None), Outbox.status.in_(('unknown', 'dead', 'cancelled')))).limit(20).with_for_update(of=CampaignRecipient, skip_locked=True))).all())
+        for recipient, state in stale:
+            recipient.status = ({'dead': 'error'}.get(state, state) if state is not None
+                                else 'unknown' if recipient.attempted_at else 'cancelled')
+            changed(session, recipient, recipient.status)
+        waiting = list(await session.scalars(select(CampaignRecipient.id).where(
+            CampaignRecipient.interface_bot_id == settings.interface_bot_id,
+            CampaignRecipient.status.in_(('queued', 'sending'))).limit(200)))
+        if len(waiting) >= 200:
+            return False
+        realm = settings.payment_environment == 'test'
+        user = await session.scalar(select(Customer).where(Customer.id > policy.recipient_cursor,
+            Customer.is_test == realm, Customer.interface_bot_id == settings.interface_bot_id,
+            Customer.opted_in, ~Customer.delivery_blocked, Customer.last_activity_at <= now - IDLE,
+            ~select(CampaignRecipient.id).where(CampaignRecipient.customer_id == Customer.id,
+                CampaignRecipient.interface_bot_id == settings.interface_bot_id,
+                CampaignRecipient.status.in_(('queued', 'sending'))).exists()).order_by(Customer.id).limit(1)
+            .with_for_update(skip_locked=True))
+        if user is None:
+            policy.recipient_cursor = 0
+            policy.scan_due_at = now + timedelta(seconds=60)
+            return False
+        policy.recipient_cursor = user.id
+        recent = list(await session.scalars(select(CampaignAttempt.at).where(CampaignAttempt.customer_id == user.id,
+            CampaignAttempt.at > now - timedelta(hours=24)).order_by(CampaignAttempt.at.desc()).limit(4)))
+        if len(recent) >= MAX_PER_DAY or recent and recent[0] > now - INTERVAL:
+            return True
+        previous = await session.scalar(select(CampaignRecipient).where(CampaignRecipient.customer_id == user.id,
+            CampaignRecipient.attempted_at.is_not(None)).order_by(CampaignRecipient.attempted_at.desc()).limit(1))
+        campaigns = list(await session.scalars(select(Campaign).where(
+            Campaign.interface_bot_id == settings.interface_bot_id, Campaign.is_test == realm,
+            Campaign.ready_at <= now, Campaign.ready_at >= now - timedelta(hours=24),
+            Campaign.kind.in_([x for x, allow in [('task', policy.new_tasks), ('clip', policy.new_clips)] if allow]),
+            ~select(CampaignRecipient.id).where(CampaignRecipient.campaign_id == Campaign.id,
+                CampaignRecipient.customer_id == user.id).exists()).order_by(case((Campaign.kind == 'task', 0), else_=1), Campaign.ready_at, Campaign.id).limit(10)))
+        selected = None
+        for candidate in campaigns:
+            if target := await target_for(session, user, candidate):
+                selected = (candidate, target)
+                break
+        if selected is None and policy.recurring:
+            bucket = int(now.timestamp()) // int(INTERVAL.total_seconds())
+            campaign = await session.scalar(select(Campaign).join(CampaignPublication).where(
+                CampaignPublication.interface_bot_id == settings.interface_bot_id,
+                CampaignPublication.is_test == realm, CampaignPublication.kind == 'recurring',
+                CampaignPublication.resource_id == bucket))
+            if campaign is None:
+                campaign = Campaign(interface_bot_id=settings.interface_bot_id, is_test=realm, kind='recurring', ready_at=now)
+                session.add(campaign)
+                await session.flush()
+                session.add(CampaignPublication(interface_bot_id=settings.interface_bot_id, is_test=realm,
+                    kind='recurring', resource_id=bucket, campaign_id=campaign.id))
+            if not await session.scalar(select(CampaignRecipient.id).where(CampaignRecipient.campaign_id == campaign.id,
+                                                                         CampaignRecipient.customer_id == user.id)):
+                if target := await target_for(session, user, campaign, previous.target if previous else None):
+                    selected = campaign, target
+        if selected is None:
+            return True
+        campaign, target = selected
+        kind = 'repeat' if campaign.kind == 'recurring' else 'task' if campaign.kind == 'task' else 'clips'
+        templates = list(await session.scalars(select(CampaignTemplate).where(
+            CampaignTemplate.kind == kind, CampaignTemplate.enabled).order_by(CampaignTemplate.id)))
+        if not templates:
+            return True
+        last = previous.template_id if previous else None
+        template = next((t for t in templates if t.id > (last or 0)), templates[0])
+        if template.id == last and len(templates) == 1:
+            return True
+        recipient = CampaignRecipient(campaign_id=campaign.id, customer_id=user.id,
+            interface_bot_id=settings.interface_bot_id, is_test=realm, template_id=template.id, target=target)
+        session.add(recipient)
+        await session.flush()
+        button = 'Получить просмотры' if target.startswith('task:') else 'Выбрать просмотры' if target.startswith('shop:') else 'Смотреть кружки'
+        row = Outbox(chat_id=user.telegram_id, interface_bot_id=settings.interface_bot_id,
+            method='sendMessage', circles_notice=True, payload_ciphertext=keyring.encrypt(json.dumps({
+                'chat_id': user.telegram_id, 'text': render_text(template, 'message'), 'parse_mode': 'HTML',
+                'reply_markup': markup([[(button, f'campaign:{recipient.id}:open', 'tasks' if target.startswith('task:') else 'watch', 'success')],
+                                        [('Отключить рекламу', f'campaign:{recipient.id}:off', 'close', None)]]),
+                '_circles_notice': {'policy': 3, 'recipient_id': recipient.id, 'customer_id': user.id,
+                                    'revision': user.notice_revision, 'kind': campaign.kind}})))
+        session.add(row)
+        await session.flush()
+        recipient.outbox_id = row.id
+        changed(session, recipient, 'queued')
+        return True
+
+
+async def reserve(session, settings, row, metadata):
+    """Called in the outbox lease transaction immediately before its one HTTP attempt."""
+    # Callbacks already own the customer lock. Never hold a recipient while
+    # waiting for that customer: policy -> customer -> recipient is the order.
+    customer_id = await session.scalar(select(CampaignRecipient.customer_id).where(
+        CampaignRecipient.id == metadata.get('recipient_id'), CampaignRecipient.outbox_id == row.id,
+        CampaignRecipient.interface_bot_id == origin(settings, row)))
+    if customer_id is None:
+        return 'cancel'
+    policy = await session.get(CampaignPolicy, 1, with_for_update=True)
+    user = await session.get(Customer, customer_id, with_for_update=True)
+    recipient = await session.scalar(select(CampaignRecipient).where(
+        CampaignRecipient.id == metadata.get('recipient_id'), CampaignRecipient.outbox_id == row.id,
+        CampaignRecipient.customer_id == customer_id,
+        CampaignRecipient.interface_bot_id == origin(settings, row)).with_for_update())
+    if recipient is None:
+        return 'cancel'
+    if (not enabled(settings) or not policy or not policy.enabled
+            or not await available(session, settings, user, recipient)):
+        recipient.status = 'cancelled'
+        changed(session, recipient, 'cancelled')
+        return 'cancel'
+    campaign = await session.get(Campaign, recipient.campaign_id)
+    if not getattr(policy, {'task': 'new_tasks', 'clip': 'new_clips', 'recurring': 'recurring'}[campaign.kind]):
+        recipient.status = 'cancelled'
+        changed(session, recipient, 'cancelled')
+        return 'cancel'
+    now = utcnow()
+    recent = list(await session.scalars(select(CampaignAttempt.at).where(CampaignAttempt.customer_id == user.id,
+        CampaignAttempt.at > now - timedelta(hours=24)).order_by(CampaignAttempt.at.desc()).limit(4)))
+    due = max(now, user.last_activity_at + IDLE, policy.next_attempt_at or now,
+              (recent[0] + INTERVAL) if recent else now,
+              (recent[-1] + timedelta(hours=24)) if len(recent) >= MAX_PER_DAY else now,
+              user.marketing_reserved_at + INTERVAL if user.marketing_reserved_at else now)
+    if due > now:
+        row.status, row.lease_until, row.lease_token = 'pending', None, None
+        row.due_at = due
+        row.attempts = max(0, row.attempts - 1)
+        return 'defer'
+    policy.next_attempt_at = now + timedelta(seconds=1)
+    user.marketing_reserved_at = now
+    recipient.status, recipient.attempted_at = 'sending', now
+    session.add(CampaignAttempt(recipient_id=recipient.id, customer_id=user.id, at=now))
+    changed(session, recipient, 'attempt')
+    return 'send'
+
+
+async def result(session, row, *, status, message_id=None, error_code=None):
+    recipient = await session.scalar(select(CampaignRecipient).where(
+        CampaignRecipient.outbox_id == row.id).with_for_update())
+    if recipient is None:
+        return
+    recipient.status = status
+    recipient.error_code = error_code
+    if status == 'sent':
+        recipient.sent_at, recipient.message_id = utcnow(), message_id
+    changed(session, recipient, status)
+
+
+async def handle_click(session, settings, user, event, data):
+    parts = data.split(':')
+    if len(parts) != 3 or parts[0] != 'campaign' or not parts[1].isdecimal() or parts[2] not in {'open', 'off'}:
+        return None
+    recipient = await session.get(CampaignRecipient, int(parts[1]), with_for_update=True)
+    message = event.get('message') or {}
+    if (not recipient or recipient.customer_id != user.id or recipient.interface_bot_id != settings.interface_bot_id
+            or recipient.is_test != user.is_test or (message.get('chat') or {}).get('id') != user.telegram_id
+            or recipient.status not in {'sent', 'unknown'}
+            or (recipient.message_id is not None and message.get('message_id') != recipient.message_id)):
+        return None
+    if recipient.status == 'unknown':
+        # A click proves user access, but is kept out of the confirmed-Telegram CTR denominator.
+        if type(message.get('message_id')) is not int:
+            return None
+        recipient.message_id = message['message_id']
+    if parts[2] == 'off':
+        changed(session, recipient, 'optout')
+        return 'notices:off'
+    recipient.last_clicked_at = utcnow()
+    if recipient.clicked_at is None:
+        recipient.clicked_at = recipient.last_clicked_at
+        changed(session, recipient, 'click' if recipient.status == 'sent' else 'click_after_unknown')
+    else:
+        changed(session, recipient, 'click_repeat')
+    return recipient.target
+
+
+async def attribute_order(session, settings, user, order):
+    if not enabled(settings) or order.id is None:
+        return
+    click_at = func.coalesce(CampaignRecipient.last_clicked_at, CampaignRecipient.clicked_at)
+    click = await session.scalar(select(CampaignRecipient).where(CampaignRecipient.customer_id == user.id,
+        CampaignRecipient.interface_bot_id == settings.interface_bot_id, CampaignRecipient.is_test == user.is_test,
+        click_at <= order.created_at,
+        click_at >= order.created_at - timedelta(hours=24)).order_by(
+            click_at.desc(), CampaignRecipient.id.desc()).limit(1))
+    if click:
+        await session.execute(insert(CampaignAttribution).values(order_id=order.id,
+            recipient_id=click.id, clicked_at=click.last_clicked_at or click.clicked_at).on_conflict_do_nothing())

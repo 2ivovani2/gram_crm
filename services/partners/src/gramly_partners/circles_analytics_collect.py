@@ -156,6 +156,8 @@ async def roll_events(session, now):
                                                         is_test=row.is_test, author_id=author, category=category)
     if openings:
         await session.execute(insert(AnalyticsOpenDay).values(list(openings.values())).on_conflict_do_nothing())
+    from .circles_engagement_analytics import record_events
+    await record_events(session, rows, now)
     await session.execute(update(AnalyticsEvent).where(AnalyticsEvent.id.in_([row.id for row in rows]))
         .values(processed_at=now), execution_options={"synchronize_session": "fetch"})
     from .circles_workspace import dirty
@@ -246,6 +248,8 @@ async def financial_fact(session, kind, source):
                 total.review += sign
     await session.execute(insert(AnalyticsFinance).values(**values).on_conflict_do_update(
         index_elements=[AnalyticsFinance.id], set_={k: v for k, v in values.items() if k != "id"}))
+    from .circles_engagement_analytics import record_finance
+    await record_finance(session, values)
     if values["payment_status"] in {"paid", "refunded"} and values["paid_at"]:
         person = await session.get(AnalyticsPerson, values["customer_id"])
         if person is None:
@@ -637,6 +641,17 @@ async def collect(sessions, client, settings, *, now=None):
                 await limits(lock_session)
                 await roll_finance(lock_session, now)
                 state = await coverage(lock_session, now, expected_writers=expected_writers)
+            from .circles_engagement_analytics import collect_pending
+            # At 1 recipient/sec the durable journal has >=2700 changes per run.
+            # Drain short 500-row transactions within the same connection/deadline.
+            for _ in range(20):
+                if monotonic() - started >= 20:
+                    break
+                async with lock_session.begin():
+                    await limits(lock_session)
+                    engagement_count = await collect_pending(lock_session, settings, now, state)
+                if engagement_count is None or engagement_count < 500:
+                    break
             for realm in (False, True):
                 if realm == (settings.payment_environment == "test") and monotonic() - started < 20:
                     from .circles_workspace import collect_slices

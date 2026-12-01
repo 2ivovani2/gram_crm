@@ -1,0 +1,374 @@
+import asyncio
+import json
+from datetime import timedelta
+
+import pytest
+from sqlalchemy import func, select, update
+from sqlalchemy.ext.asyncio import AsyncSession
+from test_circles import catalog, context, tap
+
+from gramly_partners import circles_campaigns as campaigns
+from gramly_partners import worker
+from gramly_partners.circles_campaign_models import (
+    Campaign,
+    CampaignAttempt,
+    CampaignAttribution,
+    CampaignChange,
+    CampaignPolicy,
+    CampaignPublication,
+    CampaignRecipient,
+    CampaignTemplate,
+)
+from gramly_partners.circles_models import Customer, Order, Pack
+from gramly_partners.models import Outbox, utcnow
+from gramly_partners.telegram import TelegramError
+
+pytestmark = pytest.mark.asyncio
+
+
+async def setup(app, monkeypatch, actors=(301,)):
+    sessions, settings, keys = context(app)
+    settings.circles_campaigns_enabled = settings.circles_tasks_enabled = True
+    settings.circles_direct_sales = settings.circles_conversion_enabled = True
+    clip, author, *_ = await catalog(sessions)
+    now = utcnow()
+    monkeypatch.setattr(campaigns, 'utcnow', lambda: now)
+    async with sessions() as session, session.begin():
+        session.add(CampaignPolicy(id=1, enabled=True, new_tasks=True, new_clips=True, recurring=True))
+        session.add_all(CampaignTemplate(**row) for row in campaigns.seed_templates())
+    for actor in actors:
+        await tap(sessions, settings, keys, actor, at=now-timedelta(hours=1))
+    async with sessions() as session, session.begin():
+        await session.execute(update(Outbox).values(status='cancelled'))
+    return sessions, settings, keys, now, clip, author
+
+
+async def queued(sessions, keys):
+    async with sessions() as session:
+        recipient = await session.scalar(select(CampaignRecipient).order_by(CampaignRecipient.id.desc()).limit(1))
+        row = await session.get(Outbox, recipient.outbox_id)
+        return recipient, row, json.loads(keys.decrypt(row.payload_ciphertext))
+
+
+async def reserve(sessions, settings, row, payload):
+    async with sessions() as session, session.begin():
+        stored = await session.get(Outbox, row.id, with_for_update=True)
+        return await campaigns.reserve(session, settings, stored, payload['_circles_notice'])
+
+
+async def test_batch_publications_and_no_republish_or_historical_blast(app, monkeypatch):
+    sessions, settings, keys, now, clip, _ = await setup(app, monkeypatch)
+    async with sessions() as session, session.begin():
+        await campaigns.record_publication(session, settings, 'clip', clip)
+        await campaigns.record_publication(session, settings, 'clip', clip)
+        await campaigns.record_publication(session, settings, 'clip', clip+1)
+    async with sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(Campaign)) == 1
+        assert await session.scalar(select(func.count()).select_from(CampaignPublication)) == 2
+        assert await session.scalar(select(Campaign.ready_at)) == now + timedelta(minutes=10)
+        assert not await session.scalar(select(CampaignRecipient.id))
+
+
+async def test_recurring_round_clock_limit_and_template_rotation(app, monkeypatch):
+    sessions, settings, keys, now, *_ = await setup(app, monkeypatch)
+    assert await campaigns.tick(sessions, settings, keys)
+    recipient, row, payload = await queued(sessions, keys)
+    assert 'нов' not in payload['text'].lower()
+    assert len(payload['reply_markup']['inline_keyboard']) == 2
+    assert await reserve(sessions, settings, row, payload) == 'send'
+    async with sessions() as session, session.begin():
+        stored = await session.get(Outbox, row.id)
+        await campaigns.result(session, stored, status='sent', message_id=100)
+        stored.status = 'sent'
+        (await session.get(CampaignPolicy,1)).scan_due_at = None
+        (await session.get(CampaignPolicy,1)).recipient_cursor = 0
+    assert await campaigns.tick(sessions, settings, keys)
+    async with sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(CampaignRecipient)) == 1
+    later = now + timedelta(hours=4)
+    monkeypatch.setattr(campaigns,'utcnow',lambda:later)
+    async with sessions() as session, session.begin():
+        (await session.get(CampaignPolicy,1)).scan_due_at = None
+        (await session.get(CampaignPolicy,1)).recipient_cursor = 0
+    assert await campaigns.tick(sessions,settings,keys)
+    second, row2, payload2 = await queued(sessions,keys)
+    assert second.id != recipient.id and second.template_id != recipient.template_id
+    assert await reserve(sessions,settings,row2,payload2) == 'send'
+
+
+async def test_actual_attempt_rechecks_shared_rate_idle_and_daily_cap(app, monkeypatch):
+    sessions,settings,keys,now,*_ = await setup(app,monkeypatch,(301,302))
+    assert await campaigns.tick(sessions,settings,keys)
+    first,row1,payload1 = await queued(sessions,keys)
+    monkeypatch.setattr(campaigns,'utcnow',lambda:now+timedelta(seconds=2))
+    assert await campaigns.tick(sessions,settings,keys)
+    second,row2,payload2 = await queued(sessions,keys)
+    assert first.customer_id != second.customer_id
+    results = await asyncio.gather(reserve(sessions,settings,row1,payload1),reserve(sessions,settings,row2,payload2))
+    assert sorted(results) == ['defer','send']
+    async with sessions() as session, session.begin():
+        user = await session.get(Customer,second.customer_id)
+        user.last_activity_at = now
+    assert await reserve(sessions,settings,row2,payload2) == 'defer'
+    async with sessions() as session, session.begin():
+        user = await session.get(Customer,second.customer_id)
+        user.last_activity_at = now-timedelta(hours=1)
+        (await session.get(CampaignPolicy,1)).next_attempt_at = None
+        session.add_all(CampaignAttempt(recipient_id=second.id,customer_id=second.customer_id,
+            at=now-timedelta(hours=4*n+1)) for n in range(1,5))
+    assert await reserve(sessions,settings,row2,payload2) == 'defer'
+
+
+async def test_unknown_does_not_repeat_and_click_must_match_recipient(app, monkeypatch):
+    sessions,settings,keys,now,*_ = await setup(app,monkeypatch,(301,302))
+    assert await campaigns.tick(sessions,settings,keys)
+    recipient,row,payload = await queued(sessions,keys)
+    assert await reserve(sessions,settings,row,payload) == 'send'
+    async with sessions() as session, session.begin():
+        stored = await session.get(Outbox,row.id)
+        stored.status='unknown'
+        await campaigns.result(session,stored,status='unknown',error_code='telegram_transport')
+        user = await session.get(Customer,recipient.customer_id)
+        forged={'message':{'chat':{'id':999},'message_id':10}}
+        assert await campaigns.handle_click(session,settings,user,forged,f'campaign:{recipient.id}:open') is None
+        event={'message':{'chat':{'id':user.telegram_id},'message_id':10}}
+        assert await campaigns.handle_click(session,settings,user,event,f'campaign:{recipient.id}:open') == recipient.target
+        assert await campaigns.handle_click(session,settings,user,event,f'campaign:{recipient.id}:open') == recipient.target
+    async with sessions() as session:
+        assert len(list(await session.scalars(select(CampaignChange).where(
+            CampaignChange.recipient_id==recipient.id,CampaignChange.event=='click_after_unknown')))) == 1
+        assert await session.scalar(select(CampaignRecipient.status).where(CampaignRecipient.id==recipient.id)) == 'unknown'
+
+
+async def test_worker_preserves_unknown_and_success_receipts(app, monkeypatch):
+    sessions,settings,keys,now,*_ = await setup(app,monkeypatch)
+    assert await campaigns.tick(sessions,settings,keys)
+    recipient,row,payload = await queued(sessions,keys)
+    class Telegram:
+        async def call(self,*args,**kwargs):
+            raise TelegramError('telegram_transport',ambiguous=True)
+    claim = await worker.claim(sessions,Outbox,settings.lease_seconds,lane='reply')
+    assert claim and claim[0]==row.id
+    with pytest.raises(TelegramError) as error:
+        await worker.process_outbox(sessions,settings,Telegram(),keys,*claim)
+    await worker.retry(sessions,Outbox,*claim,error.value,settings,keys)
+    async with sessions() as session:
+        assert (await session.get(CampaignRecipient,recipient.id)).status=='unknown'
+        assert (await session.get(Outbox,row.id)).status=='unknown'
+        assert await session.scalar(select(func.count()).select_from(CampaignAttempt))==1
+    assert await worker.claim(sessions,Outbox,settings.lease_seconds,lane='reply') is None
+
+
+async def test_optout_suppresses_marketing_but_not_business_and_click_attribution(app, monkeypatch):
+    sessions,settings,keys,now,*_ = await setup(app,monkeypatch)
+    assert await campaigns.tick(sessions,settings,keys)
+    recipient,row,payload = await queued(sessions,keys)
+    async with sessions() as session, session.begin():
+        stored=await session.get(Outbox,row.id)
+        await campaigns.result(session,stored,status='sent',message_id=100)
+        stored.status='sent'
+        user=await session.get(Customer,recipient.customer_id)
+        event={'message':{'chat':{'id':user.telegram_id},'message_id':100}}
+        assert await campaigns.handle_click(session,settings,user,event,f'campaign:{recipient.id}:off')=='notices:off'
+        user.opted_in=False
+        session.add(Outbox(chat_id=user.telegram_id,method='sendMessage',payload_ciphertext=keys.encrypt('{}')))
+        assert not await campaigns.available(session,settings,user)
+        user.opted_in=True
+        assert await campaigns.handle_click(session,settings,user,event,f'campaign:{recipient.id}:open')==recipient.target
+        order=Order(customer_id=user.id,pack_id=await session.scalar(select(Pack.id).limit(1)),
+                    price_cents=100,kind='views',units=10,is_test=True,expires_at=now+timedelta(hours=1),
+                    created_at=now+timedelta(seconds=1))
+        session.add(order)
+        await session.flush()
+        assert await session.scalar(select(CampaignAttribution.recipient_id).where(
+            CampaignAttribution.order_id == order.id)) == recipient.id
+        await campaigns.attribute_order(session,settings,user,order)
+        await campaigns.attribute_order(session,settings,user,order)
+    async with sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(CampaignAttribution))==1
+
+
+async def test_success_receipt_callback_and_deleted_or_wrong_message(app, monkeypatch):
+    sessions, settings, keys, now, *_ = await setup(app, monkeypatch)
+    assert await campaigns.tick(sessions, settings, keys)
+    recipient, row, payload = await queued(sessions, keys)
+    class Telegram:
+        async def call(self, token, method, fields):
+            assert method == 'sendMessage'
+            assert '_circles_notice' not in fields and 'reply_markup' in fields
+            return {'message_id': 123}
+    claimed = await worker.claim(sessions, Outbox, settings.lease_seconds, lane='reply')
+    assert claimed and claimed[0] == row.id
+    await worker.process_outbox(sessions, settings, Telegram(), keys, *claimed)
+    async with sessions() as session, session.begin():
+        saved = await session.get(CampaignRecipient, recipient.id)
+        assert saved.status == 'sent' and saved.message_id == 123 and saved.sent_at
+        user = await session.get(Customer, saved.customer_id)
+        wrong = {'message': {'chat': {'id': user.telegram_id}, 'message_id': 124}}
+        assert await campaigns.handle_click(session, settings, user, wrong, f'campaign:{saved.id}:open') is None
+        proper = {'message': {'chat': {'id': user.telegram_id}, 'message_id': 123}}
+        assert await campaigns.handle_click(session, settings, user, proper, f'campaign:{saved.id}:open') == saved.target
+        assert await campaigns.handle_click(session, settings, user, proper, f'campaign:{saved.id}:off') == 'notices:off'
+        assert await session.scalar(select(func.count()).select_from(CampaignAttempt)) == 1
+
+
+async def test_definite_failure_cooldown_does_not_compress_attempt_interval(app, monkeypatch):
+    sessions, settings, keys, now, *_ = await setup(app, monkeypatch)
+    assert await campaigns.tick(sessions, settings, keys)
+    recipient, row, payload = await queued(sessions, keys)
+    class Telegram:
+        async def call(self, *args, **kwargs):
+            raise TelegramError('telegram_cooldown', retry_after=30)
+    claimed = await worker.claim(sessions, Outbox, settings.lease_seconds, lane='reply')
+    with pytest.raises(TelegramError) as error:
+        await worker.process_outbox(sessions, settings, Telegram(), keys, *claimed)
+    await worker.retry(sessions, Outbox, *claimed, error.value, settings, keys)
+    monkeypatch.setattr(campaigns, 'utcnow', lambda: now + timedelta(seconds=31))
+    assert await reserve(sessions, settings, row, payload) == 'defer'
+    async with sessions() as session:
+        current = await session.get(Outbox, row.id)
+        assert current.due_at >= now + timedelta(hours=4)
+        assert (await session.get(CampaignRecipient, recipient.id)).status == 'queued'
+        assert await session.scalar(select(func.count()).select_from(CampaignAttempt)) == 1
+
+
+async def test_reconciles_cancelled_pending_without_replaying_or_blocking_retention(app, monkeypatch):
+    sessions, settings, keys, now, *_ = await setup(app, monkeypatch)
+    assert await campaigns.tick(sessions, settings, keys)
+    recipient, row, payload = await queued(sessions, keys)
+    async with sessions() as session, session.begin():
+        current = await session.get(Outbox, row.id)
+        current.status, current.payload_ciphertext = 'cancelled', keys.encrypt('{}')
+    monkeypatch.setattr(campaigns, 'utcnow', lambda: now + timedelta(seconds=2))
+    await campaigns.tick(sessions, settings, keys)
+    async with sessions() as session, session.begin():
+        assert (await session.get(CampaignRecipient, recipient.id)).status == 'cancelled'
+        await session.delete(await session.get(Outbox, row.id))
+    async with sessions() as session:
+        assert (await session.get(CampaignRecipient, recipient.id)).outbox_id is None
+
+
+async def test_callback_customer_lock_cannot_deadlock_marketing_reservation(app, monkeypatch):
+    sessions, settings, keys, _, *_ = await setup(app, monkeypatch)
+    assert await campaigns.tick(sessions, settings, keys)
+    recipient, row, payload = await queued(sessions, keys)
+    waiting_for_customer = asyncio.Event()
+    original_get = AsyncSession.get
+
+    async def observe_get(self, entity, ident, **kwargs):
+        if entity is Customer and kwargs.get('with_for_update'):
+            waiting_for_customer.set()
+        return await original_get(self, entity, ident, **kwargs)
+
+    monkeypatch.setattr(AsyncSession, 'get', observe_get)
+    async with sessions() as session, session.begin():
+        user = await session.get(Customer, recipient.customer_id, with_for_update=True)
+        waiting_for_customer.clear()
+        attempt = asyncio.create_task(reserve(sessions, settings, row, payload))
+        await asyncio.wait_for(waiting_for_customer.wait(), 2)
+        event = {'message': {'chat': {'id': user.telegram_id}, 'message_id': 123}}
+        # Even a stale click locks its recipient. It must not wait behind a
+        # sender that itself waits for this callback's customer lock.
+        assert await asyncio.wait_for(campaigns.handle_click(session, settings, user, event,
+            f'campaign:{recipient.id}:open'), 2) is None
+    assert await asyncio.wait_for(attempt, 2) == 'send'
+
+
+async def test_admin_policy_templates_idempotency_and_scope(app, client, monkeypatch):
+    from gramly_partners import circles_admin
+    app.include_router(circles_admin.router)
+    sessions, settings, keys, _, *_ = await setup(app, monkeypatch)
+    root = '/api/admin/v1/partners/circles/notifications'
+    headers = {'X-Gramly-Partners-Admin-Secret': settings.admin_proxy_secret,
+        'X-Authentik-Username': 'operator', 'X-Authentik-Groups': 'gramly-owners',
+        'X-Gramly-Admin-Request': '1', 'Origin': settings.admin_origin}
+    body = {'enabled': True, 'new_tasks': True, 'new_clips': False, 'recurring': True}
+    assert (await client.get(root + '/policy')).status_code == 403
+    response = await client.put(root + '/policy', json=body,
+        headers={**headers, 'Idempotency-Key': 'campaign-policy-01'})
+    assert response.status_code == 200 and response.json()['max_per_24h'] == 4
+    assert response.json()['quiet_hours'] is None
+    repeated = await client.put(root + '/policy', json=body,
+        headers={**headers, 'Idempotency-Key': 'campaign-policy-01'})
+    assert repeated.json() == response.json()
+    templates = (await client.get(root + '/templates', headers=headers)).json()
+    assert len(templates) == 12
+    saved = await client.put(root + '/templates/1', headers={**headers, 'Idempotency-Key': 'campaign-template-01'},
+        json={'message': 'Новое задание', 'rich_text': {'message': [{'type': 'bold', 'offset': 0, 'length': 5}]},
+              'enabled': True})
+    assert saved.status_code == 200 and saved.json()['message'] == 'Новое задание'
+    assert saved.json()['rich_text']['message'][0]['type'] == 'bold'
+    assert await campaigns.tick(sessions, settings, keys)
+    recipient, *_ = await queued(sessions, keys)
+    wrong_realm = 'false' if settings.payment_environment == 'test' else 'true'
+    response = await client.get(root + f'/campaigns/{recipient.campaign_id}/recipients?is_test={wrong_realm}', headers=headers)
+    assert response.status_code == 404
+
+
+async def test_campaign_recipient_route_uses_actual_analytics_permission(app, client, monkeypatch):
+    from gramly_partners import auth, circles_admin
+    app.include_router(circles_admin.router)
+    sessions, settings, keys, _, *_ = await setup(app, monkeypatch)
+    assert await campaigns.tick(sessions, settings, keys)
+    recipient, *_ = await queued(sessions, keys)
+    permissions = {'content.view'}
+
+    async def identity(*args):
+        return auth.AdminIdentity('reader', permissions=frozenset(permissions))
+
+    monkeypatch.setattr(auth, 'sso_identity', identity)
+    realm = str(settings.payment_environment == 'test').lower()
+    root = '/api/admin/v1/partners/circles/notifications'
+    route = root + f'/campaigns/{recipient.campaign_id}/recipients?is_test={realm}'
+    assert (await client.get(route)).status_code == 403
+    permissions.clear()
+    permissions.add('analytics.view')
+    response = await client.get(route)
+    assert response.status_code == 200 and len(response.json()['items']) == 1
+    assert (await client.get(root + '/templates')).status_code == 403
+
+
+async def test_recurring_rotates_task_content_and_store_without_starvation(app, monkeypatch):
+    from gramly_partners.circles_models import Task
+    sessions, settings, _, _, *_ = await setup(app, monkeypatch)
+    async with sessions() as session, session.begin():
+        user = await session.scalar(select(Customer))
+        user.views = user.trial_remaining = 0
+        task = Task(title='Task', kind='channel', target=1, reward_kind='views', reward=1,
+            published=True, is_test=user.is_test, channel_id=-100123, channel_url='https://t.me/example',
+            channel_check_status='ready', channel_bot_id=settings.interface_bot_id)
+        session.add(task)
+        await session.flush()
+        campaign = Campaign(kind='recurring', interface_bot_id=settings.interface_bot_id, is_test=user.is_test,
+                            ready_at=utcnow())
+        targets = []
+        previous = None
+        for _ in range(4):
+            previous = await campaigns.target_for(session, user, campaign, previous)
+            targets.append(previous.split(':')[0])
+        assert targets == ['task', 'author', 'shop', 'task']
+
+
+@pytest.mark.parametrize('attempted,expected', [(False, 'cancelled'), (True, 'unknown')])
+async def test_retention_before_reconciliation_cannot_block_future_campaigns(app, monkeypatch, attempted, expected):
+    sessions, settings, keys, now, *_ = await setup(app, monkeypatch)
+    assert await campaigns.tick(sessions, settings, keys)
+    recipient, row, payload = await queued(sessions, keys)
+    if attempted:
+        assert await reserve(sessions, settings, row, payload) == 'send'
+    async with sessions() as session, session.begin():
+        (await session.get(CampaignPolicy, 1)).enabled = False
+        stored = await session.get(Outbox, row.id)
+        stored.status = 'cancelled'
+        await session.flush()
+        await session.delete(stored)
+    monkeypatch.setattr(campaigns, 'utcnow', lambda: now + timedelta(hours=5))
+    async with sessions() as session, session.begin():
+        policy = await session.get(CampaignPolicy, 1)
+        policy.enabled, policy.recipient_cursor, policy.scan_due_at = True, 0, None
+    assert await campaigns.tick(sessions, settings, keys)
+    async with sessions() as session:
+        assert (await session.get(CampaignRecipient, recipient.id)).status == expected
+        newer = list(await session.scalars(select(CampaignRecipient).where(
+            CampaignRecipient.id != recipient.id, CampaignRecipient.customer_id == recipient.customer_id)))
+        assert len(newer) == 1 and newer[0].status == 'queued'

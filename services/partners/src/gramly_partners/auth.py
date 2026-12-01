@@ -139,6 +139,10 @@ def resource_permission(path: str, method: str) -> str | None:
     resource, _, suffix = path.strip("/").partition("/")
     if resource == "circles":
         section = suffix.split("/", 1)[0]
+        if section == "tasks" and method == "GET" and suffix.endswith("/claims"):
+            return "analytics.view"
+        if section == "notifications" and method == "GET" and suffix.endswith("/recipients"):
+            return "analytics.view"
         if section in {"referrals", "referral-payouts"}:
             return "analytics.view" if method == "GET" else "payouts.manage"
         if section == "customers" and method == "POST" and suffix.endswith("/grants"):
@@ -149,6 +153,8 @@ def resource_permission(path: str, method: str) -> str | None:
             return "pricing.manage"
         if section == "emoji" and method == "GET":
             return "content.view"
+        if section == "task-channels":
+            return "content.view" if method == "GET" else "content.edit"
         if section in {"authors", "clips", "packs", "tasks", "notifications", "categories"}:
             return "content.view" if method == "GET" else "content.edit"
         raise HTTPException(403, "Административное действие недоступно")

@@ -94,13 +94,15 @@ def keyboard_button(label, icon=None, style=None):
     return result
 
 
-def menu(*, direct=False, random_enabled=False, referrals_enabled=False):
+def menu(*, direct=False, random_enabled=False, referrals_enabled=False, tasks_enabled=False):
     shortcut = ("Мои покупки", "purchases:0") if direct else ("Задания", "tasks:0")
     rows = [*MENU]
     if random_enabled:
         rows.insert(1, [("Случайный кружок", "random", "random", "primary")])
     if referrals_enabled:
         rows.append([("Реферальная программа", "referrals", "invite", None)])
+    if direct and tasks_enabled:
+        rows.append([("Задания · бесплатные просмотры", "tasks:0", "tasks", None)])
     return markup([*rows, [shortcut]])
 
 

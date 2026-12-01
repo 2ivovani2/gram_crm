@@ -54,6 +54,8 @@ class Settings(GatewaySettings):
     circles_trial_paused: bool = False
     circles_conversion_enabled: bool = False
     circles_analytics_enabled: bool = False
+    circles_tasks_enabled: bool = False
+    circles_campaigns_enabled: bool = False
     circles_referrals_enabled: bool = False
     circles_referrals_started_at: datetime | None = None
     circles_referral_admin_id: int | None = Field(default=None, gt=0)

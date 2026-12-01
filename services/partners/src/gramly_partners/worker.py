@@ -191,6 +191,10 @@ async def retry(sessions: async_sessionmaker[AsyncSession], model: Any, identifi
         if model is Outbox and settings.circles_enabled:
             from .circles_trial import failed
             await failed(session, row, keyring)
+            if row.circles_notice and settings.circles_campaigns_enabled:
+                from .circles_campaigns import result as campaign_result
+                await campaign_result(session, row, status={"pending": "queued", "unknown": "unknown"}.get(row.status, "error"),
+                                      error_code=exc.code)
         if model is InboxEvent and row.status == "dead":
             try:
                 session.info["owner_ui_request_id"] = (json.loads(keyring.decrypt(row.payload_ciphertext)).get("request_id")
@@ -232,7 +236,8 @@ async def inbox_preflight(sessions, settings, telegram, keyring, identifier, lea
         if row is None:
             return None, None
         source, actor, bot_id = row.source_key, row.actor_telegram_id, row.bot_id
-        if settings.circles_enabled and (owner_source(source) or source.startswith("operation:")):
+        task_operation = settings.circles_enabled and source.startswith("operation:circles_task_check:")
+        if not task_operation and settings.circles_enabled and (owner_source(source) or source.startswith("operation:")):
             return None, None
         payload = json.loads(keyring.decrypt(row.payload_ciphertext))
         if owner_source(source) and settings.legal_documents_enabled and owner_message_command(payload) in LEGAL_COMMANDS:
@@ -247,6 +252,9 @@ async def inbox_preflight(sessions, settings, telegram, keyring, identifier, lea
         snapshot = ({"revision": bot.revision, "status": bot.status, "telegram_id": bot.telegram_id,
                      "token": keyring.decrypt(bot.token_ciphertext), "secret": bot.webhook_secret}
                     if bot and bot.token_ciphertext else None)
+    if task_operation:
+        from .circles_tasks import tasks_operation_preflight
+        return None, await tasks_operation_preflight(sessions, settings, telegram, keyring, identifier, lease)
     if owner_source(source) and actor and settings.owner_allowed(actor):
         from .required_channel import check_membership
         return await check_membership(sessions, settings, telegram, actor, force=force), None
@@ -343,8 +351,12 @@ async def process_inbox(sessions: async_sessionmaker[AsyncSession], settings: Se
                                      ingress_is_test=ingress_is_test)
         elif owner_source(row.source_key) and settings.circles_enabled:
             from .circles_bot import handle
-
-            await handle(session, settings, keyring, row, payload)
+            from .circles_tasks import process_channel_update
+            if not await process_channel_update(session, settings, keyring, row, payload):
+                await handle(session, settings, keyring, row, payload)
+        elif settings.circles_enabled and row.source_key.startswith("operation:circles_task_check:"):
+            from .circles_tasks import process_task_operation
+            await process_task_operation(session, settings, keyring, row, payload, probe)
         elif settings.circles_enabled and row.source_key.startswith("operation:"):
             # Legacy onboarding intents remain stored for operator review.
             row.status, row.lease_token, row.lease_until = "dead", None, None
@@ -504,7 +516,7 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
             from .circles_notices import eligible as circles_notice_eligible
 
             notice = payload.pop("_circles_notice")
-            if not await circles_notice_eligible(session, settings, row, notice):
+            if notice.get("policy") != 3 and not await circles_notice_eligible(session, settings, row, notice):
                 finish_outbox(row, keyring, "cancelled")
                 return
         if row.notification_state_id is not None:
@@ -583,6 +595,14 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                 row.status, row.lease_token, row.lease_until = "pending", None, None
                 row.due_at = last_sent + timedelta(seconds=1)
                 row.attempts -= 1
+                return
+        if notice and notice.get("policy") == 3:
+            from .circles_campaigns import reserve
+            decision = await reserve(session, settings, row, notice)
+            if decision == "cancel":
+                finish_outbox(row, keyring, "cancelled")
+                return
+            if decision != "send":
                 return
         method, bot_id, chat_id = row.method, row.bot_id, row.chat_id
         created_at, due_at = row.created_at, row.due_at
@@ -774,7 +794,7 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
         raise
     message_id = result.get("message_id") if isinstance(result, dict) else None
     circles_send = screen is not None or keyboard_remove is not None
-    if method in SEND_METHODS and (circles_send or metadata or invoice_order or method == "sendDice") and type(message_id) is not int:
+    if method in SEND_METHODS and (circles_send or metadata or invoice_order or method == "sendDice" or notice and notice.get("policy") == 3) and type(message_id) is not int:
         error_code = ("circles_invoice_message_id_missing" if invoice_order else
                       "dice_message_id_missing" if method == "sendDice" else
                       "circles_message_id_missing" if circles_send else "owner_message_id_missing")
@@ -843,6 +863,9 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                               {"chat_id": chat_id, "message_id": replace_card})
         if method == "sendVideoNote":
             DELIVERY_LAG.labels("sent").observe(max(0, (utcnow() - due_at).total_seconds()))
+        if notice and notice.get("policy") == 3:
+            from .circles_campaigns import result as campaign_result
+            await campaign_result(session, row, status="sent", message_id=message_id)
         finish_outbox(row, keyring)
     observe_circles("sent")
     observe_operation("media" if method == "sendVideoNote" else "reply" if bot_id is None else "client",
@@ -1031,6 +1054,7 @@ async def work(settings: Settings, *, stop: asyncio.Event | None = None) -> None
 
         async def domains() -> None:
             from . import buyer, buyer_notifications, circles_notices, circles_random, content
+            notice_due = 0.0
             while not stop.is_set():
                 LOOP_HEARTBEAT.labels("domains").set_to_current_time()
                 worked = False
@@ -1039,7 +1063,9 @@ async def work(settings: Settings, *, stop: asyncio.Event | None = None) -> None
                     worked = await buyer.tick(sessions, settings, keyring) or worked
                     if not paused and not stop.is_set():
                         if settings.circles_enabled:
-                            worked = await circles_notices.tick(sessions, settings, keyring) or worked
+                            if not settings.circles_campaigns_enabled or loop.time() >= notice_due:
+                                notice_due = loop.time() + 1
+                                worked = await circles_notices.tick(sessions, settings, keyring) or worked
                         else:
                             worked = await content.tick(sessions) or worked
                             if not stop.is_set():

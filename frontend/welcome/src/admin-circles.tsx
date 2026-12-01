@@ -9,10 +9,13 @@ import { Confirm, Empty, ErrorNotice, Loading, useMutation, useResource } from "
 import { CircleEmoji, CircleSpan, CirclesRichField, richForm } from "./circles-rich-field";
 import "./admin-circles.css";
 import "./circles-analytics.css";
+import "./circles-engagement.css";
 import CirclesBulkUpload from "./circles-bulk-upload";
 import {CircleCrop, CircleVideoCrop, circleUploadPath} from "./circles-video-crop";
 const CirclesAnalytics = React.lazy(() => import("./circles-analytics"));
 const CirclesReferrals = React.lazy(() => import("./circles-referrals"));
+const CirclesTasks = React.lazy(() => import("./circles-engagement").then(module => ({default: module.CirclesTasks})));
+const CirclesCampaigns = React.lazy(() => import("./circles-engagement").then(module => ({default: module.CirclesCampaigns})));
 
 type RecordRow = Record<string, unknown> & { id: number | string };
 type PageData = { items: RecordRow[]; page: number; has_more: boolean };
@@ -27,7 +30,7 @@ const ledgerReads = { refresh: "focus" } as const;
 type ItemType = "clips" | "authors" | "packs" | "tasks";
 const tabs = [
   ["Аналитика", "analytics.view"], ["Рефералы", "analytics.view"], ["Пользователи", "analytics.view"], ["Платежи", "analytics.view"],
-  ["Кружки", "content.view"], ["Тарифы", "pricing.manage"], ["Уведомления", "content.view"],
+  ["Кружки", "content.view"], ["Тарифы", "pricing.manage"], ["Задания", "content.view"], ["Уведомления", "content.view"],
 ] as const;
 const labels = {
   clips: ["Кружки", "кружок"], authors: ["Анкеты авторов", "анкету"],
@@ -596,40 +599,10 @@ function Catalogue({ kind, access, dirty, guard, author, openClips, retained = (
   </section>;
 }
 
-function Notices({writable, setDirty}: {writable: boolean; setDirty: (value: boolean) => void}) {
-  const resource = useResource<{enabled: boolean; interval_hours: number; message: string; rich_text?: {message?: CircleSpan[]}}>("/circles/notifications", true, false, { ...catalogueReads, retainOnAuthError: true });
-  const emojis = useResource<CircleEmoji[]>("/circles/emoji", true, false, catalogueReads);
-  const mutation = useMutation(true);
-  if (!resource.data) return resource.error ? <ErrorNotice error={resource.error} retry={resource.reload} /> : <Loading />;
-  const policy = resource.data;
-  return <form noValidate className="partners-form" onChange={() => setDirty(true)} onSubmit={async event => {
-    event.preventDefault();
-    if (!event.currentTarget.reportValidity()) return;
-    const form = new FormData(event.currentTarget);
-    if (await mutation.run("/circles/notifications", {
-      enabled: form.has("enabled"), interval_hours: Number(form.get("interval")), message: String(form.get("message") ?? ""), rich_text: richForm(form, "message"),
-    }, "PUT")) { setDirty(false); resource.reload(); }
-  }}>
-    {resource.error && <ErrorNotice error={resource.error} retry={resource.reload} />}
-    <fieldset disabled={!writable || mutation.busy || resource.status === 403}>
-      <label><input type="checkbox" name="enabled" defaultChecked={policy.enabled} /> Включить рассылку неактивным</label>
-      <label>Расписание по Москве <select name="interval" defaultValue={policy.interval_hours}>
-        <option value="4">Каждые 4 часа · 10:00, 14:00, 18:00, 22:00</option>
-        <option value="3">Каждые 3 часа · 10:00, 13:00, 16:00, 19:00</option>
-      </select></label>
-      <CirclesRichField name="message" label="Текст уведомления" rows={5} initial={policy.message}
-        formatting={policy.rich_text?.message} catalog={emojis.data ?? undefined} limit={500} dirty={setDirty} />
-      {emojis.error && <ErrorNotice error={emojis.error} retry={emojis.reload} />}
-      {writable && <Button type="submit">Сохранить</Button>}
-    </fieldset>
-    {mutation.error && <ErrorNotice error={mutation.error} />}
-  </form>;
-}
-
 export default function AdminCircles({ access, onLeaveGuard }: {
   access: TeamIdentity; onLeaveGuard?: (guard: Guard | null) => void;
 }) {
-  const available = tabs.filter(([, permission]) => allowed(access, permission));
+  const available = tabs.filter(([name, permission]) => allowed(access, permission) || (["Задания","Уведомления"].includes(name) && allowed(access,"analytics.view")));
   const [selected, select] = useUrlState<string>("circles_tab", available[0]?.[0] ?? "Аналитика");
   const [catalogue, setKind] = useUrlState<"clips" | "authors" | "categories">("circles_catalogue", "clips");
   const kind = catalogue === "authors" || catalogue === "categories" ? catalogue : "clips";
@@ -653,7 +626,7 @@ export default function AdminCircles({ access, onLeaveGuard }: {
     <nav className="partners-admin-nav" aria-label="Разделы магазина">{available.map(([name]) =>
       <Button key={name} variant="ghost" aria-current={tab === name ? "page" : undefined}
         onClick={() => guard(() => updateUrl({circles_tab:name,cw_page:null}))}>{name}</Button>)}</nav>
-    {(tab === "Пользователи" || tab === "Платежи" || tab === "Аналитика" || tab === "Рефералы") && <label>Учёт
+    {(tab === "Пользователи" || tab === "Платежи" || tab === "Аналитика" || tab === "Рефералы" || tab === "Задания" || tab === "Уведомления") && <label>Учёт
       <select value={String(isTest)} onChange={event => {
         const next = event.target.value === "true"; guard(() => setTest(next));
       }}>
@@ -681,7 +654,7 @@ export default function AdminCircles({ access, onLeaveGuard }: {
     </>}
     {tab === "Тарифы" && <Catalogue key="packs" kind="packs" access={access} dirty={setDirty} guard={guard}
       openClips={() => {}} />}
-    {tab === "Уведомления" && <Notices writable={allowed(access, "content.edit")} setDirty={setDirty} />}
+    {(tab === "Уведомления" || tab === "Задания") && <React.Suspense fallback={<Loading/>}>{tab === "Задания" ? <CirclesTasks key={String(isTest)} isTest={isTest} writable={allowed(access,"content.edit")} canAnalytics={allowed(access,"analytics.view")} canContent={allowed(access,"content.view")} changed={setDirty} guard={guard}/> : <CirclesCampaigns key={String(isTest)} isTest={isTest} writable={allowed(access,"content.edit")} canAnalytics={allowed(access,"analytics.view")} canContent={allowed(access,"content.view")} changed={setDirty} guard={guard}/>}</React.Suspense>}
     {leave && <Confirm title={bulkRetained ? "Выйти из загрузки?" : "Выйти без сохранения?"} busy={false} onCancel={() => setLeave(null)}
       onConfirm={() => { setLeave(null); setDirty(false); leave(); }}>
       <p>{bulkRetained ? "Пакет и файлы сохранятся в этом браузере. Вернитесь в загрузку под той же учётной записью, чтобы продолжить." : "Несохранённые изменения будут потеряны."}</p>
