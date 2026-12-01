@@ -356,7 +356,7 @@ async def test_three_dirty_days_fit_the_reserved_snapshot_budget(app,monkeypatch
 
     await seed(app)
     sessions,settings,_=context(app)
-    now=utcnow()
+    now=workspace.CUTOVER+timedelta(days=2)
     today=now.astimezone(workspace.MOSCOW).date()
     clock=[0]
     original=workspace.prepare_day
