@@ -56,9 +56,11 @@ async def test_bot_p95_with_campaign_scheduler(app, monkeypatch, tmp_path):
             done = asyncio.Event()
             tick_count = 0
             sql_before = {key: dict(value) for key, value in sql.items()}
-            async def background(done=done):
+            loop = asyncio.get_running_loop()
+            async def background(done=done, loop=loop):
                 nonlocal tick_count
                 while not done.is_set():
+                    next_tick = loop.time()+campaigns.PLANNING_INTERVAL_SECONDS
                     token = scope.set('scheduler')
                     try:
                         await campaigns.tick(sessions, settings, keys)
@@ -66,21 +68,32 @@ async def test_bot_p95_with_campaign_scheduler(app, monkeypatch, tmp_path):
                         scope.reset(token)
                     tick_count += 1
                     try:
-                        await asyncio.wait_for(done.wait(), 1)
+                        await asyncio.wait_for(done.wait(), max(0, next_tick-loop.time()))
                     except TimeoutError:
                         pass
             task = asyncio.create_task(background())
             samples = []
+            phase_started = perf_counter()
+            pacing_delay = 0.0
+            # A local DB can finish 500 actions before two real planner ticks.
+            # Bound offered traffic identically in both modes, outside each
+            # measured action. Slow CI actions already exceed this schedule.
+            minimum_phase_seconds = 6.0
             try:
-                for _ in range(500):
+                for sample in range(500):
                     started = perf_counter()
                     await tap(sessions, settings, keys, 301, f'clip:{clip}')
                     samples.append((perf_counter()-started)*1000)
+                    delay = phase_started+(sample+1)*minimum_phase_seconds/500-perf_counter()
+                    if delay > 0:
+                        pacing_delay += delay
+                        await asyncio.sleep(delay)
             finally:
                 done.set()
                 await task
             timings[enabled].extend(samples)
             phases.append({'enabled': enabled, 'scheduler_ticks': tick_count,
+                'actual_phase_seconds': perf_counter()-phase_started, 'pacing_delay_seconds': pacing_delay,
                 'p95_ms': statistics.quantiles(samples, n=100)[94],
                 'sql': {key: {metric: sql[key][metric] - sql_before[key][metric] for metric in value}
                         for key, value in sql.items()}})
@@ -91,13 +104,16 @@ async def test_bot_p95_with_campaign_scheduler(app, monkeypatch, tmp_path):
                         'p95_ms': statistics.quantiles(v, n=100)[94]} for k,v in timings.items()}
     async with sessions() as session:
         queued_count = await session.scalar(select(func.count()).select_from(CampaignRecipient))
-    assert queued_count >= 2
     summary.update(queued_recipients=queued_count, phases=phases, p95_ratio=summary['True']['p95_ms']/summary['False']['p95_ms'],
+        planning_interval_seconds=campaigns.PLANNING_INTERVAL_SECONDS,
+        offered_load={'maximum_actions_per_second': 500/minimum_phase_seconds,
+                      'minimum_phase_seconds': minimum_phase_seconds, 'pacing_outside_measured_action': True},
         isolated_database=True, real_telegram_network=False, main_pool_size=sessions.kw['bind'].pool.size(),
         overflow=max(0,sessions.kw['bind'].pool.overflow()), shared_global_campaign_rps=1)
     output=Path(os.environ.get('PARTNERS_ENGAGEMENT_LOAD_OUTPUT', str(tmp_path)))
     output.mkdir(exist_ok=True,parents=True)
     (output/'campaign-load.json').write_text(json.dumps(summary,indent=2))
     print(json.dumps(summary, separators=(',', ':'), sort_keys=True), flush=True)
+    assert queued_count >= 2, summary
     assert summary['overflow']==0
     assert summary['p95_ratio'] <= 1.10, summary

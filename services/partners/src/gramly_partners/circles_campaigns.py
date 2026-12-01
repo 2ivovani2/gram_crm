@@ -22,6 +22,7 @@ from .circles_ui import EMOJI, markup
 from .interface_transport import activated, origin
 from .models import Outbox, utcnow
 
+PLANNING_INTERVAL_SECONDS = 5
 MAX_PER_DAY = 4
 INTERVAL = timedelta(hours=4)
 IDLE = timedelta(minutes=30)
@@ -223,7 +224,7 @@ async def tick(sessions, settings, keyring):
             policy, waiting_count = policy_row
             if not policy.enabled or policy.scan_due_at and policy.scan_due_at > now:
                 return False
-            policy.scan_due_at = now + timedelta(seconds=1)
+            policy.scan_due_at = now + timedelta(seconds=PLANNING_INTERVAL_SECONDS)
             await reconcile(session, settings, policy)
             if waiting_count >= 200:
                 return False

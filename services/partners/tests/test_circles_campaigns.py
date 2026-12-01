@@ -101,7 +101,7 @@ async def test_actual_attempt_rechecks_shared_rate_idle_and_daily_cap(app, monke
     sessions,settings,keys,now,*_ = await setup(app,monkeypatch,(301,302))
     assert await campaigns.tick(sessions,settings,keys)
     first,row1,payload1 = await queued(sessions,keys)
-    monkeypatch.setattr(campaigns,'utcnow',lambda:now+timedelta(seconds=2))
+    monkeypatch.setattr(campaigns,'utcnow',lambda:now+timedelta(seconds=campaigns.PLANNING_INTERVAL_SECONDS+1))
     assert await campaigns.tick(sessions,settings,keys)
     second,row2,payload2 = await queued(sessions,keys)
     assert first.customer_id != second.customer_id
@@ -240,7 +240,7 @@ async def test_reconciles_cancelled_pending_without_replaying_or_blocking_retent
     async with sessions() as session, session.begin():
         current = await session.get(Outbox, row.id)
         current.status, current.payload_ciphertext = 'cancelled', keys.encrypt('{}')
-    monkeypatch.setattr(campaigns, 'utcnow', lambda: now + timedelta(seconds=2))
+    monkeypatch.setattr(campaigns, 'utcnow', lambda: now + timedelta(seconds=campaigns.PLANNING_INTERVAL_SECONDS+1))
     await campaigns.tick(sessions, settings, keys)
     async with sessions() as session, session.begin():
         assert (await session.get(CampaignRecipient, recipient.id)).status == 'cancelled'
@@ -380,7 +380,7 @@ async def test_scheduler_uses_bounded_round_trips_without_implicit_read_phase_fl
     sessions, settings, keys, now, *_ = await setup(app, monkeypatch, (301, 302))
     if not cold:
         assert await campaigns.tick(sessions, settings, keys)
-        monkeypatch.setattr(campaigns, 'utcnow', lambda: now + timedelta(seconds=2))
+        monkeypatch.setattr(campaigns, 'utcnow', lambda: now + timedelta(seconds=campaigns.PLANNING_INTERVAL_SECONDS+1))
     statements = []
     engine = sessions.kw['bind'].sync_engine
 
@@ -433,13 +433,13 @@ async def test_reconciliation_sweeps_past_200_healthy_rows_and_scopes_bot_realm(
         assert (await session.get(CampaignRecipient, current[200])).status == 'queued'
     # A new transaction/session reads the durable cursor: a healthy prefix must
     # not hide the terminal record behind it, including after a worker restart.
-    monkeypatch.setattr(campaigns, 'utcnow', lambda: now+timedelta(seconds=2))
+    monkeypatch.setattr(campaigns, 'utcnow', lambda: now+timedelta(seconds=campaigns.PLANNING_INTERVAL_SECONDS+1))
     await campaigns.tick(sessions, settings, keys)
     async with sessions() as session:
         assert (await session.get(CampaignRecipient, current[200])).status == 'cancelled'
         untouched = [(await session.get(CampaignRecipient, ident)).status for ident in [*wrong_bot, *wrong_realm]]
         assert untouched == ['queued', 'queued']
-    monkeypatch.setattr(campaigns, 'utcnow', lambda: now+timedelta(seconds=4))
+    monkeypatch.setattr(campaigns, 'utcnow', lambda: now+timedelta(seconds=2*(campaigns.PLANNING_INTERVAL_SECONDS+1)))
     await campaigns.tick(sessions, settings, keys)
     async with sessions() as session:
         assert (await session.get(CampaignPolicy, 1)).reconcile_cursor == 0
@@ -461,7 +461,7 @@ async def test_reconciliation_plan_probes_only_recipient_outbox_ids(app, monkeyp
             queries.append((statement, parameters))
 
     sql_event.listen(engine, 'before_cursor_execute', capture)
-    monkeypatch.setattr(campaigns, 'utcnow', lambda: now+timedelta(seconds=2))
+    monkeypatch.setattr(campaigns, 'utcnow', lambda: now+timedelta(seconds=campaigns.PLANNING_INTERVAL_SECONDS+1))
     try:
         await campaigns.tick(sessions, settings, keys)
     finally:
@@ -487,3 +487,20 @@ async def test_reconciliation_plan_probes_only_recipient_outbox_ids(app, monkeyp
                           and any(child.get('Index Name') == 'partners_outbox_pkey' and child.get('Index Cond')
                                   for child in nodes(node)) for node in probes), diagnostics
     assert sum(node['Actual Rows'] * node['Actual Loops'] for node in probes) <= 1, diagnostics
+
+
+async def test_planner_cadence_is_durable_and_independent_of_delivery_rate(app, monkeypatch):
+    sessions, settings, keys, now, *_ = await setup(app, monkeypatch, (301, 302))
+    assert await campaigns.tick(sessions, settings, keys)
+    async with sessions() as session:
+        policy = await session.get(CampaignPolicy, 1)
+        assert policy.scan_due_at == now+timedelta(seconds=campaigns.PLANNING_INTERVAL_SECONDS)
+        assert await session.scalar(select(func.count()).select_from(CampaignRecipient)) == 1
+    monkeypatch.setattr(campaigns, 'utcnow', lambda: now+timedelta(seconds=campaigns.PLANNING_INTERVAL_SECONDS)-timedelta(milliseconds=1))
+    assert not await campaigns.tick(sessions, settings, keys)
+    async with sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(CampaignRecipient)) == 1
+    monkeypatch.setattr(campaigns, 'utcnow', lambda: now+timedelta(seconds=campaigns.PLANNING_INTERVAL_SECONDS))
+    assert await campaigns.tick(sessions, settings, keys)
+    async with sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(CampaignRecipient)) == 2
