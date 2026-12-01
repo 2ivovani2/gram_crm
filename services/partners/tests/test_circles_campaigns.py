@@ -483,5 +483,7 @@ async def test_reconciliation_plan_probes_only_recipient_outbox_ids(app, monkeyp
     diagnostics = [{key: node.get(key) for key in ('Node Type', 'Index Cond', 'Actual Rows', 'Actual Loops', 'Shared Hit Blocks')}
                    for node in probes]
     print(json.dumps({'unrelated_outbox_rows': 5000, 'recipient_candidates': 1, 'outbox_probes': diagnostics}), flush=True)
-    assert probes and all(node['Node Type'] in {'Index Scan', 'Index Only Scan'} and node.get('Index Cond') for node in probes)
+    assert probes and all(node['Node Type'] in {'Index Scan', 'Index Only Scan', 'Bitmap Heap Scan'}
+                          and any(child.get('Index Name') == 'partners_outbox_pkey' and child.get('Index Cond')
+                                  for child in nodes(node)) for node in probes), diagnostics
     assert sum(node['Actual Rows'] * node['Actual Loops'] for node in probes) <= 1, diagnostics
