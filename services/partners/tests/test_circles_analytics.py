@@ -320,6 +320,26 @@ async def test_partial_coverage_never_claims_a_complete_period(app):
         assert result["state"] == "partial" and result["writers"] == 0 and result["holes"]
 
 
+@pytest.mark.parametrize("future", [False, True])
+async def test_coverage_pending_is_bounded_by_collection_source_clock(app, future):
+    now = utcnow()
+    boots = ["circles:writer:clock-a", "circles:writer:clock-b"]
+    preserved = {"since": (now-timedelta(hours=3)).isoformat(), "until": (now-timedelta(hours=2)).isoformat()}
+    async with app.state.sessions() as session, session.begin():
+        for key in boots:
+            await collector.save(session, key, {"started_at": (now-timedelta(days=1)).isoformat(), "dropped": 0}, now)
+        await collector.save(session, "circles:analytics:coverage", {"boots": boots, "dropped": 0,
+            "tracking_since": (now-timedelta(days=1)).isoformat(), "holes": [preserved]}, now-timedelta(minutes=15))
+        session.add(AnalyticsEvent(id="clock-pending", customer_id=301, is_test=True, kind="active", data={},
+            at=now+timedelta(seconds=5) if future else now-timedelta(seconds=5)))
+    async with app.state.sessions() as session, session.begin():
+        result = await collector.coverage(session, now, expected_writers=2)
+        assert result["state"] == ("complete" if future else "partial")
+        assert result["oldest_pending"] == (None if future else (now-timedelta(seconds=5)).isoformat())
+        assert result["holes"][0] == preserved
+        assert len(result["holes"]) == (1 if future else 2)
+
+
 @pytest.mark.parametrize("replicas", [None, 0, 2])
 async def test_collection_drains_batches_and_produces_only_sanitized_snapshots(app, monkeypatch, replicas):
     sessions, settings, keys = context(app)

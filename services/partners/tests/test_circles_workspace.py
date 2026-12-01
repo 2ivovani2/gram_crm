@@ -183,6 +183,62 @@ async def test_new_activity_does_not_invalidate_an_already_published_snapshot(ap
         assert after["payments"] == before["payments"]
 
 
+@pytest.mark.parametrize("inside", [False, True])
+async def test_selected_prepared_period_is_independent_of_global_dirty_work(app, inside):
+    from sqlalchemy import delete
+
+    from gramly_partners.circles_workspace import MOSCOW
+
+    _, buyer, _ = await seed(app)
+    sessions, settings, _ = context(app)
+    now = utcnow()
+    original_source = now - timedelta(hours=2)
+    async with sessions() as session, session.begin():
+        state = await session.get(CustomerBotState, (buyer, settings.interface_bot_id))
+        day = state.started_at.astimezone(MOSCOW).date()
+        snapshot = await session.get(AnalyticsSlice, (settings.interface_bot_id, True, day))
+        snapshot.source_at = original_source
+        await session.execute(delete(AnalyticsDirty))
+        session.add(AnalyticsDirty(is_test=True, day=day if inside else day + timedelta(days=1)))
+        await save(session, f"circles:workspace:{settings.interface_bot_id}:1",
+                   {"backfill_complete": False, "financial_complete": True, "referrals_complete": True}, now)
+        hole = {"since": (now-timedelta(hours=3)).isoformat(), "until": (now-timedelta(hours=1)).isoformat()}
+        await save(session, "circles:analytics:coverage", {"state": "partial", "holes": [hole],
+                   "tracking_since": CUTOVER.isoformat()}, now)
+    async with sessions() as session:
+        result = await read(session, settings, True, "custom", day, day, basis="paid")
+        assert result["overview"]["started"] == 4
+        assert result["coverage"]["prepared"] is True
+        assert result["coverage"]["backfill_complete"] is False
+        assert result["coverage"]["financial"] is (not inside)
+        assert result["coverage"]["referrals"] is (not inside)
+        assert result["coverage"]["pending_days"] == ([str(day)] if inside else [])
+        assert result["coverage"]["pending_old"] is inside
+        assert result["coverage"]["available_days"] == result["coverage"]["expected_days"] == 1
+        assert result["coverage"]["behavior"] is False and result["coverage"]["holes"] == 1
+        assert result["source_at"] == original_source.isoformat()
+        assert result["collected_at"] == now.isoformat() and result["stale"] is False
+
+
+async def test_missing_selected_slice_is_still_unknown_even_with_completed_backfill(app):
+    from sqlalchemy import delete
+
+    from gramly_partners.circles_workspace import MOSCOW
+
+    await seed(app)
+    sessions, settings, _ = context(app)
+    day = utcnow().astimezone(MOSCOW).date()
+    async with sessions() as session, session.begin():
+        await session.execute(delete(AnalyticsSlice).where(AnalyticsSlice.interface_bot_id == settings.interface_bot_id,
+            AnalyticsSlice.is_test.is_(True), AnalyticsSlice.day == day))
+    async with sessions() as session:
+        result = await read(session, settings, True, "today")
+        assert result["coverage"]["prepared"] is False
+        assert result["coverage"]["financial"] is False
+        assert result["coverage"]["available_days"] == 0 and result["coverage"]["expected_days"] == 1
+        assert result["source_at"] is None
+
+
 async def test_equal_payment_timestamps_have_only_one_first_purchase(app):
     await seed(app)
     sessions,settings,_=context(app)

@@ -385,19 +385,32 @@ async def read(session, settings, realm, period="since", since=None, until=None,
         raise HTTPException(422, "Уменьшите период: превышен размер готового отчёта")
     data = combine([(r.day, r.payload) for r in prepared], lower, upper, now, filters, basis, group)
     financial_ready = bool(saved and saved.payload.get("financial_complete"))
-    source = saved.collected_at if saved else None
-    stale = not source or (now-source).total_seconds() > 1200
-    complete = bool(saved and saved.payload.get("backfill_complete") and len(prepared) == (upper-lower).days+1)
+    collected = saved.collected_at if saved else None
+    source = min((r.source_at for r in prepared), default=None)
+    latest = max((r.source_at for r in prepared), default=None)
+    stale = not collected or (now-collected).total_seconds() > 1200
+    expected_days = (upper-lower).days+1
+    # Unrelated historical rebuilds must not hide an already prepared period.
+    complete = bool(saved and len(prepared) == expected_days)
+    pending_days = list(await session.scalars(select(AnalyticsDirty.day).where(
+        AnalyticsDirty.is_test == realm, AnalyticsDirty.day >= lower, AnalyticsDirty.day <= upper)
+        .order_by(AnalyticsDirty.day).limit(180)))
+    source_by_day = {r.day: r.source_at for r in prepared}
+    pending_old = any(day not in source_by_day or (now-source_by_day[day]).total_seconds() > 1200 for day in pending_days)
     coverage = await session.get(ReportSnapshot, "circles:analytics:coverage")
     observed = coverage.payload if coverage else {}
     holes = [h for h in [*observed.get("holes", []), *([observed["old_holes"]] if observed.get("old_holes") else [])] if parse_time(h["until"]) >= midnight(lower) and parse_time(h["since"]) <= min(now, midnight(upper+timedelta(days=31)))]
     began = parse_time(observed.get("tracking_since"))
-    behavioral = complete and not stale and observed.get("state") == "complete" and not holes and began and began <= max(midnight(lower), CUTOVER)
+    behavioral = complete and not pending_days and not stale and observed.get("state") == "complete" and not holes and began and began <= max(midnight(lower), CUTOVER)
     catalogue = await session.get(ReportSnapshot, f"circles:analytics:{int(realm)}:7:content")
     data["catalogue"] = (catalogue.payload.get("data") or {}).get("catalogue") if catalogue else None
     data["reactions"] = (catalogue.payload.get("data") or {}).get("reactions") if catalogue else None
-    data.update(source_at=source.isoformat() if source else None, stale=stale, since=lower.isoformat(), until=upper.isoformat(),
-        coverage={"financial": complete and financial_ready and not stale,
-                  "referrals": complete and financial_ready and not stale and bool(saved and saved.payload.get("referrals_complete")), "behavior": bool(behavioral), "prepared": complete,
+    data.update(source_at=source.isoformat() if source else None, collected_at=collected.isoformat() if collected else None,
+        latest_slice_at=latest.isoformat() if latest else None, stale=stale, since=lower.isoformat(), until=upper.isoformat(),
+        coverage={"financial": complete and not pending_days and financial_ready and not stale,
+                  "referrals": complete and not pending_days and financial_ready and not stale and bool(saved and saved.payload.get("referrals_complete")), "behavior": bool(behavioral), "prepared": complete,
+                  "available_days": len(prepared), "expected_days": expected_days,
+                  "pending_days": [day.isoformat() for day in pending_days], "pending_old": pending_old,
+                  "backfill_complete": bool(saved and saved.payload.get("backfill_complete")),
                   "holes": len(holes), "tracking_since": observed.get("tracking_since"), "partial_cutover_day": midnight(lower)<CUTOVER})
     return data

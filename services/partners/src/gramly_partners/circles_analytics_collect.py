@@ -567,7 +567,8 @@ async def coverage(session, now, expected_writers=2):
     holes = list(prior.get("holes", []))
     boots = sorted(r.key for r in active)
     dropped = sum(r.payload.get("dropped", 0) for r in writers if r.payload)
-    pending = await session.scalar(select(AnalyticsEvent.at).where(AnalyticsEvent.processed_at.is_(None))
+    # Events arriving after this collection's source clock belong to the next run.
+    pending = await session.scalar(select(AnalyticsEvent.at).where(AnalyticsEvent.processed_at.is_(None), AnalyticsEvent.at <= now)
         .order_by(AnalyticsEvent.at, AnalyticsEvent.id).limit(1))
     healthy = expected_writers is not None and len(active) == expected_writers and pending is None
     changed = bool((prior and prior.get("boots") != boots) or dropped > prior.get("dropped", 0))
