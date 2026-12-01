@@ -29,6 +29,7 @@ class CampaignPolicy(Base):
     scan_due_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     next_attempt_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
     recipient_cursor: Mapped[int] = mapped_column(BigInteger, default=0)
+    reconcile_cursor: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text("0"))
 
 
 class CampaignTemplate(Base):

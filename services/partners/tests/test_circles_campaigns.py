@@ -4,7 +4,7 @@ from datetime import timedelta
 
 import pytest
 from sqlalchemy import event as sql_event
-from sqlalchemy import func, select, update
+from sqlalchemy import func, insert, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from test_circles import catalog, context, tap
 
@@ -393,7 +393,7 @@ async def test_scheduler_uses_bounded_round_trips_without_implicit_read_phase_fl
     finally:
         sql_event.remove(engine, 'before_cursor_execute', capture)
     print(json.dumps({'scheduler_cold': cold, 'round_trips': len(statements)}), flush=True)
-    assert len(statements) <= (15 if cold else 13), statements
+    assert len(statements) <= (15 if cold else 14), statements
     # No policy UPDATE is allowed to split the read phase before selecting a
     # customer/target. The policy and delivery limits remain locked atomically.
     update_position = next(index for index, statement in enumerate(statements)
@@ -401,3 +401,87 @@ async def test_scheduler_uses_bounded_round_trips_without_implicit_read_phase_fl
     customer_position = next(index for index, statement in enumerate(statements)
         if 'FROM circles_customer' in statement)
     assert update_position > customer_position
+
+
+async def test_reconciliation_sweeps_past_200_healthy_rows_and_scopes_bot_realm(app, monkeypatch):
+    sessions, settings, keys, now, _, author = await setup(app, monkeypatch)
+    async with sessions() as session, session.begin():
+        groups = []
+        for bot, realm, count in [(settings.interface_bot_id + 7, True, 1),
+                                  (settings.interface_bot_id, False, 1),
+                                  (settings.interface_bot_id, True, 201)]:
+            campaign = Campaign(interface_bot_id=bot, is_test=realm, kind='recurring', ready_at=now)
+            users = [Customer(telegram_id=500000+sum(len(group) for group in groups)+i,
+                interface_bot_id=bot, is_test=realm, last_activity_at=now-timedelta(hours=1)) for i in range(count)]
+            session.add_all([campaign, *users])
+            await session.flush()
+            rows = [Outbox(chat_id=user.telegram_id, interface_bot_id=bot, method='sendMessage',
+                payload_ciphertext=keys.encrypt('{}'), status='pending' if count > 1 and i < 200 else 'cancelled')
+                for i, user in enumerate(users)]
+            session.add_all(rows)
+            await session.flush()
+            recipients = [CampaignRecipient(campaign_id=campaign.id, customer_id=user.id,
+                interface_bot_id=bot, is_test=realm, template_id=9, target=f'author:{author}', outbox_id=row.id)
+                for user, row in zip(users, rows, strict=True)]
+            session.add_all(recipients)
+            await session.flush()
+            groups.append([row.id for row in recipients])
+        wrong_bot, wrong_realm, current = groups
+    await campaigns.tick(sessions, settings, keys)
+    async with sessions() as session:
+        assert (await session.get(CampaignPolicy, 1)).reconcile_cursor == current[199]
+        assert (await session.get(CampaignRecipient, current[200])).status == 'queued'
+    # A new transaction/session reads the durable cursor: a healthy prefix must
+    # not hide the terminal record behind it, including after a worker restart.
+    monkeypatch.setattr(campaigns, 'utcnow', lambda: now+timedelta(seconds=2))
+    await campaigns.tick(sessions, settings, keys)
+    async with sessions() as session:
+        assert (await session.get(CampaignRecipient, current[200])).status == 'cancelled'
+        untouched = [(await session.get(CampaignRecipient, ident)).status for ident in [*wrong_bot, *wrong_realm]]
+        assert untouched == ['queued', 'queued']
+    monkeypatch.setattr(campaigns, 'utcnow', lambda: now+timedelta(seconds=4))
+    await campaigns.tick(sessions, settings, keys)
+    async with sessions() as session:
+        assert (await session.get(CampaignPolicy, 1)).reconcile_cursor == 0
+
+
+async def test_reconciliation_plan_probes_only_recipient_outbox_ids(app, monkeypatch):
+    sessions, settings, keys, now, *_ = await setup(app, monkeypatch)
+    async with sessions() as session, session.begin():
+        for offset in range(0, 5000, 500):
+            await session.execute(insert(Outbox), [{'chat_id': 900000+i, 'interface_bot_id': settings.interface_bot_id,
+                'method': 'answerCallbackQuery', 'payload_ciphertext': keys.encrypt('{}')} for i in range(offset, offset+500)])
+    assert await campaigns.tick(sessions, settings, keys)
+    recipient, *_ = await queued(sessions, keys)
+    queries = []
+    engine = sessions.kw['bind'].sync_engine
+
+    def capture(connection, cursor, statement, parameters, context, executemany):
+        if 'LATERAL' in statement:
+            queries.append((statement, parameters))
+
+    sql_event.listen(engine, 'before_cursor_execute', capture)
+    monkeypatch.setattr(campaigns, 'utcnow', lambda: now+timedelta(seconds=2))
+    try:
+        await campaigns.tick(sessions, settings, keys)
+    finally:
+        sql_event.remove(engine, 'before_cursor_execute', capture)
+    assert len(queries) == 1
+    async with sessions() as session, session.begin():
+        connection = await session.connection()
+        plan = (await connection.exec_driver_sql('EXPLAIN (ANALYZE, BUFFERS, FORMAT JSON) ' + queries[0][0], queries[0][1])).scalar_one()
+        assert (await session.get(CampaignRecipient, recipient.id)).status == 'queued'
+    if isinstance(plan, str):
+        plan = json.loads(plan)
+
+    def nodes(node):
+        yield node
+        for child in node.get('Plans', []):
+            yield from nodes(child)
+
+    probes = [node for node in nodes(plan[0]['Plan']) if node.get('Relation Name') == 'partners_outbox']
+    diagnostics = [{key: node.get(key) for key in ('Node Type', 'Index Cond', 'Actual Rows', 'Actual Loops', 'Shared Hit Blocks')}
+                   for node in probes]
+    print(json.dumps({'unrelated_outbox_rows': 5000, 'recipient_candidates': 1, 'outbox_probes': diagnostics}), flush=True)
+    assert probes and all(node['Node Type'] in {'Index Scan', 'Index Only Scan'} and node.get('Index Cond') for node in probes)
+    assert sum(node['Actual Rows'] * node['Actual Loops'] for node in probes) <= 1, diagnostics

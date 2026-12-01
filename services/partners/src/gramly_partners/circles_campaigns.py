@@ -3,7 +3,7 @@ import json
 from datetime import timedelta
 from types import SimpleNamespace
 
-from sqlalchemy import case, func, literal, or_, select, text
+from sqlalchemy import case, func, literal, or_, select, text, true
 from sqlalchemy.dialects.postgresql import insert
 
 from .circles_campaign_models import (
@@ -170,6 +170,36 @@ async def available(session, settings, user, recipient=None):
     return True
 
 
+async def reconcile(session, settings, policy):
+    """Sweep a durable, bounded window; probe each outbox only by primary key.
+
+    A plain outer join can choose a merge scan through the entire interactive
+    outbox prefix even when no stale recipient is returned. LATERAL LIMIT 1
+    keeps that work bounded by the recipient window, independently of history.
+    """
+    realm = settings.payment_environment == 'test'
+    identifiers = list(await session.scalars(select(CampaignRecipient.id).where(
+        CampaignRecipient.interface_bot_id == settings.interface_bot_id,
+        CampaignRecipient.is_test == realm,
+        CampaignRecipient.status.in_(('queued', 'sending')),
+        CampaignRecipient.id > policy.reconcile_cursor).order_by(CampaignRecipient.id).limit(200)))
+    policy.reconcile_cursor = identifiers[-1] if identifiers else 0
+    if not identifiers:
+        return
+    probe = select(Outbox.id, Outbox.status).where(Outbox.id == CampaignRecipient.outbox_id).limit(1).lateral()
+    stale = list((await session.execute(select(CampaignRecipient, probe.c.status).outerjoin(probe, true()).where(
+        CampaignRecipient.id.in_(identifiers), CampaignRecipient.interface_bot_id == settings.interface_bot_id,
+        CampaignRecipient.is_test == realm, CampaignRecipient.status.in_(('queued', 'sending')),
+        or_(probe.c.id.is_(None), probe.c.status.in_(('unknown', 'dead', 'cancelled')))).limit(20)
+        .with_for_update(of=CampaignRecipient, skip_locked=True))).all())
+    for recipient, state in stale:
+        recipient.status = ({'dead': 'error'}.get(state, state) if state is not None
+                            else 'unknown' if recipient.attempted_at else 'cancelled')
+        changed(session, recipient, recipient.status)
+    if stale:
+        await session.flush()
+
+
 async def tick(sessions, settings, keyring):
     if not enabled(settings):
         return False
@@ -194,15 +224,7 @@ async def tick(sessions, settings, keyring):
             if not policy.enabled or policy.scan_due_at and policy.scan_due_at > now:
                 return False
             policy.scan_due_at = now + timedelta(seconds=1)
-            stale = list((await session.execute(select(CampaignRecipient, Outbox.status).outerjoin(Outbox,
-                Outbox.id == CampaignRecipient.outbox_id).where(CampaignRecipient.status.in_(('queued', 'sending')),
-                or_(Outbox.id.is_(None), Outbox.status.in_(('unknown', 'dead', 'cancelled')))).limit(20).with_for_update(of=CampaignRecipient, skip_locked=True))).all())
-            for recipient, state in stale:
-                recipient.status = ({'dead': 'error'}.get(state, state) if state is not None
-                                    else 'unknown' if recipient.attempted_at else 'cancelled')
-                changed(session, recipient, recipient.status)
-            if stale:
-                await session.flush()
+            await reconcile(session, settings, policy)
             if waiting_count >= 200:
                 return False
             realm = settings.payment_environment == 'test'
