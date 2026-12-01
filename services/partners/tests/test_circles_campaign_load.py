@@ -3,10 +3,12 @@ import asyncio
 import json
 import os
 import statistics
+from contextvars import ContextVar
 from pathlib import Path
 from time import perf_counter
 
 import pytest
+from sqlalchemy import event as sql_event
 from sqlalchemy import func, select
 from test_circles import tap
 from test_circles_campaigns import setup
@@ -30,34 +32,61 @@ async def test_bot_p95_with_campaign_scheduler(app, monkeypatch, tmp_path):
             last_activity_at=user.last_activity_at, views=1, opted_in=True) for i in range(500))
     timings = {False: [], True: []}
     phases = []
-    for enabled in (False, True, False, True):
-        settings.circles_campaigns_enabled = enabled
-        for _ in range(40):
-            await tap(sessions, settings, keys, 301, f'clip:{clip}')
-        done = asyncio.Event()
-        tick_count = 0
-        async def background(done=done):
-            nonlocal tick_count
-            while not done.is_set():
-                await campaigns.tick(sessions, settings, keys)
-                tick_count += 1
-                try:
-                    await asyncio.wait_for(done.wait(), 1)
-                except TimeoutError:
-                    pass
-        task = asyncio.create_task(background())
-        samples = []
-        try:
-            for _ in range(500):
-                started = perf_counter()
+    scope = ContextVar('campaign_load_scope', default='main')
+    sql = {'main': {'round_trips': 0, 'elapsed_ms': 0}, 'scheduler': {'round_trips': 0, 'elapsed_ms': 0}}
+
+    def before_sql(connection, cursor, statement, parameters, context, executemany):
+        context._campaign_load = (scope.get(), perf_counter())
+
+    def after_sql(connection, cursor, statement, parameters, context, executemany):
+        source, began = context._campaign_load
+        sql[source]['round_trips'] += 1
+        sql[source]['elapsed_ms'] += (perf_counter() - began) * 1000
+
+    engine = sessions.kw['bind'].sync_engine
+    sql_event.listen(engine, 'before_cursor_execute', before_sql)
+    sql_event.listen(engine, 'after_cursor_execute', after_sql)
+    try:
+        # Counterbalance time/queue growth: both modes occur once early and once
+        # late. Keep the same 1000 samples per mode and the strict 10% budget.
+        for enabled in (False, True, True, False):
+            settings.circles_campaigns_enabled = enabled
+            for _ in range(40):
                 await tap(sessions, settings, keys, 301, f'clip:{clip}')
-                samples.append((perf_counter()-started)*1000)
-        finally:
-            done.set()
-            await task
-        timings[enabled].extend(samples)
-        phases.append({'enabled': enabled, 'scheduler_ticks': tick_count,
-                       'p95_ms': statistics.quantiles(samples, n=100)[94]})
+            done = asyncio.Event()
+            tick_count = 0
+            sql_before = {key: dict(value) for key, value in sql.items()}
+            async def background(done=done):
+                nonlocal tick_count
+                while not done.is_set():
+                    token = scope.set('scheduler')
+                    try:
+                        await campaigns.tick(sessions, settings, keys)
+                    finally:
+                        scope.reset(token)
+                    tick_count += 1
+                    try:
+                        await asyncio.wait_for(done.wait(), 1)
+                    except TimeoutError:
+                        pass
+            task = asyncio.create_task(background())
+            samples = []
+            try:
+                for _ in range(500):
+                    started = perf_counter()
+                    await tap(sessions, settings, keys, 301, f'clip:{clip}')
+                    samples.append((perf_counter()-started)*1000)
+            finally:
+                done.set()
+                await task
+            timings[enabled].extend(samples)
+            phases.append({'enabled': enabled, 'scheduler_ticks': tick_count,
+                'p95_ms': statistics.quantiles(samples, n=100)[94],
+                'sql': {key: {metric: sql[key][metric] - sql_before[key][metric] for metric in value}
+                        for key, value in sql.items()}})
+    finally:
+        sql_event.remove(engine, 'before_cursor_execute', before_sql)
+        sql_event.remove(engine, 'after_cursor_execute', after_sql)
     summary = {str(k): {'samples': len(v), 'p50_ms': statistics.median(v),
                         'p95_ms': statistics.quantiles(v, n=100)[94]} for k,v in timings.items()}
     async with sessions() as session:
@@ -69,5 +98,6 @@ async def test_bot_p95_with_campaign_scheduler(app, monkeypatch, tmp_path):
     output=Path(os.environ.get('PARTNERS_ENGAGEMENT_LOAD_OUTPUT', str(tmp_path)))
     output.mkdir(exist_ok=True,parents=True)
     (output/'campaign-load.json').write_text(json.dumps(summary,indent=2))
+    print(json.dumps(summary, separators=(',', ':'), sort_keys=True), flush=True)
     assert summary['overflow']==0
     assert summary['p95_ratio'] <= 1.10, summary

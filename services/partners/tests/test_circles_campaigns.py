@@ -3,6 +3,7 @@ import json
 from datetime import timedelta
 
 import pytest
+from sqlalchemy import event as sql_event
 from sqlalchemy import func, select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from test_circles import catalog, context, tap
@@ -372,3 +373,31 @@ async def test_retention_before_reconciliation_cannot_block_future_campaigns(app
         newer = list(await session.scalars(select(CampaignRecipient).where(
             CampaignRecipient.id != recipient.id, CampaignRecipient.customer_id == recipient.customer_id)))
         assert len(newer) == 1 and newer[0].status == 'queued'
+
+
+@pytest.mark.parametrize('cold', [True, False])
+async def test_scheduler_uses_bounded_round_trips_without_implicit_read_phase_flushes(app, monkeypatch, cold):
+    sessions, settings, keys, now, *_ = await setup(app, monkeypatch, (301, 302))
+    if not cold:
+        assert await campaigns.tick(sessions, settings, keys)
+        monkeypatch.setattr(campaigns, 'utcnow', lambda: now + timedelta(seconds=2))
+    statements = []
+    engine = sessions.kw['bind'].sync_engine
+
+    def capture(connection, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    sql_event.listen(engine, 'before_cursor_execute', capture)
+    try:
+        assert await campaigns.tick(sessions, settings, keys)
+    finally:
+        sql_event.remove(engine, 'before_cursor_execute', capture)
+    print(json.dumps({'scheduler_cold': cold, 'round_trips': len(statements)}), flush=True)
+    assert len(statements) <= (15 if cold else 13), statements
+    # No policy UPDATE is allowed to split the read phase before selecting a
+    # customer/target. The policy and delivery limits remain locked atomically.
+    update_position = next(index for index, statement in enumerate(statements)
+        if statement.startswith('UPDATE circles_campaign_policy'))
+    customer_position = next(index for index, statement in enumerate(statements)
+        if 'FROM circles_customer' in statement)
+    assert update_position > customer_position
