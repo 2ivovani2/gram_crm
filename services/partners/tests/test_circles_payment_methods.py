@@ -72,6 +72,7 @@ async def test_method_first_then_one_currency_and_idempotent_invoice(app, kind, 
         assert (order.price_cents is None) == (method == "stars")
         assert (order.stars_amount is None) == (method == "crypto")
     if method == "stars":
+        settings.circles_stars_offers_enabled = False
         assert await circles_payments.stars_invoice_step(sessions, settings, Telegram(), keys)
     else:
         assert settings.circles_stars_checkout_enabled
@@ -165,3 +166,30 @@ async def test_provider_flags_are_independent_and_cannot_be_bypassed(app):
     await tap(sessions,settings,keys,301,f"buy:{targets['views']}:{circles_bot.pack_attempt(35,stars=True)}")
     async with sessions() as session:
         assert await session.scalar(select(func.count()).select_from(Order)) == 0
+
+
+@pytest.mark.parametrize("kind", ["views", "clip", "author"])
+async def test_hidden_stars_preserves_other_methods_and_rejects_old_quotes(app, kind):
+    sessions, settings, keys, targets = await setup(app)
+    target = 0 if kind == "views" else targets[kind]
+    route = "shop:views:0" if kind == "views" else f"offer:{kind}:{target}"
+    await tap(sessions, settings, keys, 301, route)
+    before = [b["text"] for b in buttons(await screen(sessions, keys))
+              if "circles:method:" in b.get("callback_data", "")]
+    assert "Telegram Stars" in before
+    await tap(sessions, settings, keys, 301, f"method:{kind}:stars:{target}")
+    quote = await screen(sessions, keys)
+    old_buy = next(b["callback_data"] for b in buttons(quote)
+                   if any(prefix in b.get("callback_data", "") for prefix in ("circles:buy:", "circles:pay:")))
+    settings.circles_stars_offers_enabled = False
+    await tap(sessions, settings, keys, 301, route)
+    after = [b["text"] for b in buttons(await screen(sessions, keys))
+             if "circles:method:" in b.get("callback_data", "")]
+    assert after == [label for label in before if label != "Telegram Stars"]
+    await tap(sessions, settings, keys, 301, f"method:{kind}:stars:{target}")
+    assert not any("circles:buy:" in b.get("callback_data", "") or "circles:pay:" in b.get("callback_data", "")
+                   for b in buttons(await screen(sessions, keys)))
+    await tap(sessions, settings, keys, 301, old_buy.partition("~")[0].removeprefix("circles:"))
+    async with sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(Order)) == 0
+    assert circles_payments.stars_enabled(settings)

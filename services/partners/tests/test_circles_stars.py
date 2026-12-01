@@ -79,6 +79,7 @@ async def test_stars_settle_each_purchase_once(app, kind, amount):
     await handle(checkout("wrong-buyer", actor=302), 1)
     await handle(checkout("wrong-total", total=amount + 1), 2)
     await handle(checkout("wrong-realm"), 3, "live")
+    settings.circles_stars_offers_enabled = False
     await handle(checkout("approved"), 4)
     await handle(checkout("second"), 5)
     settings.circles_stars_checkout_enabled = False

@@ -157,7 +157,7 @@ def method_rows(session, kind, target, prices):
     from .circles_payments import stars_enabled
     settings = session.info["circles_screen"]["settings"]
     cash_usd = prices.get("cash_usd", bool(prices.get("crypto") and prices["crypto"] >= USD_MINIMUM_CENTS))
-    available = {"stars": stars_enabled(settings) and bool(prices["stars"]),
+    available = {"stars": settings.circles_stars_offers_enabled and stars_enabled(settings) and bool(prices["stars"]),
                  "crypto": settings.circles_direct_checkout_enabled and enabled(settings, "crypto_pay") and bool(prices["crypto"]),
                  **{method: cash_available(settings, method) and bool(
                      prices.get("rub") if method in {"sbp", "card"} else cash_usd) for method in CASH_METHODS}}
@@ -495,7 +495,7 @@ async def buy_direct(session, settings, keyring, user, kind, ident, ticket, *, r
         quote = await sale_offer(session, kind, ident, stars=True)
         stars = bool(quote and offer_revision(*quote, stars=True) == ticket)
     method = "stars" if stars else "crypto"
-    available = stars_enabled(settings) if stars else (
+    available = settings.circles_stars_offers_enabled and stars_enabled(settings) if stars else (
         settings.circles_direct_checkout_enabled and enabled(settings, "crypto_pay"))
     if not available:
         send(session, keyring, user.telegram_id, "Оплата пока недоступна.")
@@ -680,6 +680,8 @@ async def buy(session, settings, keyring, user, pack_id, attempt):
                 else settings.circles_checkout_enabled)
     amount = (pack.stars_price if stars else pack.price_cents) if pack else None
     available = stars_enabled(settings) if stars else checkout and enabled(settings, "crypto_pay")
+    if stars and not settings.circles_stars_offers_enabled and not original:
+        available = False
     if (not available or not pack or not pack.published or amount is None
             or (settings.circles_direct_sales and pack.kind != "views")):
         send(session, keyring, user.telegram_id, "Оплата этого пакета пока недоступна.")

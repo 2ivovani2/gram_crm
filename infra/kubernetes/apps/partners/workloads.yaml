@@ -193,6 +193,9 @@ spec:
       containers:
       - name: worker
         image: PARTNERS_IMAGE_PLACEHOLDER
+        env:
+        - name: PARTNERS_CIRCLES_STARS_OFFERS_ENABLED
+          value: "false"
         securityContext:
           allowPrivilegeEscalation: false
           capabilities:
