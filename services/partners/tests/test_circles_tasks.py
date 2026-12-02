@@ -334,3 +334,44 @@ async def test_admin_task_checks_drafts_enable_disable_and_channel_immutability(
     assert resource_permission("circles/tasks/check-channel", "POST") == "content.edit"
     async with sessions() as session:
         assert await session.scalar(select(func.count()).select_from(Task)) == 1
+
+
+@pytest.mark.asyncio
+async def test_reward_edit_preserves_old_claims_and_uses_new_reward_once(app, client, monkeypatch):
+    from gramly_partners import circles_admin
+    app.include_router(circles_admin.router)
+    sessions, settings, keys, task_id = await setup(app)
+    async with sessions() as session, session.begin():
+        user = await session.scalar(select(Customer).where(Customer.telegram_id == 501))
+        user.views = 3
+        session.add(TaskChannelClaim(customer_id=user.id, channel_id=-10012, task_id=task_id, reward=3))
+        session.add(TaskClaim(customer_id=user.id, task_id=task_id, reward_kind='views', reward=3))
+        row = await session.get(Task, task_id)
+        revision = row.revision
+
+    async def probe(request, body):
+        return {'channel_id': -10012, 'channel_url': body.channel_url, 'title': 'Channel',
+            'channel_bot_id': settings.interface_bot_id, 'channel_check_status': 'ready',
+            'channel_checked_at': utcnow().isoformat()}
+
+    monkeypatch.setattr(circles_admin, 'probe_task_channel', probe)
+    headers = {'X-Gramly-Partners-Admin-Secret': settings.admin_proxy_secret,
+        'X-Authentik-Username': 'operator', 'X-Authentik-Groups': 'gramly-owners',
+        'X-Gramly-Admin-Request': '1', 'Origin': settings.admin_origin, 'Idempotency-Key': 'task-reward-one'}
+    response = await client.put(f'/api/admin/v1/partners/circles/tasks/{task_id}', headers=headers,
+        json={'title': 'Channel', 'kind': 'channel', 'channel_id': -10012, 'channel_url': 'https://t.me/example',
+            'reward': 1, 'published': True, 'is_test': settings.payment_environment == 'test'})
+    assert response.status_code == 200 and response.json()['reward'] == 1
+    assert response.json()['revision'] == revision + 1
+    await tap(sessions, settings, keys, 502)
+    await tap(sessions, settings, keys, 502, f'claim:{task_id}')
+    async with sessions() as session, session.begin():
+        row = await session.scalar(select(InboxEvent).where(InboxEvent.source_key.startswith(circles_tasks.SOURCE)))
+        payload = json.loads(keys.decrypt(row.payload_ciphertext))
+        for _ in range(2):
+            await circles_tasks.process_task_operation(session, settings, keys, row, payload, {'task_check': 'subscribed'})
+    async with sessions() as session:
+        users = {u.telegram_id: u for u in await session.scalars(select(Customer))}
+        assert users[501].views == 3 and users[502].views == 1
+        assert sorted(await session.scalars(select(TaskChannelClaim.reward))) == [1, 3]
+        assert sorted(await session.scalars(select(TaskClaim.reward))) == [1, 3]

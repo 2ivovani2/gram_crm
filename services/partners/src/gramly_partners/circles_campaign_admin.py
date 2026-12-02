@@ -1,8 +1,8 @@
 """Campaign controls reuse the existing admin permissions, editor and mutation receipts."""
-from typing import Literal
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, HTTPException, Query, Request
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 from sqlalchemy import select
 from sqlalchemy.dialects.postgresql import insert
 
@@ -26,7 +26,7 @@ class PolicyInput(BaseModel):
 
 class TemplateInput(BaseModel):
     model_config = ConfigDict(extra='forbid')
-    message: str = Field(min_length=1, max_length=500)
+    message: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=500)]
     rich_text: dict[str, list[Span]] = Field(default_factory=dict, max_length=1)
     enabled: bool = True
 

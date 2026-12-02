@@ -51,7 +51,7 @@ for(const width of [390,430,1440]){
   test(`notification scenarios templates and campaign report at ${width}`,async({page})=>{
     await page.setViewportSize({width,height:1000});const {requests}=await setup(page);await open(page,'Уведомления');
     await expect(page.getByRole('heading',{name:'Уведомления «Кружочков»'})).toBeVisible();
-    await expect(page.getByText(/Круглосуточно; активным/)).toBeVisible();
+    await expect(page.getByText(/Новые задания и кружки отправляются после публикации/)).toBeVisible();
     await page.getByLabel('Включить рекламные уведомления').uncheck();await page.getByRole('button',{name:'Сохранить сценарии'}).click();
     await expect.poll(()=>requests.some(r=>r.path.endsWith('/policy')&&r.method==='PUT'&&r.body.enabled===false)).toBe(true);
     await page.getByRole('button',{name:'Шаблоны',exact:true}).click();

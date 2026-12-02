@@ -334,6 +334,42 @@ async def test_admin_policy_templates_idempotency_and_scope(app, client, monkeyp
     assert response.status_code == 404
 
 
+@pytest.mark.parametrize('padding', ['', ' \n\t'])
+async def test_template_pack_emoji_uses_editor_trimmed_utf16_offsets(app, client, monkeypatch, padding):
+    from gramly_partners import circles_admin
+    from gramly_partners.circles_text import render_value
+    from gramly_partners.telegram import Telegram
+    app.include_router(circles_admin.router)
+    sessions, settings, *_ = await setup(app, monkeypatch)
+    headers = {'X-Gramly-Partners-Admin-Secret': settings.admin_proxy_secret,
+        'X-Authentik-Username': 'operator', 'X-Authentik-Groups': 'gramly-owners',
+        'X-Gramly-Admin-Request': '1', 'Origin': settings.admin_origin}
+
+    async def call(self, token, method, data):
+        assert sessions.kw['bind'].sync_engine.pool.checkedout() == 0
+        assert token == settings.interface_bot_token and method == 'getCustomEmojiStickers'
+        assert data == {'custom_emoji_ids': ['123456789']}
+        return [{'custom_emoji_id': '123456789', 'emoji': '😀'}]
+
+    monkeypatch.setattr(Telegram, 'call', call)
+    body = {'message': padding + '😀 Привет\nЕщё кружки' + padding, 'enabled': True,
+        'rich_text': {'message': [{'type': 'custom_emoji', 'offset': 0, 'length': 2,
+            'custom_emoji_id': '123456789'}, {'type': 'bold', 'offset': 3, 'length': 6}]}}
+    path = '/api/admin/v1/partners/circles/notifications/templates/1'
+    response = await client.put(path, headers={**headers, 'Idempotency-Key': 'template-pack-valid'}, json=body)
+    assert response.status_code == 200, response.text
+    saved = response.json()
+    assert saved['message'] == '😀 Привет\nЕщё кружки'
+    assert render_value(saved['message'], saved['rich_text']['message']).startswith(
+        '<tg-emoji emoji-id="123456789">😀</tg-emoji> <b>Привет</b>')
+    invalid = {**body, 'message': padding + '😈 Привет\nЕщё кружки' + padding}
+    response = await client.put(path, headers={**headers, 'Idempotency-Key': 'template-pack-invalid'}, json=invalid)
+    assert response.status_code == 422
+    async with sessions() as session:
+        row = await session.get(CampaignTemplate, 1)
+        assert row.message == saved['message'] and row.rich_text == saved['rich_text']
+
+
 async def test_campaign_recipient_route_uses_actual_analytics_permission(app, client, monkeypatch):
     from gramly_partners import auth, circles_admin
     app.include_router(circles_admin.router)
