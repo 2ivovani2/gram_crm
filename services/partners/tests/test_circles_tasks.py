@@ -8,7 +8,14 @@ from sqlalchemy import func, select
 from test_circles import context, tap
 
 from gramly_partners import circles_tasks
-from gramly_partners.circles_models import Customer, Task, TaskChannel, TaskChannelClaim, TaskClaim
+from gramly_partners.circles_models import (
+    Customer,
+    Task,
+    TaskChannel,
+    TaskChannelClaim,
+    TaskClaim,
+    TaskJoinRequest,
+)
 from gramly_partners.models import InboxEvent, utcnow
 from gramly_partners.telegram import TelegramError
 
@@ -69,6 +76,124 @@ async def setup(app):
     return sessions, settings, keys, identifier
 
 
+async def join_request(sessions, settings, keys, **overrides):
+    now = utcnow().replace(microsecond=0)
+    payload = {"chat_join_request": {"date": int(now.timestamp()), "chat": {"id": -10012, "type": "channel"},
+        "from": {"id": 501}, "user_chat_id": 999999}}
+    payload["chat_join_request"].update(overrides.pop("request", {}))
+    event = SimpleNamespace(interface_bot_id=settings.interface_bot_id, created_at=now,
+        source_key=f"owner:{settings.interface_bot_id}")
+    for key, value in overrides.items():
+        setattr(event, key, value)
+    async with sessions() as session, session.begin():
+        assert await circles_tasks.process_channel_update(session, settings, keys, event, payload)
+    return now
+
+
+@pytest.mark.asyncio
+async def test_authentic_join_request_grants_before_approval_exactly_once(app):
+    sessions, settings, keys, task_id = await setup(app)
+    requested_at = await join_request(sessions, settings, keys)
+    await join_request(sessions, settings, keys, request={"date": int((requested_at-timedelta(days=1)).timestamp())})
+    await tap(sessions, settings, keys, 501, f"claim:{task_id}")
+    async with sessions() as session:
+        operation = await session.scalar(select(InboxEvent).where(InboxEvent.source_key.startswith(circles_tasks.SOURCE)))
+        identifier, payload = operation.id, json.loads(keys.decrypt(operation.payload_ciphertext))
+        proof = (await session.scalars(select(TaskJoinRequest))).one()
+        assert proof.requested_at == requested_at
+        assert proof.customer_id == payload["customer_id"]
+        assert proof.interface_bot_id == settings.interface_bot_id
+    member_status = ["left"]
+    calls = []
+
+    async def call(token, method, data):
+        assert sessions.kw["bind"].sync_engine.pool.checkedout() == 0
+        calls.append((method, data["user_id"]))
+        return {"status": "administrator" if data["user_id"] == settings.interface_bot_id else member_status[0]}
+
+    async def finish(probe):
+        async with sessions() as session, session.begin():
+            row = await session.get(InboxEvent, identifier)
+            await circles_tasks.process_task_operation(session, settings, keys, row, payload, probe)
+
+    probe = await circles_tasks.tasks_operation_preflight(sessions, settings, SimpleNamespace(call=call), keys, identifier, None)
+    assert probe == {"task_check": "pending_request"}
+    assert calls == [("getChatMember", settings.interface_bot_id), ("getChatMember", 501)]
+    await asyncio.gather(finish(probe), finish(probe))
+    member_status[0] = "member"
+    subscribed = await circles_tasks.tasks_operation_preflight(sessions, settings, SimpleNamespace(call=call), keys, identifier, None)
+    assert subscribed == {"task_check": "subscribed"}
+    await finish(subscribed)
+    async with sessions() as session:
+        user = await session.scalar(select(Customer))
+        assert user.views == 3 and user.trial_remaining == 1
+        assert await session.scalar(select(func.count()).select_from(TaskChannelClaim)) == 1
+        assert await session.scalar(select(func.count()).select_from(TaskClaim)) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("case", ["old_bot", "operation_source", "unknown_user", "wrong_channel", "disabled_task", "wrong_task_bot", "wrong_realm", "invalid_date"])
+async def test_join_request_never_creates_proof_outside_current_task_user_scope(app, case):
+    sessions, settings, keys, task_id = await setup(app)
+    overrides = {}
+    if case == "old_bot":
+        overrides["interface_bot_id"] = settings.interface_bot_id+1
+    elif case == "operation_source":
+        overrides["source_key"] = "operation:circles_task_check:test"
+    elif case == "unknown_user":
+        overrides["request"] = {"from": {"id": 999999}, "user_chat_id": 501}
+    elif case == "wrong_channel":
+        overrides["request"] = {"chat": {"id": -10099, "type": "channel"}}
+    elif case == "invalid_date":
+        overrides["request"] = {"date": True}
+    else:
+        async with sessions() as session, session.begin():
+            task = await session.get(Task, task_id)
+            if case == "disabled_task":
+                task.published = False
+            elif case == "wrong_task_bot":
+                task.channel_bot_id = settings.interface_bot_id+1
+            else:
+                task.is_test = not task.is_test
+    await join_request(sessions, settings, keys, **overrides)
+    async with sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(TaskJoinRequest)) == 0
+        assert await session.scalar(select(Customer.views)) == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("proof,bot_status,member_status,expected", [
+    (False, "administrator", "left", "not_subscribed"),
+    (True, "administrator", "kicked", "not_subscribed"),
+    (True, "member", "left", "not_admin"),
+    (True, "administrator", None, "unavailable"),
+])
+async def test_join_request_requires_fresh_admin_and_explicit_left(app, proof, bot_status, member_status, expected):
+    sessions, settings, keys, task_id = await setup(app)
+    if proof:
+        await join_request(sessions, settings, keys)
+    await tap(sessions, settings, keys, 501, f"claim:{task_id}")
+    async with sessions() as session:
+        identifier = await session.scalar(select(InboxEvent.id).where(InboxEvent.source_key.startswith(circles_tasks.SOURCE)))
+
+    async def call(token, method, data):
+        assert sessions.kw["bind"].sync_engine.pool.checkedout() == 0
+        if data["user_id"] == settings.interface_bot_id:
+            return {"status": bot_status}
+        if member_status is None:
+            raise TelegramError("telegram_transport")
+        return {"status": member_status}
+
+    probe = await circles_tasks.tasks_operation_preflight(sessions, settings, SimpleNamespace(call=call), keys, identifier, None)
+    assert probe == {"task_check": expected}
+    async with sessions() as session, session.begin():
+        row = await session.get(InboxEvent, identifier)
+        await circles_tasks.process_task_operation(session, settings, keys, row, json.loads(keys.decrypt(row.payload_ciphertext)), probe)
+    async with sessions() as session:
+        assert await session.scalar(select(Customer.views)) == 0
+        assert await session.scalar(select(func.count()).select_from(TaskChannelClaim)) == 0
+
+
 @pytest.mark.asyncio
 async def test_queue_and_telegram_preflight_release_database_connection(app):
     sessions, settings, keys, task_id = await setup(app)
@@ -127,7 +252,7 @@ async def test_same_channel_cannot_reward_twice_across_tasks_or_retries(app):
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("result,disable,revision", [("not_subscribed", False, 1), ("unavailable", False, 1),
-    ("subscribed", True, 1), ("subscribed", False, 2)])
+    ("subscribed", True, 1), ("subscribed", False, 2), ("pending_request", False, 1)])
 async def test_unavailable_membership_disabled_or_changed_task_never_grants(app, result, disable, revision):
     sessions, settings, keys, task_id = await setup(app)
     async with sessions() as session, session.begin():

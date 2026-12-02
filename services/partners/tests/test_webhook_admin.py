@@ -31,7 +31,7 @@ async def test_owner_webhook_requires_explicit_apply_and_never_puts_secret_in_ur
             assert settings.interface_webhook_secret not in payload["url"]
             assert payload["secret_token"] == settings.interface_webhook_secret
             assert payload["allowed_updates"] == ["message", "callback_query", "pre_checkout_query",
-                                                   *(["my_chat_member"] if circles_enabled else [])]
+                                                   *(["my_chat_member", "chat_join_request"] if circles_enabled else [])]
             remote["url"] = payload["url"]
         elif method == "setMyCommands":
             payload = json.loads(request.content)

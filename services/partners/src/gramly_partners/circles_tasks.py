@@ -9,7 +9,7 @@ from uuid import uuid4
 from sqlalchemy import and_, or_, select, update
 from sqlalchemy.dialects.postgresql import insert
 
-from .circles_models import Customer, Task, TaskChannel, TaskChannelClaim, TaskClaim
+from .circles_models import Customer, Task, TaskChannel, TaskChannelClaim, TaskClaim, TaskJoinRequest
 from .circles_ui import emoji, markup
 from .models import InboxEvent, utcnow
 from .required_channel import member_allowed
@@ -72,6 +72,28 @@ async def remember_channel(session, settings, result, is_test):
 
 
 async def process_channel_update(session, settings, keyring, event, payload):
+    request = payload.get("chat_join_request")
+    if isinstance(request, dict):
+        if (getattr(event, "interface_bot_id", None) != settings.interface_bot_id
+                or getattr(event, "source_key", None) not in {"owner", f"owner:{settings.interface_bot_id}"}):
+            return True
+        chat, sender, date = request.get("chat", {}), request.get("from", {}), request.get("date")
+        if (not isinstance(chat, dict) or not isinstance(sender, dict) or chat.get("type") != "channel"
+                or type(chat.get("id")) is not int or not -(2**63) < chat["id"] < 0
+                or type(sender.get("id")) is not int or not 0 < sender["id"] < 2**63
+                or type(date) is not int or not 0 < date < 253402300799):
+            return True
+        realm = settings.payment_environment == "test"
+        user_id = await session.scalar(select(Customer.id).where(Customer.telegram_id == sender["id"],
+            Customer.is_test == realm, Customer.interface_bot_id == settings.interface_bot_id))
+        active = await session.scalar(select(Task.id).where(Task.kind == "channel", Task.published,
+            Task.channel_id == chat["id"], Task.is_test == realm,
+            Task.channel_bot_id == settings.interface_bot_id).limit(1)) if user_id else None
+        if active is not None:
+            await session.execute(insert(TaskJoinRequest).values(interface_bot_id=settings.interface_bot_id,
+                is_test=realm, channel_id=chat["id"], customer_id=user_id,
+                requested_at=datetime.fromtimestamp(date, tz=utcnow().tzinfo)).on_conflict_do_nothing())
+        return True
     change = payload.get("my_chat_member")
     if not isinstance(change, dict):
         return False
@@ -117,7 +139,8 @@ async def show_tasks(session, settings, keyring, user, page=0):
     if navigation:
         buttons.append(navigation)
     send(session, keyring, user.telegram_id, f"{emoji('tasks')} <b>Задания</b>\n\n"
-        "Подпишись на канал и получи бесплатные просмотры. Награда за каждый канал выдаётся один раз."
+        "Подпишись на канал и получи бесплатные просмотры. Если вход по заявке — достаточно её отправить. "
+        "Награда за каждый канал выдаётся один раз."
         + ("\n\nСейчас активных заданий нет. Загляни позже." if not rows else ""), buttons)
 
 
@@ -131,6 +154,7 @@ async def show_task(session, settings, keyring, user, task_id):
     stage(session, user, "task_open", task_id=task.id)
     done = await claimed_channel(session, user, task.channel_id)
     text = f"{emoji('tasks')} <b>{escape(task.title)}</b>\n\nПодпишись на канал и получи <b>{task.reward} бесплатных просмотров</b>."
+    text += "\nЕсли вход по заявке — отправь её и нажми «Проверить подписку». Ждать одобрения не нужно."
     buttons = [[("Открыть канал", task.channel_url, "invite", None)]]
     if done:
         text += "\n\n✓ Награда за этот канал уже получена."
@@ -185,7 +209,7 @@ async def tasks_operation_preflight(sessions, settings, telegram, keyring, ident
             and payload.get("interface_bot_id") == settings.interface_bot_id == row.interface_bot_id == user.interface_bot_id)
         if not valid:
             return {"task_check": "unavailable"}
-        channel_id, telegram_id = task.channel_id, user.telegram_id
+        channel_id, telegram_id, customer_id = task.channel_id, user.telegram_id, user.id
     try:
         async with asyncio.timeout(8):
             bot = await telegram.call(settings.interface_bot_token, "getChatMember", {"chat_id": channel_id, "user_id": settings.interface_bot_id})
@@ -194,7 +218,15 @@ async def tasks_operation_preflight(sessions, settings, telegram, keyring, ident
             member = await telegram.call(settings.interface_bot_token, "getChatMember", {"chat_id": channel_id, "user_id": telegram_id})
             if not isinstance(member, dict) or not isinstance(member.get("status"), str):
                 return {"task_check": "unavailable"}
-            return {"task_check": "subscribed" if member_allowed(member["status"], bool(member.get("is_member"))) else "not_subscribed"}
+            if member_allowed(member["status"], bool(member.get("is_member"))):
+                return {"task_check": "subscribed"}
+            if member["status"] == "left":
+                async with sessions() as session:
+                    proof = await session.get(TaskJoinRequest, (settings.interface_bot_id,
+                        settings.payment_environment == "test", channel_id, customer_id))
+                if proof is not None:
+                    return {"task_check": "pending_request"}
+            return {"task_check": "not_subscribed"}
     except (TelegramError, TimeoutError):
         return {"task_check": "unavailable"}
 
@@ -217,11 +249,15 @@ async def process_task_operation(session, settings, keyring, row, payload, probe
         and task.is_test == user.is_test == (settings.payment_environment == "test")
         and payload.get("interface_bot_id") == settings.interface_bot_id == row.interface_bot_id == user.interface_bot_id)
     granted = None
+    if valid and result == "pending_request":
+        proof = await session.get(TaskJoinRequest, (settings.interface_bot_id, user.is_test, task.channel_id, user.id))
+        if proof is None:
+            result = "not_subscribed"
     if valid:
         task.channel_checked_at = utcnow()
-        task.channel_check_status = ("ready" if result in {"subscribed", "not_subscribed"}
+        task.channel_check_status = ("ready" if result in {"subscribed", "pending_request", "not_subscribed"}
                                      else "not_admin" if result == "not_admin" else "unavailable")
-    if valid and result == "subscribed":
+    if valid and result in {"subscribed", "pending_request"}:
         granted = await session.scalar(insert(TaskChannelClaim).values(customer_id=user.id, channel_id=task.channel_id,
             task_id=task.id, reward=task.reward).on_conflict_do_nothing().returning(TaskChannelClaim.task_id))
         if granted is not None:
@@ -231,7 +267,7 @@ async def process_task_operation(session, settings, keyring, row, payload, probe
         text = f"{emoji('tasks')} <b>Задание выполнено!</b>\n\nНачислено <b>{task.reward} бесплатных просмотров</b>.\nБаланс: <b>{user.views}</b>." if granted is not None else "Награда за этот канал уже получена."
     elif valid and result == "not_subscribed":
         stage(session, user, "task_error", task_id=task.id)
-        text = "Подписка пока не найдена. Открой канал, подпишись и повтори проверку."
+        text = "Подписка или заявка пока не найдена. Открой канал, подпишись или отправь заявку и повтори проверку."
     else:
         if valid:
             stage(session, user, "task_error", task_id=task.id)

@@ -39,7 +39,7 @@ async def reconcile(settings: Settings, telegram: Telegram, *, apply: bool, avat
     if apply:
         await telegram.call(settings.interface_bot_token, "setWebhook", {
             "url": expected, "secret_token": settings.interface_webhook_secret,
-            "allowed_updates": ["message", "callback_query", "pre_checkout_query", *(["my_chat_member"] if settings.circles_enabled else [])], "max_connections": 10,
+            "allowed_updates": ["message", "callback_query", "pre_checkout_query", *(["my_chat_member", "chat_join_request"] if settings.circles_enabled else [])], "max_connections": 10,
         })
         if settings.circles_enabled:
             token = settings.interface_bot_token

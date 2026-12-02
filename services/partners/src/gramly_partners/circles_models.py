@@ -284,6 +284,16 @@ class TaskChannelClaim(Base):
     analytics_processed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True))
 
 
+class TaskJoinRequest(Base):
+    __tablename__ = "circles_task_join_request"
+    interface_bot_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    is_test: Mapped[bool] = mapped_column(primary_key=True)
+    channel_id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
+    customer_id: Mapped[int] = mapped_column(ForeignKey("circles_customer.id"), primary_key=True)
+    requested_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    received_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
 class NoticeConfig(Base):
     __tablename__ = "circles_notice_config"
     rich_text: Mapped[dict | None] = mapped_column(JSONB(none_as_null=True))

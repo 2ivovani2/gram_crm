@@ -31,7 +31,7 @@ async def bounded_update(request: Request) -> dict[str, Any]:
         identifier = update.get("update_id")
         if type(identifier) is not int or not 0 <= identifier <= 2**63 - 1:
             raise ValueError
-        for name in ("message", "callback_query", "pre_checkout_query", "my_chat_member"):
+        for name in ("message", "callback_query", "pre_checkout_query", "my_chat_member", "chat_join_request"):
             node = update.get(name)
             if node is not None and not isinstance(node, dict):
                 raise ValueError
@@ -50,7 +50,8 @@ async def bounded_update(request: Request) -> dict[str, Any]:
 
 
 def actor_id(update: dict[str, Any]) -> int | None:
-    sender = (update.get("pre_checkout_query") or update.get("callback_query") or update.get("message") or {}).get("from", {})
+    sender = (update.get("pre_checkout_query") or update.get("callback_query") or update.get("message")
+              or update.get("chat_join_request") or {}).get("from", {})
     value = sender.get("id") if isinstance(sender, dict) else None
     return value if type(value) is int and 0 < value <= 2**63 - 1 else None
 
