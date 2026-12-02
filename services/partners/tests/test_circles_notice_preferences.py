@@ -46,3 +46,34 @@ async def test_scheduled_news_are_reported_as_queued_not_as_delivered():
     _, summary = notice_report([{'recipients': {'1': fact}}], utcnow())
     assert summary['eligible'] == summary['queued'] == 1
     assert summary['sent'] == summary['clicked'] == 0
+
+
+async def test_worker_removes_toggle_from_previously_queued_notification(app, monkeypatch):
+    from test_circles_campaigns import queued, setup
+
+    from gramly_partners import circles_campaigns, worker
+    from gramly_partners.circles_campaign_models import CampaignRecipient
+
+    sessions, settings, keys, *_ = await setup(app, monkeypatch)
+    assert await circles_campaigns.tick(sessions, settings, keys)
+    recipient, row, payload = await queued(sessions, keys)
+    payload['reply_markup']['inline_keyboard'].append([
+        {'text': 'Old toggle', 'callback_data': f'circles:campaign:{recipient.id}:off'}])
+    async with sessions() as session, session.begin():
+        (await session.get(Outbox, row.id)).payload_ciphertext = keys.encrypt(json.dumps(payload))
+    sent = []
+
+    class Telegram:
+        async def call(self, _token, method, payload=None, **_kwargs):
+            assert method == 'sendMessage'
+            sent.append(payload)
+            return {'message_id': 120}
+
+    claim = await worker.claim(sessions, Outbox, settings.lease_seconds, lane='reply')
+    assert claim and claim[0] == row.id
+    await worker.process_outbox(sessions, settings, Telegram(), keys, *claim)
+    assert len(sent) == 1
+    assert not any(button.get('callback_data', '').endswith(':off')
+                   for buttons in sent[0]['reply_markup']['inline_keyboard'] for button in buttons)
+    async with sessions() as session:
+        assert (await session.get(CampaignRecipient, recipient.id)).status == 'sent'

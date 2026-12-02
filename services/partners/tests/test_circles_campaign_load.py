@@ -14,7 +14,7 @@ from test_circles import tap
 from test_circles_campaigns import setup
 
 from gramly_partners import circles_campaigns as campaigns
-from gramly_partners.circles_campaign_models import CampaignRecipient
+from gramly_partners.circles_campaign_models import Campaign, CampaignPublication, CampaignRecipient
 from gramly_partners.circles_models import ClipAccess, Customer
 from gramly_partners.models import utcnow
 
@@ -22,7 +22,8 @@ pytestmark = [pytest.mark.asyncio, pytest.mark.skipif(os.environ.get('PARTNERS_E
     reason='Opt in on an idle isolated PostgreSQL database')]
 
 
-async def test_bot_p95_with_campaign_scheduler(app, monkeypatch, tmp_path):
+@pytest.mark.parametrize('news', [False, True])
+async def test_bot_p95_with_campaign_scheduler(app, monkeypatch, tmp_path, news):
     sessions, settings, keys, now, clip, _ = await setup(app, monkeypatch)
     monkeypatch.setattr(campaigns, "utcnow", utcnow)
     async with sessions() as session, session.begin():
@@ -30,6 +31,12 @@ async def test_bot_p95_with_campaign_scheduler(app, monkeypatch, tmp_path):
         session.add(ClipAccess(customer_id=user.id, clip_id=clip, access_kind='permanent'))
         session.add_all(Customer(telegram_id=100000+i, interface_bot_id=settings.interface_bot_id, is_test=True,
             last_activity_at=user.last_activity_at, views=1, opted_in=True) for i in range(500))
+        if news:
+            campaign = Campaign(kind='clip', interface_bot_id=settings.interface_bot_id, is_test=True, ready_at=now)
+            session.add(campaign)
+            await session.flush()
+            session.add(CampaignPublication(interface_bot_id=settings.interface_bot_id, is_test=True,
+                kind='clip', resource_id=clip, campaign_id=campaign.id))
     timings = {False: [], True: []}
     phases = []
     scope = ContextVar('campaign_load_scope', default='main')
@@ -110,7 +117,7 @@ async def test_bot_p95_with_campaign_scheduler(app, monkeypatch, tmp_path):
                       'minimum_phase_seconds': minimum_phase_seconds, 'pacing_outside_measured_action': True},
         isolated_database=True, real_telegram_network=False, main_pool_size=sessions.kw['bind'].pool.size(),
         overflow=max(0,sessions.kw['bind'].pool.overflow()), shared_global_campaign_rps=1)
-    output=Path(os.environ.get('PARTNERS_ENGAGEMENT_LOAD_OUTPUT', str(tmp_path)))
+    output=Path(os.environ.get('PARTNERS_ENGAGEMENT_LOAD_OUTPUT', str(tmp_path))) / ('news' if news else 'recurring')
     output.mkdir(exist_ok=True,parents=True)
     (output/'campaign-load.json').write_text(json.dumps(summary,indent=2))
     print(json.dumps(summary, separators=(',', ':'), sort_keys=True), flush=True)

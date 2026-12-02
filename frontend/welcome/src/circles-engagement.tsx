@@ -52,8 +52,8 @@ function EngagementReport({kind,isTest}:{kind:"tasks"|"notifications";isTest:boo
             </tr>)}
           </DataTable>}
       </AdminSectionPanel>
-      {!task&&<AdminSectionPanel title="Доставка и действия" description="Подходящие получатели — уже обработанная часть аудитории, а не оценка всей базы. Ошибка доставки не равна добровольной блокировке. Суммы валют не складываются.">
-        <dl className="ce-totals">{[["Подходящие получатели","eligible"],["В очереди","queued"],["Отправляются","sending"],["Ошибки","error"],["Отменены","cancelled"],["Отключили рекламу","opted_out"],["Доставка недоступна","delivery_unavailable"],["Клики при неизвестной доставке","unknown_clicks"],["Выполненные задания","task_completions"],["Доставленные кружки","video_deliveries"],["Созданные заказы","orders_created"],["Возвраты","refunds"]].map(([label,key])=><div key={key}><dt>{label}</dt><dd>{num(summary?.[key as CounterName])}</dd></div>)}</dl>
+      {!task&&<AdminSectionPanel title="Доставка и действия" description="Адресаты кампании — уже выбранная часть аудитории, а не вся база. Актуальная доступность проверяется перед отправкой; отмены показаны отдельно. Ошибка доставки не равна добровольной блокировке. Суммы валют не складываются.">
+        <dl className="ce-totals">{[["Адресаты кампании","eligible"],["В очереди","queued"],["Отправляются","sending"],["Ошибки","error"],["Отменены","cancelled"],["Отключения рекламы · история","opted_out"],["Доставка недоступна","delivery_unavailable"],["Клики при неизвестной доставке","unknown_clicks"],["Выполненные задания","task_completions"],["Доставленные кружки","video_deliveries"],["Созданные заказы","orders_created"],["Возвраты","refunds"]].map(([label,key])=><div key={key}><dt>{label}</dt><dd>{num(summary?.[key as CounterName])}</dd></div>)}</dl>
       </AdminSectionPanel>}
       {selected&&<><Button variant="outline" onClick={()=>setSelected("")}>Закрыть подробности</Button>{task?<TaskClaims id={Number(selected)} isTest={isTest}/>:<CampaignRecipients id={Number(selected)} isTest={isTest}/>}</>}
     </>}

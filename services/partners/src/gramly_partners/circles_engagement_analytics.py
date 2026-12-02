@@ -446,7 +446,7 @@ async def report(session, settings, section, realm, period="since", since=None, 
                 "behavior": behavior, "durable": durable, "financial": financial, "tracking_since": stamp(began),
                 "period_complete": period_complete,
                 "reason": "Слишком большой период: сократите диапазон; данные не потеряны" if limited else "Только наблюдаемые события; пропуски истории не восстанавливаются",
-                "audience": "Подходящие получатели, обработанные курсором; это не все пользователи бота"}
+                "audience": "Выбранные адресаты кампаний; доступность проверяется перед отправкой, это не вся база"}
     if section == "tasks":
         items, summary = task_report(payloads)
         names = {t.id: t.title for t in await session.scalars(select(Task).where(Task.id.in_([r["task_id"] for r in items])).limit(5001))} if items else {}
