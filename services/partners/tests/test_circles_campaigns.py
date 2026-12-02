@@ -70,6 +70,34 @@ async def test_batch_publications_and_no_republish_or_historical_blast(app, monk
         assert not await session.scalar(select(CampaignRecipient.id))
 
 
+async def test_ready_task_skips_users_still_inside_advert_interval(app, monkeypatch):
+    from gramly_partners.circles_models import Task
+
+    sessions, settings, keys, now, *_ = await setup(app, monkeypatch, (301, 302))
+    async with sessions() as session, session.begin():
+        users = list(await session.scalars(select(Customer).order_by(Customer.id)))
+        users[0].marketing_reserved_at = now - timedelta(hours=1)
+        # The boundary is eligible; reserve() still checks attempts and daily caps.
+        users[1].marketing_reserved_at = now - campaigns.INTERVAL
+        task = Task(title='Task', kind='channel', target=1, reward_kind='views', reward=1,
+            published=True, is_test=users[1].is_test, channel_id=-100123, channel_url='https://t.me/example',
+            channel_check_status='ready', channel_bot_id=settings.interface_bot_id)
+        session.add(task)
+        await session.flush()
+        await campaigns.record_publication(session, settings, 'task', task.id)
+        campaign = await session.scalar(select(Campaign))
+        campaign.ready_at = now
+        eligible_id = users[1].id
+        task_id = task.id
+    assert await campaigns.tick(sessions, settings, keys)
+    recipient, row, payload = await queued(sessions, keys)
+    assert recipient is not None
+    assert recipient.customer_id == eligible_id and recipient.target == f'task:{task_id}'
+    assert await reserve(sessions, settings, row, payload) == 'send'
+    async with sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(CampaignRecipient)) == 1
+
+
 async def test_recurring_round_clock_limit_and_template_rotation(app, monkeypatch):
     sessions, settings, keys, now, *_ = await setup(app, monkeypatch)
     assert await campaigns.tick(sessions, settings, keys)
@@ -83,7 +111,7 @@ async def test_recurring_round_clock_limit_and_template_rotation(app, monkeypatc
         stored.status = 'sent'
         (await session.get(CampaignPolicy,1)).scan_due_at = None
         (await session.get(CampaignPolicy,1)).recipient_cursor = 0
-    assert await campaigns.tick(sessions, settings, keys)
+    assert not await campaigns.tick(sessions, settings, keys)
     async with sessions() as session:
         assert await session.scalar(select(func.count()).select_from(CampaignRecipient)) == 1
     later = now + timedelta(hours=4)

@@ -238,6 +238,7 @@ async def tick(sessions, settings, keyring):
                 previous_query.with_only_columns(CampaignRecipient.template_id).scalar_subquery()).where(Customer.id > policy.recipient_cursor,
                 Customer.is_test == realm, Customer.interface_bot_id == settings.interface_bot_id,
                 Customer.opted_in, ~Customer.delivery_blocked, Customer.last_activity_at <= now - IDLE,
+                or_(Customer.marketing_reserved_at.is_(None), Customer.marketing_reserved_at <= now - INTERVAL),
                 ~select(CampaignRecipient.id).where(CampaignRecipient.customer_id == Customer.id,
                     CampaignRecipient.interface_bot_id == settings.interface_bot_id,
                     CampaignRecipient.status.in_(('queued', 'sending'))).exists()).order_by(Customer.id).limit(1)
