@@ -51,6 +51,14 @@ def test_verified_pack_emoji_round_trip_and_fallback_validation():
         validate_text(spans, {"profile": "😀"}, {"123456789": "⭐"})
 
 
+def test_rejected_emoji_diagnostic_excludes_message_text(caplog):
+    spans = {"message": [Span(type="custom_emoji", offset=0, length=4, custom_emoji_id="5238239167577628255")]}
+    with pytest.raises(ValueError, match="Выберите эмодзи"):
+        validate_text(spans, {"message": "Иван и закрытый текст"}, {"5238239167577628255": "🍑"})
+    assert "emoji_id=5238239167577628255 known=True offset=0 length=4 categories=Lu,Ll,Ll,Ll" in caplog.text
+    assert "Иван" not in caplog.text and "закрытый текст" not in caplog.text and "🍑" not in caplog.text
+
+
 @pytest.mark.asyncio
 async def test_pack_ids_are_verified_through_telegram(monkeypatch):
     from gramly_partners.circles_admin import verified_emojis

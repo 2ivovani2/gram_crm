@@ -1,6 +1,8 @@
 """Plain text and a small allowlist of Telegram formatting spans."""
+import logging
 from html import escape
 from typing import Literal
+from unicodedata import category
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -43,6 +45,12 @@ def validate_text(spans_by_field, fields, verified_emoji=None):
                 raise ValueError("Проверьте выделение текста и повторите оформление")
             if span.type == "custom_emoji":
                 if fallbacks.get(span.custom_emoji_id) != value[start_index:end_index]:
+                    # Categories locate stale offsets without logging message text or codepoints.
+                    logging.getLogger(__name__).warning(
+                        "circles_emoji_span_rejected emoji_id=%s known=%s offset=%s length=%s categories=%s",
+                        span.custom_emoji_id, span.custom_emoji_id in fallbacks, span.offset, span.length,
+                        ",".join(category(char) for char in value[start_index:end_index][:8]),
+                    )
                     raise ValueError("Выберите эмодзи из каталога")
             elif span.custom_emoji_id is not None:
                 raise ValueError("ID эмодзи применим только к эмодзи")
