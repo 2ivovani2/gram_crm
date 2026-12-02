@@ -66,11 +66,11 @@ async def test_batch_publications_and_no_republish_or_historical_blast(app, monk
     async with sessions() as session:
         assert await session.scalar(select(func.count()).select_from(Campaign)) == 1
         assert await session.scalar(select(func.count()).select_from(CampaignPublication)) == 2
-        assert await session.scalar(select(Campaign.ready_at)) == now + timedelta(minutes=10)
+        assert await session.scalar(select(Campaign.ready_at)) == now
         assert not await session.scalar(select(CampaignRecipient.id))
 
 
-async def test_ready_task_skips_users_still_inside_advert_interval(app, monkeypatch):
+async def test_ready_task_includes_users_inside_recurring_interval(app, monkeypatch):
     from gramly_partners.circles_models import Task
 
     sessions, settings, keys, now, *_ = await setup(app, monkeypatch, (301, 302))
@@ -95,7 +95,7 @@ async def test_ready_task_skips_users_still_inside_advert_interval(app, monkeypa
     assert recipient.customer_id == eligible_id and recipient.target == f'task:{task_id}'
     assert await reserve(sessions, settings, row, payload) == 'send'
     async with sessions() as session:
-        assert await session.scalar(select(func.count()).select_from(CampaignRecipient)) == 1
+        assert await session.scalar(select(func.count()).select_from(CampaignRecipient)) == 2
 
 
 async def test_recurring_round_clock_limit_and_template_rotation(app, monkeypatch):
@@ -103,7 +103,7 @@ async def test_recurring_round_clock_limit_and_template_rotation(app, monkeypatc
     assert await campaigns.tick(sessions, settings, keys)
     recipient, row, payload = await queued(sessions, keys)
     assert 'нов' not in payload['text'].lower()
-    assert len(payload['reply_markup']['inline_keyboard']) == 2
+    assert len(payload['reply_markup']['inline_keyboard']) == 1
     assert await reserve(sessions, settings, row, payload) == 'send'
     async with sessions() as session, session.begin():
         stored = await session.get(Outbox, row.id)
@@ -111,7 +111,7 @@ async def test_recurring_round_clock_limit_and_template_rotation(app, monkeypatc
         stored.status = 'sent'
         (await session.get(CampaignPolicy,1)).scan_due_at = None
         (await session.get(CampaignPolicy,1)).recipient_cursor = 0
-    assert not await campaigns.tick(sessions, settings, keys)
+    await campaigns.tick(sessions, settings, keys)
     async with sessions() as session:
         assert await session.scalar(select(func.count()).select_from(CampaignRecipient)) == 1
     later = now + timedelta(hours=4)
@@ -188,7 +188,7 @@ async def test_worker_preserves_unknown_and_success_receipts(app, monkeypatch):
     assert await worker.claim(sessions,Outbox,settings.lease_seconds,lane='reply') is None
 
 
-async def test_optout_suppresses_marketing_but_not_business_and_click_attribution(app, monkeypatch):
+async def test_legacy_optout_opens_status_without_disabling_and_preserves_attribution(app, monkeypatch):
     sessions,settings,keys,now,*_ = await setup(app,monkeypatch)
     assert await campaigns.tick(sessions,settings,keys)
     recipient,row,payload = await queued(sessions,keys)
@@ -198,10 +198,10 @@ async def test_optout_suppresses_marketing_but_not_business_and_click_attributio
         stored.status='sent'
         user=await session.get(Customer,recipient.customer_id)
         event={'message':{'chat':{'id':user.telegram_id},'message_id':100}}
-        assert await campaigns.handle_click(session,settings,user,event,f'campaign:{recipient.id}:off')=='notices:off'
+        assert await campaigns.handle_click(session,settings,user,event,f'campaign:{recipient.id}:off')=='notices'
         user.opted_in=False
         session.add(Outbox(chat_id=user.telegram_id,method='sendMessage',payload_ciphertext=keys.encrypt('{}')))
-        assert not await campaigns.available(session,settings,user)
+        assert await campaigns.available(session,settings,user)
         user.opted_in=True
         assert await campaigns.handle_click(session,settings,user,event,f'campaign:{recipient.id}:open')==recipient.target
         order=Order(customer_id=user.id,pack_id=await session.scalar(select(Pack.id).limit(1)),
@@ -237,7 +237,7 @@ async def test_success_receipt_callback_and_deleted_or_wrong_message(app, monkey
         assert await campaigns.handle_click(session, settings, user, wrong, f'campaign:{saved.id}:open') is None
         proper = {'message': {'chat': {'id': user.telegram_id}, 'message_id': 123}}
         assert await campaigns.handle_click(session, settings, user, proper, f'campaign:{saved.id}:open') == saved.target
-        assert await campaigns.handle_click(session, settings, user, proper, f'campaign:{saved.id}:off') == 'notices:off'
+        assert await campaigns.handle_click(session, settings, user, proper, f'campaign:{saved.id}:off') == 'notices'
         assert await session.scalar(select(func.count()).select_from(CampaignAttempt)) == 1
 
 
@@ -421,7 +421,7 @@ async def test_scheduler_uses_bounded_round_trips_without_implicit_read_phase_fl
     finally:
         sql_event.remove(engine, 'before_cursor_execute', capture)
     print(json.dumps({'scheduler_cold': cold, 'round_trips': len(statements)}), flush=True)
-    assert len(statements) <= (15 if cold else 14), statements
+    assert len(statements) <= (16 if cold else 15), statements
     # No policy UPDATE is allowed to split the read phase before selecting a
     # customer/target. The policy and delivery limits remain locked atomically.
     update_position = next(index for index, statement in enumerate(statements)
@@ -532,3 +532,163 @@ async def test_planner_cadence_is_durable_and_independent_of_delivery_rate(app, 
     assert await campaigns.tick(sessions, settings, keys)
     async with sessions() as session:
         assert await session.scalar(select(func.count()).select_from(CampaignRecipient)) == 2
+
+
+async def test_news_bypasses_idle_optin_and_recurring_quota_but_keeps_global_rate(app, monkeypatch):
+    sessions, settings, keys, now, clip, author = await setup(app, monkeypatch, (301, 302))
+    async with sessions() as session, session.begin():
+        users = list(await session.scalars(select(Customer).order_by(Customer.id)))
+        historical = Campaign(interface_bot_id=settings.interface_bot_id, is_test=True, kind='recurring', ready_at=now)
+        session.add(historical)
+        await session.flush()
+        for user in users:
+            user.last_activity_at, user.opted_in, user.marketing_reserved_at = now, False, now
+            receipt = CampaignRecipient(campaign_id=historical.id, customer_id=user.id,
+                interface_bot_id=settings.interface_bot_id, is_test=True, template_id=9,
+                target=f'author:{author}', status='sent', attempted_at=now-timedelta(hours=1))
+            session.add(receipt)
+            await session.flush()
+            session.add_all(CampaignAttempt(recipient_id=receipt.id, customer_id=user.id, is_recurring=True,
+                at=now-timedelta(hours=1+4*i)) for i in range(4))
+        await campaigns.record_publication(session, settings, 'clip', clip)
+        news_id = await session.scalar(select(Campaign.id).where(Campaign.kind == 'clip'))
+    assert await campaigns.tick(sessions, settings, keys)
+    async with sessions() as session:
+        receipts = list(await session.scalars(select(CampaignRecipient).where(
+            CampaignRecipient.campaign_id == news_id).order_by(CampaignRecipient.id)))
+        rows = [await session.get(Outbox, receipt.outbox_id) for receipt in receipts]
+    assert len(rows) == 2 and all(row is not None for row in rows)
+    payloads = [json.loads(keys.decrypt(row.payload_ciphertext)) for row in rows]
+    assert await reserve(sessions, settings, rows[0], payloads[0]) == 'send'
+    assert await reserve(sessions, settings, rows[1], payloads[1]) == 'defer'
+    async with sessions() as session:
+        assert (await session.get(Outbox, rows[1].id)).due_at == now+timedelta(seconds=1)
+        assert list(await session.scalars(campaigns.recurring_attempts(receipts[0].customer_id, now))) == [
+            now-timedelta(hours=1+4*i) for i in range(4)]
+        assert await session.scalar(select(CampaignAttempt.is_recurring).where(
+            CampaignAttempt.recipient_id == receipts[0].id)) is False
+    monkeypatch.setattr(campaigns, 'utcnow', lambda: now+timedelta(seconds=1))
+    assert await reserve(sessions, settings, rows[1], payloads[1]) == 'send'
+
+
+async def test_news_preempts_definite_recurring_retry_without_erasing_attempt(app, monkeypatch):
+    sessions, settings, keys, now, clip, _ = await setup(app, monkeypatch)
+    assert await campaigns.tick(sessions, settings, keys)
+    old, row, payload = await queued(sessions, keys)
+    assert await reserve(sessions, settings, row, payload) == 'send'
+    async with sessions() as session, session.begin():
+        stored = await session.get(Outbox, row.id)
+        stored.status, stored.lease_token, stored.attempts = 'processing', 'known-retry', 1
+    await worker.retry(sessions, Outbox, row.id, 'known-retry',
+        TelegramError('telegram_cooldown', retry_after=3), settings, keys)
+    async with sessions() as session, session.begin():
+        stored = await session.get(Outbox, row.id)
+        stored.due_at = now+timedelta(hours=4)
+        await campaigns.record_publication(session, settings, 'clip', clip)
+    assert await campaigns.tick(sessions, settings, keys)
+    news, new_row, new_payload = await queued(sessions, keys)
+    assert news.id != old.id and new_row.due_at < now+timedelta(minutes=1)
+    async with sessions() as session:
+        assert (await session.get(CampaignRecipient, old.id)).status == 'cancelled'
+        assert (await session.get(Outbox, row.id)).status == 'cancelled'
+        assert await session.scalar(select(func.count()).select_from(CampaignAttempt)) == 1
+    monkeypatch.setattr(campaigns, 'utcnow', lambda: now+timedelta(seconds=2))
+    assert await reserve(sessions, settings, new_row, new_payload) == 'send'
+
+
+async def test_scheduled_news_survives_processing_recurring_then_promotes_once(app, monkeypatch):
+    sessions, settings, keys, now, clip, _ = await setup(app, monkeypatch)
+    assert await campaigns.tick(sessions, settings, keys)
+    old, row, _ = await queued(sessions, keys)
+    async with sessions() as session, session.begin():
+        stored = await session.get(Outbox, row.id)
+        stored.status, stored.lease_token = 'processing', 'in-flight'
+        await campaigns.record_publication(session, settings, 'clip', clip)
+    assert await campaigns.tick(sessions, settings, keys)
+    async with sessions() as session:
+        scheduled = await session.scalar(select(CampaignRecipient).where(CampaignRecipient.status == 'scheduled'))
+        assert scheduled is not None and scheduled.outbox_id is None
+        assert (await session.get(Outbox, row.id)).status == 'processing'
+    async with sessions() as session, session.begin():
+        stored = await session.get(Outbox, row.id)
+        stored.status, stored.lease_token = 'unknown', None
+        await campaigns.result(session, stored, status='unknown')
+    monkeypatch.setattr(campaigns, 'utcnow', lambda: now+timedelta(seconds=campaigns.PLANNING_INTERVAL_SECONDS+1))
+    assert await campaigns.tick(sessions, settings, keys)
+    async with sessions() as session:
+        saved = await session.get(CampaignRecipient, scheduled.id)
+        assert saved.status == 'queued' and saved.outbox_id is not None
+        assert (await session.get(CampaignRecipient, old.id)).status == 'unknown'
+        assert await session.scalar(select(func.count()).select_from(CampaignRecipient)) == 2
+
+
+async def test_news_attempts_never_consume_recurring_quota_even_legacy_true(app, monkeypatch):
+    sessions, settings, keys, now, _, author = await setup(app, monkeypatch)
+    async with sessions() as session, session.begin():
+        user = await session.scalar(select(Customer))
+        user.marketing_reserved_at = now
+        old_news = Campaign(interface_bot_id=settings.interface_bot_id, is_test=True,
+            kind='clip', ready_at=now, scan_complete=True)
+        session.add(old_news)
+        await session.flush()
+        receipt = CampaignRecipient(campaign_id=old_news.id, customer_id=user.id,
+            interface_bot_id=settings.interface_bot_id, is_test=True, template_id=5,
+            target=f'author:{author}', status='sent', attempted_at=now)
+        session.add(receipt)
+        await session.flush()
+        session.add_all(CampaignAttempt(recipient_id=receipt.id, customer_id=user.id,
+            at=now-timedelta(hours=i), is_recurring=True) for i in range(4))
+    assert await campaigns.tick(sessions, settings, keys)
+    _, row, payload = await queued(sessions, keys)
+    assert await reserve(sessions, settings, row, payload) == 'send'
+
+
+async def test_news_fanout_is_batched_resumable_and_single_template_does_not_stall(app, monkeypatch):
+    sessions, settings, keys, now, clip, _ = await setup(app, monkeypatch, tuple(range(301, 326)))
+    async with sessions() as session, session.begin():
+        await session.execute(update(CampaignTemplate).where(CampaignTemplate.kind == 'clips',
+            CampaignTemplate.id != 5).values(enabled=False))
+        await campaigns.record_publication(session, settings, 'clip', clip)
+    assert await campaigns.tick(sessions, settings, keys)
+    async with sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(CampaignRecipient)) == 10
+        assert await session.scalar(select(func.count()).select_from(CampaignRecipient).where(
+            CampaignRecipient.outbox_id.is_not(None))) == 10
+    for step in (1, 2):
+        monkeypatch.setattr(campaigns, 'utcnow', lambda step=step: now+timedelta(seconds=step*(campaigns.PLANNING_INTERVAL_SECONDS+1)))
+        assert await campaigns.tick(sessions, settings, keys)
+    async with sessions() as session:
+        assert await session.scalar(select(func.count()).select_from(CampaignRecipient)) == 25
+        assert await session.scalar(select(func.count()).select_from(CampaignChange).where(
+            CampaignChange.event == 'scheduled')) == 25
+
+
+async def test_disabled_scheduled_news_releases_capacity_and_does_not_replay(app, monkeypatch):
+    sessions, settings, keys, now, _, author = await setup(app, monkeypatch)
+    assert await campaigns.tick(sessions, settings, keys)
+    recurring, recurring_outbox, _ = await queued(sessions, keys)
+    async with sessions() as session, session.begin():
+        user = await session.scalar(select(Customer))
+        task_campaign = Campaign(interface_bot_id=settings.interface_bot_id, is_test=True,
+            kind='task', ready_at=now, scan_complete=True)
+        session.add(task_campaign)
+        await session.flush()
+        receipt = CampaignRecipient(campaign_id=task_campaign.id, customer_id=user.id,
+            interface_bot_id=settings.interface_bot_id, is_test=True, template_id=1,
+            target=f'author:{author}', status='scheduled')
+        session.add(receipt)
+        await session.flush()
+        ident = receipt.id
+        policy = await session.get(CampaignPolicy, 1)
+        policy.new_tasks, policy.scan_due_at = False, None
+    await campaigns.tick(sessions, settings, keys)
+    async with sessions() as session, session.begin():
+        row = await session.get(CampaignRecipient, ident)
+        assert row.status == 'cancelled' and row.error_code == 'policy_disabled' and row.outbox_id is None
+        assert (await session.get(CampaignRecipient, recurring.id)).status == 'queued'
+        assert (await session.get(Outbox, recurring_outbox.id)).status == 'pending'
+        (await session.get(CampaignPolicy, 1)).new_tasks = True
+    monkeypatch.setattr(campaigns, 'utcnow', lambda: now+timedelta(seconds=campaigns.PLANNING_INTERVAL_SECONDS+1))
+    await campaigns.tick(sessions, settings, keys)
+    async with sessions() as session:
+        assert (await session.get(CampaignRecipient, ident)).status == 'cancelled'

@@ -43,13 +43,17 @@ class CampaignTemplate(Base):
 
 class Campaign(Base):
     __tablename__ = 'circles_campaign'
-    __table_args__ = (Index('circles_campaign_ready', 'interface_bot_id', 'is_test', 'ready_at', 'id'),)
+    __table_args__ = (Index('circles_campaign_ready', 'interface_bot_id', 'is_test', 'ready_at', 'id'),
+        Index('circles_campaign_news_scan', 'interface_bot_id', 'is_test', 'created_at', 'id',
+              postgresql_where=text("kind IN ('task','clip') AND NOT scan_complete")),)
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     interface_bot_id: Mapped[int] = mapped_column(BigInteger)
     is_test: Mapped[bool]
     kind: Mapped[str] = mapped_column(String(16))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     ready_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
+    recipient_cursor: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text('0'))
+    scan_complete: Mapped[bool] = mapped_column(default=False, server_default=text('false'))
 
 
 class CampaignPublication(Base):
@@ -72,7 +76,9 @@ class CampaignRecipient(Base):
               postgresql_where=text("status IN ('queued','sending')")),
         Index('circles_campaign_recipient_customer_attempt', 'customer_id', 'attempted_at'),
         Index('circles_campaign_recipient_campaign', 'campaign_id', 'id'),
-        CheckConstraint("status IN ('queued','sending','sent','unknown','error','cancelled')", name='circles_campaign_recipient_status'),
+        Index('circles_campaign_recipient_scheduled', 'interface_bot_id', 'is_test', 'campaign_id', 'id',
+              postgresql_where=text("status = 'scheduled'")),
+        CheckConstraint("status IN ('scheduled','queued','sending','sent','unknown','error','cancelled')", name='circles_campaign_recipient_status'),
     )
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     campaign_id: Mapped[int] = mapped_column(ForeignKey('circles_campaign.id'))
@@ -94,11 +100,14 @@ class CampaignRecipient(Base):
 
 class CampaignAttempt(Base):
     __tablename__ = 'circles_campaign_attempt'
-    __table_args__ = (Index('circles_campaign_attempt_customer_at', 'customer_id', 'at'),)
+    __table_args__ = (Index('circles_campaign_attempt_customer_at', 'customer_id', 'at'),
+        Index('circles_campaign_attempt_recurring', 'customer_id', 'at',
+              postgresql_where=text('is_recurring')),)
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     recipient_id: Mapped[int] = mapped_column(ForeignKey('circles_campaign_recipient.id'))
     customer_id: Mapped[int] = mapped_column(ForeignKey('circles_customer.id'))
     at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+    is_recurring: Mapped[bool] = mapped_column(default=True, server_default=text('true'))
 
 
 class CampaignAttribution(Base):
