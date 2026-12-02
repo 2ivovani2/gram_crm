@@ -604,6 +604,11 @@ async def process_outbox(sessions: async_sessionmaker[AsyncSession], settings: S
                 return
             if decision != "send":
                 return
+            keyboard = payload.get("reply_markup", {}).get("inline_keyboard", [])
+            keyboard = [[button for button in buttons if not (
+                str(button.get("callback_data", "")).startswith("circles:campaign:")
+                and str(button.get("callback_data", "")).endswith(":off"))] for buttons in keyboard]
+            payload["reply_markup"] = {"inline_keyboard": [buttons for buttons in keyboard if buttons]}
         method, bot_id, chat_id = row.method, row.bot_id, row.chat_id
         created_at, due_at = row.created_at, row.due_at
         replace_card = payload.pop("_circles_replace", None)

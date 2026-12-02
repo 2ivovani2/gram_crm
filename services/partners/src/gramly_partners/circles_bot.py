@@ -127,6 +127,8 @@ async def customer(session, actor, is_test, at, ref, *, keyring, direct=False, i
     if settings is not None:
         from .interface_transport import activate
         await activate(session, settings, user, at)
+        if settings.circles_campaigns_enabled:
+            user.opted_in = True
     if at >= user.last_activity_at:
         user.last_activity_at = at
         user.delivery_blocked = False
@@ -903,6 +905,12 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
         if code in CODES and kind_code in CASH_KINDS and target.isdecimal() and 0 < int(target) <= 2**31 - 1:
             await cash_buy(session, settings, keyring, user, CODES[code], CASH_KINDS[kind_code], int(target), revision,
                            request_key=f"screen:{version}:{code}:{kind_code}:{target}:{revision}")
+    elif action == "notices" and settings.circles_campaigns_enabled:
+        send(session, keyring, user.telegram_id,
+             "<b>Уведомления включены</b>\n\n"
+             "О новых заданиях и кружках сообщаем после публикации.\n\n"
+             "Напоминания — после 30 минут бездействия, с интервалом не менее 4 часов "
+             "и не больше 4 за 24 часа.")
     elif action == "notices" and args in (["on"], ["off"]):
         user.opted_in = args == ["on"]
         user.idle_due = user.last_activity_at + timedelta(minutes=30 if settings.circles_conversion_enabled else IDLE_NOTICE_MINUTES) if user.opted_in else None
@@ -1047,7 +1055,8 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
         send(session, keyring, user.telegram_id, f"<b>Профиль</b>\n\n{remaining}",
              [[("Купить просмотры", "shop:views:0")],
               [("Мои кружки", "history:0"), ("Мои покупки", "purchases:0")],
-              [("Открытые анкеты", "reveals:0"), ("Уведомления", "notices")],
+              ([("Открытые анкеты", "reveals:0")] if settings.circles_campaigns_enabled else
+               [("Открытые анкеты", "reveals:0"), ("Уведомления", "notices")]),
               [("Правила", "rules"), ("Поддержка", "support")]])
     elif action == "profile":
         invited = await session.scalar(select(func.count()).select_from(Customer).where(
@@ -1061,7 +1070,8 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
               [("Мои кружки", "history:0"), ("Лента", "feed")],
               [("Пригласить друга", "invite"), ("Мои покупки", "purchases:0")],
               [("FAQ", "faq"), ("Правила", "rules")],
-              [("Открытые анкеты", "reveals:0"), ("Уведомления", "notices")],
+              ([("Открытые анкеты", "reveals:0")] if settings.circles_campaigns_enabled else
+               [("Открытые анкеты", "reveals:0"), ("Уведомления", "notices")]),
               [("Купить просмотры", "shop:views:0", "shop", "success")],
               [("Поддержка", "support")]])
     elif action == "invite":
@@ -1089,7 +1099,7 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
         name = escape(str(actor.get("first_name") or "")[:128])
         footer = ""
         if command == "/start" and not callback:
-            if user.opted_in:
+            if user.opted_in and not settings.circles_campaigns_enabled:
                 footer += "\n\nНапоминания включены. Настроить их можно в разделе «Профиль → Уведомления»."
             footer += f"\n\n{legal_document_links()}"
         viewing = "Первый просмотр списывает один просмотр, повторный бесплатный"

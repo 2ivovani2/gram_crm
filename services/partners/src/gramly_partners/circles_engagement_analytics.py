@@ -96,7 +96,8 @@ def recipient_counts(value):
         return counts, None
     confirmed = bool(value["status"] == "sent" and value.get("sent_at") and value.get("message_id"))
     counts["eligible"] = 1
-    counts["unknown" if value["status"] == "sent" and not confirmed else value["status"]] = 1
+    state = "queued" if value["status"] == "scheduled" else value["status"]
+    counts["unknown" if state == "sent" and not confirmed else state] = 1
     counts["clicked"] = int(bool(confirmed and value.get("clicked_at")))
     counts["unknown_clicks"] = int(bool(not confirmed and value.get("clicked_at")))
     counts["opted_out"] = int(bool(value.get("opted_out")))
@@ -350,7 +351,8 @@ def notice_report(payloads, now):
         row = groups.setdefault(campaign, {"campaign_id": campaign, "kind": recipient["kind"], **dict.fromkeys(NOTICE_FIELDS, 0)})
         row["eligible"] += 1
         confirmed = recipient["status"] == "sent" and recipient.get("sent_at") and recipient.get("message_id")
-        row["unknown" if recipient["status"] == "sent" and not confirmed else recipient["status"]] += 1
+        state = "queued" if recipient["status"] == "scheduled" else recipient["status"]
+        row["unknown" if state == "sent" and not confirmed else state] += 1
         row["clicked"] += int(bool(confirmed and recipient.get("clicked_at")))
         row["unknown_clicks"] += int(bool(not confirmed and recipient.get("clicked_at")))
         row["opted_out"] += int(bool(recipient.get("opted_out")))
