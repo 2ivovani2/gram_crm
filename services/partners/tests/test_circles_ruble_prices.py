@@ -85,7 +85,7 @@ async def test_every_payment_method_shows_fixed_discount_labels_without_changing
         for method, message in zip(("sbp", "card", "crypto", "cashcrypto", "stripe"), messages[-5:], strict=True):
             buttons = message["reply_markup"]["inline_keyboard"]
             offers = [b["text"] for row in buttons for b in row if "просмотров ·" in b["text"]]
-            assert len(offers) == (4 if method in {"cashcrypto", "stripe"} else 5)
+            assert len(offers) == (4 if method in {"card", "cashcrypto", "stripe"} else 5)
             assert sum("−20%" in text for text in offers) == 1
             assert sum("−40%" in text for text in offers) == 2
             assert any("240.00 ₽ · −20%" in text for text in offers) if method in {"sbp", "card"} else any(
@@ -93,3 +93,24 @@ async def test_every_payment_method_shows_fixed_discount_labels_without_changing
         session.info["circles_screen"] = {"settings": settings}
         assert not any("stars" in button[1] for row in circles_bot.method_rows(session, "views", 0,
             {"stars": 7, "crypto": 24, "rub": 2000}) for button in row)
+
+
+@pytest.mark.asyncio
+async def test_old_card_button_below_minimum_cannot_enqueue_invoice(app, monkeypatch):
+    from gramly_partners.circles_gateways import button, offer
+    sessions, settings, keys = context(app)
+    settings.circles_direct_sales = settings.circles_direct_checkout_enabled = True
+    settings.gateway_test = settings.telegram_test_environment = True
+    _, _, pack_id, _ = await catalog(sessions)
+    await tap(sessions, settings, keys, 301)
+    monkeypatch.setattr("gramly_partners.circles_gateways.available", lambda *args: True)
+    async with sessions() as session, session.begin():
+        (await session.get(Pack, pack_id)).rub_price_cents = 2000
+        quote = await offer(session, "views", pack_id, "card")
+        (await session.scalar(select(Customer))).screen = {"message_id": 17, "version": "old-card"}
+        callback = button("card", "views", pack_id, quote) + "~old-card"
+    await tap(sessions, settings, keys, 301, callback)
+    async with sessions() as session:
+        assert await session.scalar(select(Order.id)) is None
+        row = await session.scalar(select(Outbox).where(Outbox.method == "sendMessage").order_by(Outbox.id.desc()))
+        assert "50.00 ₽" in json.loads(keys.decrypt(row.payload_ciphertext))["text"]

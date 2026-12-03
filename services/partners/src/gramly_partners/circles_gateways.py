@@ -21,6 +21,8 @@ KINDS = {"v": "views", "r": "reveals", "c": "clip", "a": "author"}
 USD_MINIMUM_METHODS = {"stripe", "cashcrypto"}
 USD_MINIMUM_CENTS = 100
 USD_MINIMUM_NOTICE = "Для этого способа оплаты доступны тарифы от 1.00 USD. Выберите другой тариф или способ оплаты."
+CARD_MINIMUM_CENTS = 5000
+CARD_MINIMUM_NOTICE = "Для оплаты картой РФ доступны тарифы от 50.00 ₽. Выберите другой тариф или способ оплаты."
 
 
 async def offer(session, kind, ident, method):
@@ -59,6 +61,10 @@ async def buy(session, settings, keyring, user, method, kind, ident, revision, *
     quote = await offer(session, kind, ident, method)
     if not quote or ticket(quote) != revision:
         send(session, keyring, user.telegram_id, "Предложение изменилось. Выберите тариф ещё раз.",
+             [[("Выбрать способ оплаты", "shop:views:0")]])
+        return
+    if method == "card" and quote[0] < CARD_MINIMUM_CENTS:
+        send(session, keyring, user.telegram_id, CARD_MINIMUM_NOTICE,
              [[("Выбрать способ оплаты", "shop:views:0")]])
         return
     if kind in {"clip", "author"}:

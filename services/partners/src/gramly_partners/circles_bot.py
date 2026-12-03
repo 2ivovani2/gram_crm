@@ -11,8 +11,14 @@ from sqlalchemy import and_, func, or_, select
 from sqlalchemy import update as sql_update
 from sqlalchemy.dialects.postgresql import insert
 
+from .circles_gateways import (
+    CARD_MINIMUM_CENTS,
+    CARD_MINIMUM_NOTICE,
+    USD_MINIMUM_CENTS,
+    USD_MINIMUM_METHODS,
+    USD_MINIMUM_NOTICE,
+)
 from .circles_gateways import METHODS as CASH_METHODS
-from .circles_gateways import USD_MINIMUM_CENTS, USD_MINIMUM_METHODS, USD_MINIMUM_NOTICE
 from .circles_models import (
     Author,
     AuthorAccess,
@@ -199,6 +205,8 @@ async def shop(session, keyring, user, kind, page=0, note="", *, direct=False, s
     query = select(Pack, price).where(Pack.published, Pack.kind == kind, price.is_not(None))
     if method in USD_MINIMUM_METHODS:
         query = query.where(price >= USD_MINIMUM_CENTS)
+    elif method == "card":
+        query = query.where(price >= CARD_MINIMUM_CENTS)
     packs = list(await session.execute(query.order_by(Pack.units).offset(page * PAGE).limit(PAGE + 1)))
     if direct and packs:
         from .circles_analytics import stage
@@ -229,7 +237,10 @@ async def shop(session, keyring, user, kind, page=0, note="", *, direct=False, s
         ])
     listing = "\n".join(f"• <b>{label}</b>" for label in offers) if offers else "Пакеты пока не опубликованы."
     detail = ("Выберите пакет." if direct and packs else USD_MINIMUM_NOTICE
-              if method in USD_MINIMUM_METHODS and not packs else listing)
+              if method in USD_MINIMUM_METHODS and not packs else CARD_MINIMUM_NOTICE
+              if method == "card" and not packs else listing)
+    if method == "card" and packs:
+        detail += "\nОплата картой РФ — от 50.00 ₽."
     support = "\nК цене добавляется комиссия платёжного сервиса. Итог — на странице оплаты." if method in CASH_METHODS else ""
     send(session, keyring, user.telegram_id,
          f"{text}\n\nОплата через {METHODS[method][0]}.\n{detail}{support}\n{legal_document_links()}", rows)
@@ -456,6 +467,10 @@ async def show_offer(session, keyring, user, kind, ident, *, note="", page=0, st
             return
         if method in USD_MINIMUM_METHODS and quote[0] < USD_MINIMUM_CENTS:
             send(session, keyring, user.telegram_id, USD_MINIMUM_NOTICE,
+                 [[("Другой способ оплаты", f"offer:{kind}:{ident}", "shop", None)], *rows])
+            return
+        if method == "card" and quote[0] < CARD_MINIMUM_CENTS:
+            send(session, keyring, user.telegram_id, CARD_MINIMUM_NOTICE,
                  [[("Другой способ оплаты", f"offer:{kind}:{ident}", "shop", None)], *rows])
             return
         from .circles_analytics import stage
