@@ -207,6 +207,10 @@ async def shop(session, keyring, user, kind, page=0, note="", *, direct=False, s
     for pack, amount in packs[:PAGE]:
         label = f"{pack.units} {KINDS[kind]}"
         quote = f"{usd(amount)} ₽" if method in {"sbp", "card"} else price_label(amount, stars=stars)
+        discount = {(150, 24000): 20, (500, 60000): 40, (900, 108000): 40}.get(
+            (pack.units, pack.rub_price_cents)) if kind == "views" else None
+        if discount:
+            quote += f" · −{discount}%"
         offers.append(f"{label} · {quote}")
         if method in CASH_METHODS:
             from .circles_gateways import button
