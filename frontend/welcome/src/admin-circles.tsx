@@ -13,6 +13,7 @@ import "./circles-engagement.css";
 import CirclesBulkUpload from "./circles-bulk-upload";
 import {CirclesSavedFraming} from "./circles-saved-framing";
 import {CircleCrop, CircleVideoCrop, circleUploadPath} from "./circles-video-crop";
+const CirclesPromotions = React.lazy(() => import("./circles-promotions"));
 const CirclesAnalytics = React.lazy(() => import("./circles-analytics"));
 const CirclesReferrals = React.lazy(() => import("./circles-referrals"));
 const CirclesTasks = React.lazy(() => import("./circles-engagement").then(module => ({default: module.CirclesTasks})));
@@ -31,7 +32,7 @@ const ledgerReads = { refresh: "focus" } as const;
 type ItemType = "clips" | "authors" | "packs" | "tasks";
 const tabs = [
   ["Аналитика", "analytics.view"], ["Рефералы", "analytics.view"], ["Пользователи", "analytics.view"], ["Платежи", "analytics.view"],
-  ["Кружки", "content.view"], ["Тарифы", "pricing.manage"], ["Задания", "content.view"], ["Уведомления", "content.view"],
+  ["Кружки", "content.view"], ["Тарифы", "pricing.manage"], ["Задания", "content.view"], ["Уведомления", "content.view"], ["Акции", "content.view"],
 ] as const;
 const labels = {
   clips: ["Кружки", "кружок"], authors: ["Анкеты авторов", "анкету"],
@@ -605,7 +606,7 @@ function Catalogue({ kind, access, dirty, guard, author, openClips, retained = (
 export default function AdminCircles({ access, onLeaveGuard }: {
   access: TeamIdentity; onLeaveGuard?: (guard: Guard | null) => void;
 }) {
-  const available = tabs.filter(([name, permission]) => allowed(access, permission) || (["Задания","Уведомления"].includes(name) && allowed(access,"analytics.view")));
+  const available = tabs.filter(([name, permission]) => allowed(access, permission) || (["Задания","Уведомления","Акции"].includes(name) && allowed(access,"analytics.view")));
   const [selected, select] = useUrlState<string>("circles_tab", available[0]?.[0] ?? "Аналитика");
   const [catalogue, setKind] = useUrlState<"clips" | "authors" | "categories">("circles_catalogue", "clips");
   const kind = catalogue === "authors" || catalogue === "categories" ? catalogue : "clips";
@@ -629,12 +630,13 @@ export default function AdminCircles({ access, onLeaveGuard }: {
     <nav className="partners-admin-nav" aria-label="Разделы магазина">{available.map(([name]) =>
       <Button key={name} variant="ghost" aria-current={tab === name ? "page" : undefined}
         onClick={() => guard(() => updateUrl({circles_tab:name,cw_page:null}))}>{name}</Button>)}</nav>
-    {(tab === "Пользователи" || tab === "Платежи" || tab === "Аналитика" || tab === "Рефералы" || tab === "Задания" || tab === "Уведомления") && <label>Учёт
+    {(tab === "Пользователи" || tab === "Платежи" || tab === "Аналитика" || tab === "Рефералы" || tab === "Задания" || tab === "Уведомления" || tab === "Акции") && <label>Учёт
       <select value={String(isTest)} onChange={event => {
         const next = event.target.value === "true"; guard(() => setTest(next));
       }}>
         <option value="false">Реальный</option><option value="true">Тестовый</option>
       </select></label>}
+    {tab === "Акции" && <React.Suspense fallback={<Loading/>}><CirclesPromotions key={String(isTest)} isTest={isTest} writable={allowed(access,"content.edit")} canAnalytics={allowed(access,"analytics.view")} canContent={allowed(access,"content.view")} changed={setDirty} guard={guard}/></React.Suspense>}
     {tab === "Пользователи" && <Customers key={String(isTest)} isTest={isTest} canGrant={allowed(access, "access.manage")} guard={guard} changed={setDirty} />}
     {tab === "Платежи" && <React.Suspense fallback={<Loading/>}><CirclesPayments key={String(isTest)} isTest={isTest}/></React.Suspense>}
     {tab === "Аналитика" && <React.Suspense fallback={<Loading/>}><CirclesAnalytics key={String(isTest)} isTest={isTest}/></React.Suspense>}

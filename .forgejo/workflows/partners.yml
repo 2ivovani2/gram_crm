@@ -83,6 +83,10 @@ jobs:
               await connection.close()
           asyncio.run(run())
           PY
+      - name: Promotion isolated load budget
+        env:
+          PARTNERS_PROMOTION_LOAD_CHECK: "1"
+        run: python -m pytest services/partners/tests/test_circles_promotions.py -k p95_budget -q
       - run: python -m unittest discover -s ops/partners/tests -v
       - name: Verify standalone runtime image builds without publishing
         env: {DOCKER_HOST: "tcp://172.17.0.1:2377", DOCKER_BUILDKIT: "0"}

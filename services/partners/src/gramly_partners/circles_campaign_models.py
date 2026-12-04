@@ -44,12 +44,14 @@ class CampaignTemplate(Base):
 class Campaign(Base):
     __tablename__ = 'circles_campaign'
     __table_args__ = (Index('circles_campaign_ready', 'interface_bot_id', 'is_test', 'ready_at', 'id'),
+        Index('circles_campaign_promotion', 'promotion_id', text('id DESC'), postgresql_where=text('promotion_id IS NOT NULL')),
         Index('circles_campaign_news_scan', 'interface_bot_id', 'is_test', 'created_at', 'id',
               postgresql_where=text("kind IN ('task','clip') AND NOT scan_complete")),)
     id: Mapped[int] = mapped_column(BigInteger, primary_key=True)
     interface_bot_id: Mapped[int] = mapped_column(BigInteger)
     is_test: Mapped[bool]
     kind: Mapped[str] = mapped_column(String(16))
+    promotion_id: Mapped[int | None] = mapped_column(ForeignKey('circles_promotion.id'))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
     ready_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     recipient_cursor: Mapped[int] = mapped_column(BigInteger, default=0, server_default=text('0'))

@@ -66,6 +66,8 @@ def send(session, keyring, buyer, text, rows=(), *, welcome=False, direct=False,
         payload["reply_markup"] = menu(direct=direct, random_enabled=random_enabled,
             tasks_enabled=bool(settings and settings.circles_tasks_enabled),
             referrals_enabled=bool(settings and (settings.circles_referrals_enabled or settings.circles_referrals_started_at)))
+        if session.info.get("active_promotion"):
+            payload["reply_markup"]["inline_keyboard"].insert(1, markup([[("Новогодняя акция · анкета + подарок", "promotion", "purchases", "primary")]])["inline_keyboard"][0])
     else:
         payload["reply_markup"] = markup(rows, navigation=True)
     if protect:
@@ -380,11 +382,17 @@ def purchase_label(order):
 
 
 async def paid_target(session, user, kind, ident):
+    if kind == "author":
+        from .circles_promotion_models import PromotionGift
+        gift = await session.scalar(select(PromotionGift).where(PromotionGift.customer_id == user.id,
+            PromotionGift.author_id == ident, PromotionGift.purchase.is_not(None)).limit(1))
+        if gift:
+            return gift
     return await session.scalar(select(Order).where(Order.customer_id == user.id,
         Order.kind == kind, Order.target_id == ident, Order.status == "paid").limit(1))
 
 
-async def sale_offer(session, kind, ident, *, stars=False, rubles=False):
+async def sale_offer(session, kind, ident, *, stars=False, rubles=False, user=None):
     clip = await session.get(Clip, ident) if kind == "clip" else None
     if kind == "clip" and not clip:
         return None
@@ -402,8 +410,12 @@ async def sale_offer(session, kind, ident, *, stars=False, rubles=False):
              await session.scalars(query.order_by(Clip.id).limit(1001))]
     if not 0 < len(clips) <= 1000:
         return None
-    return price, {**snapshot_title(clip or author, "title" if clip else "name", "Покупка"),
-                   "author_id": author.id, "clips": clips}
+    offer = price, {**snapshot_title(clip or author, "title" if clip else "name", "Покупка"),
+                    "author_id": author.id, "clips": clips}
+    if user is not None:
+        from .circles_promotions import attach
+        return await attach(session, user, kind, offer)
+    return offer
 
 
 def offer_revision(price, purchase, *, stars=False):
@@ -436,17 +448,21 @@ async def show_offer(session, keyring, user, kind, ident, *, note="", page=0, st
             send(session, keyring, user.telegram_id, f"Контакт автора: @{escape(author.telegram_username)}", rows, protect=True)
         return
     active = await active_target(session, user, kind, ident)
+    from .circles_promotions import note as promotion_note
     product = clip or author
     title = render_text(author, "name", transform=public_copy)
     label = ("Открыть контакт автора" if access else "Купить кружок и контакт") if clip else "Открыть все кружки пользователя"
     if method is None:
         offer = active or await sale_offer(session, kind, ident, stars=bool(product.stars_price),
-                                           rubles=not product.stars_price and not product.price_cents)
+                                           rubles=not product.stars_price and not product.price_cents, user=user)
         if not offer:
             send(session, keyring, user.telegram_id, "Покупка пока недоступна.", rows)
             return
         from .circles_analytics import stage
         stage(session, user, "shop")
+        snapshot = offer.purchase if isinstance(offer, Order) else offer[1]
+        if snapshot.get("promotion"):
+            stage(session, user, "promotion_offer", promotion_id=snapshot["promotion"]["id"], author_id=ident)
         choices = method_rows(session, kind, ident, {
             "stars": product.stars_price or (active.stars_amount if active and active.provider == "telegram_stars" else None),
             "crypto": product.price_cents or (active.price_cents if active and active.provider == "crypto_pay" else None),
@@ -454,13 +470,13 @@ async def show_offer(session, keyring, user, kind, ident, *, note="", page=0, st
         if active:
             note = f"У вас уже есть счёт через {'Telegram Stars' if active.provider == 'telegram_stars' else 'кассу' if active.provider == 'hosted' else 'Crypto Pay'}."
         send(session, keyring, user.telegram_id,
-             f"<b>{title}</b>\n{label}\n{escape(note)}\n\nВыберите способ оплаты.\n{legal_document_links()}", [*choices, *rows])
+             f"<b>{title}</b>\n{label}{promotion_note(offer.purchase if isinstance(offer, Order) else offer[1])}\n{escape(note)}\n\nВыберите способ оплаты.\n{legal_document_links()}", [*choices, *rows])
         return
     if method in CASH_METHODS:
         from gramly_gateways.runtime import available
 
         from .circles_gateways import button, offer
-        quote = await offer(session, kind, ident, method)
+        quote = await offer(session, kind, ident, method, user=user)
         settings = session.info["circles_screen"]["settings"]
         if not available(settings, method) or not quote:
             send(session, keyring, user.telegram_id, "Этот способ оплаты пока недоступен.", rows)
@@ -475,9 +491,11 @@ async def show_offer(session, keyring, user, kind, ident, *, note="", page=0, st
             return
         from .circles_analytics import stage
         stage(session, user, "method", method=method)
+        if quote[2].get("promotion"):
+            stage(session, user, "promotion_method", method=method, promotion_id=quote[2]["promotion"]["id"])
         amount, currency, _ = quote
         send(session, keyring, user.telegram_id,
-             f"<b>{title}</b>\n{label} · {usd(amount)} {currency}\n\n"
+             f"<b>{title}</b>\n{label} · {usd(amount)} {currency}{promotion_note(quote[2])}\n\n"
              f"+ комиссия платёжного сервиса. Итоговая сумма — на странице оплаты.\n{legal_document_links()}",
              [[("Перейти к оплате", button(method, kind, ident, quote), METHODS[method][1], "success")],
               [("Другой способ оплаты", f"offer:{kind}:{ident}", "shop", None)], *rows])
@@ -487,14 +505,16 @@ async def show_offer(session, keyring, user, kind, ident, *, note="", page=0, st
     if not any(button[1] == f"method:{kind}:{method}:{ident}" for row in choices for button in row):
         await show_offer(session, keyring, user, kind, ident, note="Этот способ оплаты пока недоступен.")
         return
-    offer = await sale_offer(session, kind, ident, stars=stars)
+    offer = await sale_offer(session, kind, ident, stars=stars, user=user)
     if not offer:
         send(session, keyring, user.telegram_id, "Покупка пока недоступна.", rows)
         return
     price, purchase = offer
     from .circles_analytics import stage
     stage(session, user, "method", method=method)
-    detail = f"{label} · {price_label(price, stars=stars)}"
+    if purchase.get("promotion"):
+        stage(session, user, "promotion_method", method=method, promotion_id=purchase["promotion"]["id"])
+    detail = f"{label} · {price_label(price, stars=stars)}" + promotion_note(purchase)
     if stars:
         detail += "\n\nНажимая «Оплатить», вы принимаете условия покупки."
     rows.append([("Другой способ оплаты", f"offer:{kind}:{ident}", "shop", None)])
@@ -536,7 +556,7 @@ async def buy_direct(session, settings, keyring, user, kind, ident, ticket, *, r
         else:
             send(session, keyring, user.telegram_id, "Подготавливаем счёт. Ссылка появится здесь.")
         return
-    offer = await sale_offer(session, kind, ident, stars=stars)
+    offer = await sale_offer(session, kind, ident, stars=stars, user=user)
     if not offer or offer_revision(*offer, stars=stars) != ticket:
         await show_offer(session, keyring, user, kind, ident,
                          note="Предложение обновилось. Проверьте цену и состав.", method=method)
@@ -560,6 +580,8 @@ async def buy_direct(session, settings, keyring, user, kind, ident, ticket, *, r
                       expires_at=utcnow() + timedelta(seconds=settings.payment_invoice_ttl_seconds))
     session.add(order)
     await session.flush()
+    from .circles_promotions import created
+    await created(session, order)
     session.add(IdempotencyRecord(scope=scope, key=request, request_hash=ticket, response={"order_id": order.id}))
     send(session, keyring, user.telegram_id, "Подготавливаем счёт. Ссылка появится здесь.")
 
@@ -595,9 +617,11 @@ async def author_screen(session, keyring, user, author_id, *, reveal=False, page
         opened = set(await session.scalars(select(ClipAccess.clip_id).join(Clip).where(
             ClipAccess.customer_id == user.id, ClipAccess.access_kind == "permanent", Clip.author_id == author.id))) if paid else set()
         if offer := await sale_offer(session, "author", author.id, stars=bool(author.stars_price),
-                                     rubles=not author.stars_price and not author.price_cents):
+                                     rubles=not author.stars_price and not author.price_cents, user=user):
             if not paid or any(clip["id"] not in opened for clip in offer[1]["clips"]):
-                rows.append([("Открыть все кружки пользователя", f"offer:author:{author.id}", "shop", "success")])
+                from .circles_promotions import note as promotion_note
+                body += promotion_note(offer[1])
+                rows.append([("Анкета + подарок" if offer[1].get("promotion") else "Открыть все кружки пользователя", f"offer:author:{author.id}", "shop", "success")])
         if user.reveals and not access:
             rows.append([("Использовать старое раскрытие", f"reveal:{author.id}")])
         rows.append([("Кружки автора", f"more:{author.id}")])
@@ -745,6 +769,8 @@ async def list_screen(session, keyring, user, action, page):
     }[action]
     items = list(await session.scalars(query.offset(page * PAGE).limit(PAGE + 1)))
     rows, lines = [], []
+    if action == "purchases":
+        rows.append([("Подарки по акции", "gifts:0", "purchases", None)])
     for item in items[:PAGE]:
         if action == "reveals":
             rows.append([(item.name[:48], f"author:{item.id}")])
@@ -848,7 +874,7 @@ async def handle(session, settings, keyring, event, update):
         if (not state.get("message_id") or version != state.get("version")
                 or callback_message_id != state["message_id"] or in_progress):
             return
-    elif callback and not campaign_click and state.get("message_id") and action not in {"bought", "reminder", "notice", "random", "referrals", "refadmin", "cancelinvoice"}:
+    elif callback and not campaign_click and state.get("message_id") and action not in {"bought", "reminder", "notice", "random", "referrals", "refadmin", "cancelinvoice", "gift"}:
         # Old scheduled notifications could link directly to «Смотреть кружки».
         keyboard = (message or {}).get("reply_markup", {}).get("inline_keyboard")
         single_button = keyboard and len(keyboard) == 1 and len(keyboard[0]) == 1
@@ -863,13 +889,15 @@ async def handle(session, settings, keyring, event, update):
             and (not callback or message.get("video_note"))):
         return
 
-    external = campaign_click or callback and not version and raw.removeprefix("circles:").split(":", 1)[0] in {"notice", "random", "bought", "reminder", "referrals", "refadmin", "cancelinvoice"}
+    external = campaign_click or callback and not version and raw.removeprefix("circles:").split(":", 1)[0] in {"notice", "random", "bought", "reminder", "referrals", "refadmin", "cancelinvoice", "gift"}
     request = {"customer": user, "settings": settings,
                "force_send": bool(not callback and command == "/start" or external and callback_message_id != state.get("message_id"))}
     session.info["circles_screen"] = request
     if action != "claim" and user.screen.get("task_check_operation"):
         user.screen = {**user.screen, "task_check_operation": None}
     try:
+        from .circles_promotions import active as active_promotion
+        session.info["active_promotion"] = await active_promotion(session, settings) if direct else None
         await route_screen(session, settings, keyring, user, action, args, direct, interval,
                            actor, command, callback, callback_message_id, version)
         if row := request.get("row"):
@@ -965,6 +993,9 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
             await show_offer(session, keyring, user, args[0], target_id, page=page, stars=stars)
         elif len(args) == 3:
             await buy_direct(session, settings, keyring, user, args[0], target_id, args[2], request_key=version or None)
+    elif direct and action == "bought" and args and args[0].startswith("g") and len(args[0]) == 37:
+        from .circles_promotion_bot import show_gift
+        await show_gift(session, settings, keyring, user, args[0][1:], min(number(args[1]),999) if len(args)>1 else 0)
     elif direct and action == "bought" and args:
         order = await session.get(Order, args[0])
         if order and order.customer_id == user.id and order.status == "paid" and order.purchase:
@@ -1035,6 +1066,15 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
     elif action == "reminder":
         send(session, keyring, user.telegram_id, "Продолжим просмотр?",
              [[("Смотреть кружки", "next", "watch", "success")]])
+    elif action == "promotion":
+        from .circles_promotion_bot import show
+        await show(session, settings, keyring, user, value)
+    elif action == "gift" and args:
+        from .circles_promotion_bot import show_gift
+        await show_gift(session, settings, keyring, user, args[0], min(number(args[1]),999) if len(args)>1 else 0)
+    elif action == "gifts":
+        from .circles_promotion_bot import gifts
+        await gifts(session, keyring, user, value)
     elif action == "authors":
         await browse_authors(session, keyring, user, value if direct else min(value, 9_999), direct=direct, stars=stars)
     elif direct and settings.circles_tasks_enabled and action in {"tasks", "claim", "task"}:
@@ -1135,6 +1175,9 @@ async def route_screen(session, settings, keyring, user, action, args, direct, i
 
 
 async def list_bundle(session, keyring, user, order, page):
+    if str(order.id).startswith("g"):
+        from .circles_promotion_bot import show_gift
+        return await show_gift(session, session.info.get("transport_settings"), keyring, user, order.order_id, page)
     clips = order.purchase["clips"]
     rows = [[(f"Открыть кружок {page * PAGE + index + 1}", f"clip:{item['id']}")]
             for index, item in enumerate(clips[page * PAGE:(page + 1) * PAGE])]

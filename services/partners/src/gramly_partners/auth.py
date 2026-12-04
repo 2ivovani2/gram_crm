@@ -139,6 +139,10 @@ def resource_permission(path: str, method: str) -> str | None:
     resource, _, suffix = path.strip("/").partition("/")
     if resource == "circles":
         section = suffix.split("/", 1)[0]
+        if section == "promotions":
+            if method == "GET" and suffix not in {"promotions", "promotions/catalogue", "promotions/audit"}:
+                return "analytics.view"
+            return "content.view" if method == "GET" else "content.edit"
         if section == "tasks" and method == "GET" and suffix.endswith("/claims"):
             return "analytics.view"
         if section == "notifications" and method == "GET" and suffix.endswith("/recipients"):

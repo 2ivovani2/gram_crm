@@ -1061,7 +1061,9 @@ async def work(settings: Settings, *, stop: asyncio.Event | None = None) -> None
         async def domains() -> None:
             from . import buyer, buyer_notifications, circles_notices, circles_random, content
             from .circles_campaigns import PLANNING_INTERVAL_SECONDS
+            from .circles_promotions import tick as promotion_tick
             notice_due = 0.0
+            promotion_due = 0.0
             while not stop.is_set():
                 LOOP_HEARTBEAT.labels("domains").set_to_current_time()
                 worked = False
@@ -1070,6 +1072,9 @@ async def work(settings: Settings, *, stop: asyncio.Event | None = None) -> None
                     worked = await buyer.tick(sessions, settings, keyring) or worked
                     if not paused and not stop.is_set():
                         if settings.circles_enabled:
+                            if loop.time() >= promotion_due:
+                                promotion_due = loop.time() + 5
+                                worked = await promotion_tick(sessions, settings, keyring) or worked
                             if not settings.circles_campaigns_enabled or loop.time() >= notice_due:
                                 notice_due = loop.time() + PLANNING_INTERVAL_SECONDS
                                 worked = await circles_notices.tick(sessions, settings, keyring) or worked

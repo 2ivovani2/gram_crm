@@ -88,7 +88,7 @@ async def delivered(session, settings, keyring, user, clip_id, outbox_id, messag
     clip = await session.get(Clip, clip_id)
     author = await session.get(Author, clip.author_id)
     product = await sale_offer(session, "author", author.id, stars=bool(author.stars_price),
-                               rubles=not author.stars_price and not author.price_cents)
+                               rubles=not author.stars_price and not author.price_cents, user=user)
     purchased = await paid_target(session, user, "author", author.id)
     text = (f"{emoji('see')} <b>Понравилось, пупсик?</b>\nЭто был пробный кружок. "
             f"Хочешь продолжение с <b>{render_text(author, 'name', transform=public_copy)}</b>?\n\n")
@@ -102,7 +102,9 @@ async def delivered(session, settings, keyring, user, clip_id, outbox_id, messag
         if not conversion:
             text += "Комплект уже куплен и доступен в разделе «Мои покупки»."
     elif product:
-        rows.append([("Все кружки автора", f"trialbuy:{author.id}", "purchases", "success")])
+        rows.append([("Анкета + подарок" if product[1].get("promotion") else "Все кружки автора", f"trialbuy:{author.id}", "purchases", "success")])
+        from .circles_promotions import note as promotion_note
+        text += promotion_note(product[1])
         if not conversion:
             text += "Открой комплект — купленные кружки останутся доступны для повторного просмотра."
     elif not conversion:

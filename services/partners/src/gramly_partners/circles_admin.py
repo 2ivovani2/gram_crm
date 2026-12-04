@@ -27,6 +27,7 @@ from .circles_models import (
     TaskChannelClaim,
     TaskClaim,
 )
+from .circles_promotion_admin import router as promotion_router
 from .circles_text import Span, validate_text
 from .circles_ui import EMOJI, markup
 from .circles_workspace_api import router as workspace_router
@@ -37,6 +38,7 @@ from .services import mutate
 from .telegram import Telegram, TelegramError
 
 router = APIRouter(prefix="/api/admin/v1/partners/circles", tags=["circles-admin"])
+router.include_router(promotion_router)
 PAGE = 30
 Page = Annotated[int, Query(ge=1, le=2000)]
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=128)]

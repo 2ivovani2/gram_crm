@@ -19,7 +19,7 @@ type Report={source_at:string|null;collected_at:string|null;stale:boolean;since:
 const manual={refresh:"manual",retainOnAuthError:true} as const;
 const when=(value:string|null|undefined)=>value?date(value):"Ещё не проверено";
 const checkLabel=(value:string)=>({ready:"Бот — администратор",not_admin:"Нужны права администратора",unavailable:"Не удалось проверить доступ бота",unknown:"Канал не проверен"}[value]??"Канал не проверен");
-const campaignLabel=(value:string)=>({task:"Новое задание",clip:"Новые кружки",recurring:"Повторное приглашение",clips:"Новые кружки",repeat:"Повторное приглашение"}[value]??value);
+const campaignLabel=(value:string)=>({task:"Новое задание",clip:"Новые кружки",recurring:"Повторное приглашение",clips:"Новые кружки",repeat:"Повторное приглашение",promotion:"Новогодняя акция"}[value]??value);
 
 function EngagementReport({kind,isTest}:{kind:"tasks"|"notifications";isTest:boolean}){
   const query=useWorkspaceQuery();

@@ -25,7 +25,7 @@ CARD_MINIMUM_CENTS = 5000
 CARD_MINIMUM_NOTICE = "Для оплаты картой РФ доступны тарифы от 50.00 ₽. Выберите другой тариф или способ оплаты."
 
 
-async def offer(session, kind, ident, method):
+async def offer(session, kind, ident, method, *, user=None):
     from .circles_bot import sale_offer
     rubles = method in {"sbp", "card"}
     currency = "RUB" if rubles else "USD"
@@ -35,7 +35,7 @@ async def offer(session, kind, ident, method):
             return None
         amount = pack.rub_price_cents if rubles else pack.price_cents
         return (amount, currency, {"kind": kind, "units": pack.units}) if amount else None
-    result = await sale_offer(session, kind, ident, rubles=rubles)
+    result = await sale_offer(session, kind, ident, rubles=rubles, user=user)
     return (result[0], currency, result[1]) if result else None
 
 
@@ -58,7 +58,7 @@ async def buy(session, settings, keyring, user, method, kind, ident, revision, *
             or settings.gateway_test != settings.telegram_test_environment):
         send(session, keyring, user.telegram_id, "Этот способ оплаты пока недоступен.")
         return
-    quote = await offer(session, kind, ident, method)
+    quote = await offer(session, kind, ident, method, user=user)
     if not quote or ticket(quote) != revision:
         send(session, keyring, user.telegram_id, "Предложение изменилось. Выберите тариф ещё раз.",
              [[("Выбрать способ оплаты", "shop:views:0")]])
@@ -118,6 +118,8 @@ async def buy(session, settings, keyring, user, method, kind, ident, revision, *
         expires_at=utcnow() + timedelta(seconds=settings.payment_invoice_ttl_seconds))
     session.add(order)
     await session.flush()
+    from .circles_promotions import created
+    await created(session, order)
     await checkout_intent(session, GatewayCheckout, key=key,
         target_kind="circles", target_id=order.id, payer_id=user.id, method=method, amount=amount,
         currency=currency, is_test=user.is_test, snapshot={"kind": kind, "target": ident, "quote": purchase},
@@ -127,6 +129,7 @@ async def buy(session, settings, keyring, user, method, kind, ident, revision, *
 
 async def notify(session, settings, keyring, row, event):
     from .circles_analytics_models import AnalyticsFinanceChange
+    from .circles_promotions import note as promotion_note
     if event == "observed":
         session.add(AnalyticsFinanceChange(kind="order", source=row.target_id))
         return
@@ -147,7 +150,7 @@ async def notify(session, settings, keyring, row, event):
                  else "Итоговую сумму с комиссией покажет платёжный сервис.")
         enqueue(session, keyring, None, user.telegram_id, "sendMessage", {"chat_id": user.telegram_id,
             **invoice_message(order.id, row.invoice_url,
-                f"Тариф: <b>{row.amount // 100}.{row.amount % 100:02d} {row.currency}</b>.\n{total}")})
+                f"Тариф: <b>{row.amount // 100}.{row.amount % 100:02d} {row.currency}</b>.\n{total}" + promotion_note(order.purchase))})
     else:
         order.status = "review" if event == "review" else "expired" if event == "expired" else "cancelled"
         if not order.cancelled_at:

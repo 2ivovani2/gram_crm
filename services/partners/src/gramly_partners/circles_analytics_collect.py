@@ -158,6 +158,8 @@ async def roll_events(session, now):
         await session.execute(insert(AnalyticsOpenDay).values(list(openings.values())).on_conflict_do_nothing())
     from .circles_engagement_analytics import record_events
     await record_events(session, rows, now)
+    from .circles_promotions import behavior
+    await behavior(session, rows)
     await session.execute(update(AnalyticsEvent).where(AnalyticsEvent.id.in_([row.id for row in rows]))
         .values(processed_at=now), execution_options={"synchronize_session": "fetch"})
     from .circles_workspace import dirty
@@ -181,6 +183,13 @@ async def financial_fact(session, kind, source):
                 if order:
                     customers.add(order.customer_id)
                     dates.update((order.is_test, at.astimezone(MOSCOW).date()) for at in (order.created_at, order.paid_at) if at)
+                    promotion = (order.purchase or {}).get("promotion")
+                    if promotion:
+                        from .circles_promotions import record
+                        fields = {k:v for k,v in entry.metrics.items() if k in {
+                            "commission_micro", "gramly_micro", "merchant_fee_micro", "fees_unknown", "valuations", "refund_micro"}}
+                        if fields:
+                            await record(session, promotion["id"], f"referral:{entry.id}", fields, at=entry.at)
             await dirty(session, customers, dates)
         return
     if kind == "order":
@@ -653,6 +662,11 @@ async def collect(sessions, client, settings, *, now=None):
                     engagement_count = await collect_pending(lock_session, settings, now, state)
                 if engagement_count is None or engagement_count < 500:
                     break
+            from .circles_promotions import collect as collect_promotions
+            if monotonic() - started < 20:
+                async with lock_session.begin():
+                    await limits(lock_session)
+                    await collect_promotions(lock_session, now)
             for realm in (False, True):
                 if realm == (settings.payment_environment == "test") and monotonic() - started < 20:
                     from .circles_workspace import collect_slices

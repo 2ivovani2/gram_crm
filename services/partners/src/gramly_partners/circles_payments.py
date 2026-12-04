@@ -67,6 +67,8 @@ async def settle(session, keyring, raw: dict, *, is_test: bool, settings=None) -
 
 
 async def fulfill(session, keyring, user, order, paid, provider_invoice_id, *, settings=None):
+    from .circles_promotions import promised
+    gift_promised = await promised(session, user, order, settings, paid_at=paid)
     if settings is not None:
         from .circles_referrals import obligation
         await obligation(session, settings, user, order, paid)
@@ -81,6 +83,8 @@ async def fulfill(session, keyring, user, order, paid, provider_invoice_id, *, s
         author_id = order.purchase.get("author_id")
         author = await session.get(Author, author_id) if type(author_id) is int else None
         message = "Покупка доступна в истории."
+        if gift_promised:
+            message += "\n🎁 Подбираем вашу случайную анкету в подарок. Она тоже останется в «Моих покупках»."
         if author and author.resale_allowed and author.telegram_username:
             message += f"\nКонтакт автора: @{escape(author.telegram_username)}"
         receipt.update(payment_message("Оплата подтверждена", message, icon="tasks"), protect_content=True,
@@ -101,6 +105,7 @@ async def fulfill(session, keyring, user, order, paid, provider_invoice_id, *, s
 
 def show_invoice(session, keyring, user, order, raw):
     url = raw.get("bot_invoice_url")
+    from .circles_promotions import note as promotion_note
     parsed = urlsplit(url) if isinstance(url, str) else None
     if not parsed or parsed.scheme != "https" or parsed.netloc != "t.me" or not parsed.path.strip("/"):
         raise CryptoPayError("crypto_pay_invoice_url_invalid", ambiguous=True)
@@ -108,7 +113,7 @@ def show_invoice(session, keyring, user, order, raw):
         settings = session.info.get("transport_settings")
         sender = order.interface_bot_id or (settings.legacy_interface_bot_id if settings else None)
         enqueue(session, keyring, None, user.telegram_id, "sendMessage", {
-            "chat_id": user.telegram_id, **invoice_message(order.id, url, f"К оплате: <b>{usd(order.price_cents)} USD</b>."),
+            "chat_id": user.telegram_id, **invoice_message(order.id, url, f"К оплате: <b>{usd(order.price_cents)} USD</b>." + promotion_note(order.purchase)),
         }, interface_bot_id=sender)
     order.invoice_url = url
 
@@ -276,7 +281,7 @@ async def stars_quote_current(session, order):
         pack = await session.get(Pack, order.pack_id)
         return bool(pack and pack.published and pack.units == order.units and pack.kind == order.kind
                     and pack.stars_price == order.stars_amount)
-    return await sale_offer(session, order.kind, order.target_id, stars=True) == (order.stars_amount, order.purchase)
+    return await sale_offer(session, order.kind, order.target_id, stars=True) == (order.stars_amount, {k:v for k,v in order.purchase.items() if k != "promotion"})
 
 
 async def process_stars_update(session, settings, keyring, update, *, bot_id, ingress_is_test):

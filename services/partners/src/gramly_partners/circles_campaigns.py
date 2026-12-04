@@ -165,6 +165,9 @@ async def available(session, settings, user, recipient=None):
         if (campaign is None or campaign.interface_bot_id != settings.interface_bot_id or campaign.is_test != user.is_test
                 or campaign.kind in {'task', 'clip'} and campaign.created_at < utcnow()-timedelta(hours=24)):
             return False
+        if campaign.kind == 'promotion':
+            from .circles_promotion_campaign import available as promotion_available
+            return await promotion_available(session, settings, user, campaign)
         if recipient.target.startswith('task:'):
             return await task_target(session, user, [int(recipient.target.split(':')[1])]) == recipient.target
         if recipient.target.startswith('author:'):
@@ -219,7 +222,7 @@ def recurring_attempts(customer_id, now):
 
 
 async def enqueue_notice(session, settings, keyring, user, recipient, template, kind):
-    button = 'Получить просмотры' if recipient.target.startswith('task:') else 'Выбрать просмотры' if recipient.target.startswith('shop:') else 'Смотреть кружки'
+    button = 'Выбрать анкету + подарок' if kind == 'promotion' else 'Получить просмотры' if recipient.target.startswith('task:') else 'Выбрать просмотры' if recipient.target.startswith('shop:') else 'Смотреть кружки'
     row = Outbox(chat_id=user.telegram_id, interface_bot_id=settings.interface_bot_id,
         method='sendMessage', circles_notice=True, payload_ciphertext=keyring.encrypt(json.dumps({
             'chat_id': user.telegram_id, 'text': render_text(template, 'message'), 'parse_mode': 'HTML',
@@ -238,7 +241,7 @@ async def preempt_recurring(session, settings, keyring, customer_ids=None):
     realm = settings.payment_environment == 'test'
     query = select(CampaignRecipient).join(Campaign).where(
         CampaignRecipient.interface_bot_id == settings.interface_bot_id, CampaignRecipient.is_test == realm,
-        CampaignRecipient.status == 'queued', Campaign.kind == 'recurring')
+        CampaignRecipient.status == 'queued', Campaign.kind.in_(('recurring', 'promotion')))
     if customer_ids is not None:
         query = query.where(CampaignRecipient.customer_id.in_(customer_ids))
     candidates = list(await session.scalars(query.order_by(CampaignRecipient.id).limit(20)
@@ -406,6 +409,9 @@ async def tick(sessions, settings, keyring):
                 return True
             if waiting_count >= 200:
                 return False
+            from .circles_promotion_campaign import tick as promotion_tick
+            if await promotion_tick(session, settings, keyring, waiting_count, now):
+                return True
             realm = settings.payment_environment == 'test'
             recent_query = recurring_attempts(Customer.id, now).correlate(Customer)
             previous_query = select(CampaignRecipient).where(CampaignRecipient.customer_id == Customer.id,
@@ -490,27 +496,34 @@ async def reserve(session, settings, row, metadata):
         changed(session, recipient, 'cancelled')
         return 'cancel'
     campaign = await session.get(Campaign, recipient.campaign_id)
-    if not getattr(policy, {'task': 'new_tasks', 'clip': 'new_clips', 'recurring': 'recurring'}[campaign.kind]):
+    if campaign.kind != 'promotion' and not getattr(policy, {'task': 'new_tasks', 'clip': 'new_clips', 'recurring': 'recurring'}[campaign.kind]):
         recipient.status = 'cancelled'
         changed(session, recipient, 'cancelled')
         return 'cancel'
     now = utcnow()
-    recent = list(await session.scalars(recurring_attempts(user.id, now))) if campaign.kind == 'recurring' else []
+    recurring = campaign.kind in {'recurring', 'promotion'}
+    recent = list(await session.scalars(recurring_attempts(user.id, now))) if recurring else []
     due = max(now, policy.next_attempt_at or now)
-    if campaign.kind == 'recurring':
+    if recurring:
         due = max(due, user.last_activity_at + IDLE,
                   (recent[0] + INTERVAL) if recent else now,
                   (recent[-1] + timedelta(hours=24)) if len(recent) >= MAX_PER_DAY else now)
+    if campaign.kind == 'promotion':
+        from .circles_promotion_campaign import INTERVAL as PROMOTION_INTERVAL
+        from .circles_promotion_campaign import latest_attempt
+        last = await latest_attempt(session, campaign, user)
+        if last:
+            due = max(due, last + PROMOTION_INTERVAL)
     if due > now:
         row.status, row.lease_until, row.lease_token = 'pending', None, None
         row.due_at = due
         row.attempts = max(0, row.attempts - 1)
         return 'defer'
     policy.next_attempt_at = now + timedelta(seconds=1)
-    if campaign.kind == 'recurring':
+    if recurring:
         user.marketing_reserved_at = now
     recipient.status, recipient.attempted_at = 'sending', now
-    session.add(CampaignAttempt(recipient_id=recipient.id, customer_id=user.id, at=now, is_recurring=campaign.kind == 'recurring'))
+    session.add(CampaignAttempt(recipient_id=recipient.id, customer_id=user.id, at=now, is_recurring=recurring))
     changed(session, recipient, 'attempt')
     return 'send'
 

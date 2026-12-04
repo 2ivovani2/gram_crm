@@ -330,6 +330,7 @@ from . import (  # noqa: E402,F401
     circles_analytics_models,
     circles_campaign_models,
     circles_models,
+    circles_promotion_models,
     circles_referral_models,
     content_models,
     maintenance,

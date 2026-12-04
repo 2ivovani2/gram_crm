@@ -27,7 +27,7 @@ BOOT = uuid4().hex
 BOOT_AT = utcnow()
 KINDS = frozenset({"new", "active", "view", "open", "trial", "trial_exhausted", "delivery", "like", "dislike",
                    "trial_policy", "conversion_v2", "trial_delivery", "trial_offer", "trial_cta", "trial_views_cta", "trial_like", "trial_dislike", "blocked",
-                   "shop", "method", "support", "author", "empty", "random_confirm", "spin", "random_delivery", "task_open", "task_check", "task_complete", "task_error", "notice_click", "notice_optout"})
+                   "shop", "method", "support", "author", "empty", "random_confirm", "spin", "random_delivery", "task_open", "task_check", "task_complete", "task_error", "notice_click", "notice_optout", "promotion_open", "promotion_offer", "promotion_method"})
 queue = deque()
 size = 0
 omitted = 0
@@ -36,7 +36,7 @@ omitted = 0
 def stage(session, user, kind, *, key=None, at=None, **data):
     if not session.info.get("circles_analytics_enabled") or kind not in KINDS:
         return
-    data = {k: v for k, v in data.items() if k in {"clip_id", "author_id", "category", "method", "task_id", "campaign_recipient_id"}}
+    data = {k: v for k, v in data.items() if k in {"clip_id", "author_id", "category", "method", "task_id", "campaign_recipient_id", "promotion_id"}}
     source = key or session.info.get("circles_analytics_source") or uuid4().hex
     row = {"id": hashlib.sha256(f"{source}:{kind}:{data}".encode()).hexdigest(),
            "at": at or utcnow(), "customer_id": user.id, "is_test": user.is_test, "kind": kind, "data": data}

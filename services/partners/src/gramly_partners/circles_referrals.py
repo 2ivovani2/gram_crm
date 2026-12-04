@@ -113,6 +113,8 @@ async def obligation(session, settings, user, order, paid_at):
 
 
 async def refund(session, order_id, *, cumulative_amount=None):
+    from .circles_promotions import refund as promotion_refund
+    await promotion_refund(session, order_id)
     sale = await session.get(ReferralSale, order_id, with_for_update=True)
     if sale:
         amount = sale.base_amount if cumulative_amount is None else cumulative_amount
