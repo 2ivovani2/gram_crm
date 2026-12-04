@@ -152,7 +152,7 @@ jobs:
           import { spawnSync } from 'node:child_process';
           import { writeFileSync } from 'node:fs';
           const [output, ...specs] = process.argv.slice(2);
-          // These eight direct source imports and one StrictMode fixture require dev.
+          // Direct source imports and the StrictMode fixture require the development server.
           const titles = [
             'CSRF rejection rotated: bounded retry preserves the operation',
             'CSRF rejection unchanged: bounded retry preserves the operation',
@@ -163,6 +163,7 @@ jobs:
             'removing the last legacy photo keeps its caption and emoji as editable text',
             'bulk model preserves independent fields, validates order, protects emoji fallback and assigns consecutive sort',
             'restored uncertain save keeps frozen body, rejects corrupted partial payload and duplicate keys',
+            'crop geometry keeps a square inside content after every rotation, with automatic 5% downward offset',
           ];
           const grep = '(?:' + titles.join('|') + ')$';
           const list = (...filter) => {

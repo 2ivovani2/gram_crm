@@ -533,8 +533,8 @@ test("admin creates a draft with opaque media ID and publishes with revision", a
   await expect(page.getByText("Опубликован · порядок 0",{exact:true})).toBeVisible();
 });
 
-test("Кружочки replaces the partner tools and lets operators configure reactivation", async ({ page }) => {
-  let notice = {enabled: false, interval_hours: 4, message: "В «Кружочках» тебя ждут анкеты и видео 👀"};
+test("Кружочки replaces the partner tools and lets operators configure notification templates", async ({ page }) => {
+  let notice = {id:1,kind:"recurring",enabled: true, message: "В «Кружочках» тебя ждут анкеты и видео 👀"};
   await page.setViewportSize({ width: 390, height: 820 });
   await page.route("**/api/admin/v1/**", async route => {
     const request = route.request();
@@ -548,11 +548,13 @@ test("Кружочки replaces the partner tools and lets operators configure r
     if (path === "/circles/emoji") {
       return route.fulfill({json: [{role: "notice", id: "5458603043203327669", fallback: "🔔"}]});
     }
-    if (path === "/circles/notifications") {
+    if(path === "/circles/notifications/policy")return route.fulfill({json:{enabled:true,new_tasks:true,new_clips:true,recurring:true,runtime_enabled:true}});
+    if(path === "/circles/notifications/templates")return route.fulfill({json:[notice]});
+    if (path === "/circles/notifications/templates/1") {
       if (request.method() === "PUT") {
         expect(request.headers()["x-gramly-admin-request"]).toBe("1");
         expect(request.headers()["idempotency-key"]).toBeTruthy();
-        notice = request.postDataJSON();
+        notice = {...notice,...request.postDataJSON()};
       }
       return route.fulfill({json: notice});
     }
@@ -563,8 +565,9 @@ test("Кружочки replaces the partner tools and lets operators configure r
   const nav = page.getByRole("navigation", {name: "Разделы магазина"});
   await expect(nav.getByRole("button", {name: "Покупки"})).toHaveCount(0);
   await nav.getByRole("button", {name: "Уведомления", exact: true}).click();
-  await page.getByLabel("Включить рассылку неактивным").check();
-  await page.getByLabel("Расписание по Москве").selectOption("3");
+  await expect(page.getByLabel("Включить рассылку неактивным")).toHaveCount(0);
+  await expect(page.getByLabel("Расписание по Москве")).toHaveCount(0);
+  await page.getByRole("button", {name:"Шаблоны",exact:true}).click();
   const message = page.getByLabel("Текст уведомления", {exact: true});
   await message.fill("😀 Анкеты\n");
   await message.evaluate(input => input.setSelectionRange(3, 9));
@@ -573,11 +576,11 @@ test("Кружочки replaces the partner tools and lets operators configure r
   await page.getByRole("button", {name: "Премиум-эмодзи", exact: true}).click();
   await page.getByRole("button", {name: "Уведомление", exact: true}).click();
   await expect(page.locator(".circles-rich-preview strong")).toHaveText("Анкеты");
-  const saved = page.waitForResponse(response => response.url().endsWith("/circles/notifications") &&
+  const saved = page.waitForResponse(response => response.url().endsWith("/circles/notifications/templates/1") &&
     response.request().method() === "PUT");
-  await page.getByRole("button", {name: "Сохранить", exact: true}).click();
+  await page.getByRole("button", {name: "Сохранить шаблон", exact: true}).click();
   await saved;
-  expect(notice).toEqual({enabled: true, interval_hours: 3, message: "😀 Анкеты\n🔔", rich_text: {message: [
+  expect(notice).toMatchObject({enabled: true, message: "😀 Анкеты\n🔔", rich_text: {message: [
     {type: "bold", offset: 3, length: 6},
     {type: "custom_emoji", offset: 10, length: 2, custom_emoji_id: "5458603043203327669"},
   ]}});
@@ -729,7 +732,7 @@ test("Кружочки keeps the author form across a permission denial and reau
   await catalogue.getByRole("button", {name: "Анкеты авторов"}).click();
   await page.reload();
   await expect(catalogue.getByRole("button", {name: "Анкеты авторов"})).toHaveAttribute("aria-pressed", "true");
-  await nav.getByRole("button", {name: "Покупки", exact: true}).click();
+  await nav.getByRole("button", {name: "Платежи", exact: true}).click();
   await page.goBack();
   await expect(catalogue.getByRole("button", {name: "Анкеты авторов"})).toHaveAttribute("aria-pressed", "true");
   const sessionsBeforeEditor = sessions;
@@ -770,7 +773,9 @@ test("Кружочки loads a linked emoji pack and saves its Telegram ID", asy
     if (path.includes("/editor/emoji/")) return route.fulfill({contentType:"image/png",
       body:Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO/a5z8AAAAASUVORK5CYII=","base64")});
     if (path.endsWith("/circles/emoji")) return route.fulfill({json:[]});
-    if (path.endsWith("/circles/notifications")) {
+    if(path.endsWith("/circles/notifications/policy"))return route.fulfill({json:{enabled:true,new_tasks:true,new_clips:true,recurring:true,runtime_enabled:true}});
+    if(path.endsWith("/circles/notifications/templates"))return route.fulfill({json:[{id:1,kind:"task",enabled:true,message:"Текст",rich_text:{message:[]}}]});
+    if (path.endsWith("/circles/notifications/templates/1")) {
       if (req.method()==="PUT") saved=req.postDataJSON();
       return route.fulfill({json:saved??{enabled:false,interval_hours:4,message:"Текст"}});
     }
@@ -779,13 +784,14 @@ test("Кружочки loads a linked emoji pack and saves its Telegram ID", asy
   await page.goto(`${origin}/admin.html`);
   await page.getByRole("navigation",{name:"Разделы администрирования"}).getByRole("button",{name:/^Кружочки/}).click();
   await page.getByRole("navigation",{name:"Разделы магазина"}).getByRole("button",{name:"Уведомления",exact:true}).click();
+  await page.getByRole("button",{name:"Шаблоны",exact:true}).click();
   await page.getByRole("button",{name:"Премиум-эмодзи",exact:true}).click();
   await page.getByLabel("Ссылка на набор эмодзи").fill("https://t.me/addemoji/NewsEmoji");
   await page.getByRole("button",{name:"Загрузить набор",exact:true}).click();
   await expect(page.getByText("Новостной набор",{exact:true})).toBeVisible();
   await expect(page.getByRole("group",{name:"Премиум-эмодзи"}).getByRole("img",{name:"😀"}).first()).toBeVisible();
   await page.getByRole("button",{name:"😀",exact:true}).click();
-  await page.getByRole("button",{name:"Сохранить",exact:true}).click();
+  await page.getByRole("button",{name:"Сохранить шаблон",exact:true}).click();
   await expect.poll(()=>saved?.rich_text.message[0]?.custom_emoji_id).toBe("123456789");
 });
 
