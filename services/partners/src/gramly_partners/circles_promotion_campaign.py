@@ -77,7 +77,7 @@ async def tick(session, settings, keyring, waiting_count, now):
         previous=await session.scalar(select(CampaignRecipient.template_id).where(
             CampaignRecipient.customer_id == user.id,CampaignRecipient.attempted_at.is_not(None))
             .order_by(CampaignRecipient.attempted_at.desc()).limit(1))
-        template=next((t for t in templates if t.id != previous),templates[0])
+        template=next((t for t in templates if t.id > (previous or 0)),templates[0])
         recipient=CampaignRecipient(campaign_id=campaign.id,customer_id=user.id,
             interface_bot_id=settings.interface_bot_id,is_test=promo.is_test,template_id=template.id,
             target="promotion",created_at=now,status="queued")

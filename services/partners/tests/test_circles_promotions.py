@@ -166,6 +166,24 @@ async def test_promotion_attempts_obey_actual_12_hours_and_purchase_suppression(
         assert await circles_campaigns.reserve(session,settings,out,{'recipient_id':recipient.id})=='cancel'
 
 
+async def test_promotion_rotates_all_four_templates_before_repeating(app):
+    from gramly_partners.circles_promotion_campaign import tick
+    sessions,settings,keys,_,_=await setup(app)
+    now=utcnow()
+    chosen=[]
+    async with sessions() as session:
+        expected=list((await session.scalar(select(Promotion))).template_ids)
+    for _ in range(5):
+        async with sessions() as session,session.begin():
+            assert await tick(session,settings,keys,0,now)
+            recipient=await session.scalar(select(CampaignRecipient).order_by(CampaignRecipient.id.desc()).limit(1))
+            chosen.append(recipient.template_id)
+            recipient.status,recipient.attempted_at='sent',now
+            (await session.get(Outbox,recipient.outbox_id)).status='sent'
+        now+=timedelta(hours=13)
+    assert chosen==expected+[expected[0]]
+
+
 async def test_admin_contract_real_permission_routes_and_versions(app,client):
     from gramly_partners.auth import resource_permission
     from gramly_partners.circles_admin import router
