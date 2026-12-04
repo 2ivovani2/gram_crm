@@ -10,6 +10,8 @@ dependencies = [
   "gramly-gateways==0.1.0",
   "alembic>=1.14,<2", "asyncpg>=0.30,<1", "boto3>=1.40,<2",
   "cryptography>=50.0.2,<51", "fastapi>=0.115,<1", "httpx>=0.28,<1",
+  # FastAPI still calls the pre-1.46 positional logs API.
+  "opentelemetry-api>=1.44,<1.46",
   "prometheus-client>=0.21,<1", "pydantic-settings>=2.7,<3",
   "python-multipart>=0.0.20,<1", "sqlalchemy[asyncio]>=2.0.36,<2.1",
   "uvicorn[standard]>=0.34,<1",
