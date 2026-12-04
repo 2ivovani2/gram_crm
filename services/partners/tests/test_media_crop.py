@@ -94,3 +94,26 @@ async def test_manual_selection_rotates_with_the_image(tmp_path, rotation, x, y)
     frame=subprocess.check_output(['ffmpeg','-v','error','-i',str(output),'-frames:v','1',
                                    '-f','rawvideo','-pix_fmt','rgb24','-'])
     assert all(r>200 and g<40 and b<40 for r,g,b in zip(frame[::3],frame[1::3],frame[2::3],strict=True))
+
+
+async def test_probe_uses_portable_side_data_section(monkeypatch):
+    async def probe(program,*args,**kwargs):
+        entries=args[args.index('-show_entries')+1]
+        assert ':stream_side_data_list' in entries and 'stream_side_data=' not in entries
+        return 0,json.dumps({'streams':[{'codec_type':'video','width':80,'height':160,
+            'side_data_list':[{'rotation':90}]}],'format':{'duration':'1'}}).encode()
+    monkeypatch.setattr(media,'media_process',probe)
+    video,_,_=await media.video_info('synthetic-only.mp4')
+    assert video['side_data_list'][0]['rotation']==90
+
+
+async def test_native_rotation_is_retained_and_letterbox_bounds_follow_display(tmp_path):
+    source,rotated=tmp_path/'base.mp4',tmp_path/'native-rotation.mp4'
+    subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=red:s=80x120:r=4:d=2,pad=160:160:40:20:black',
+        '-c:v','libx264','-pix_fmt','yuv420p',str(source)],check=True,capture_output=True)
+    subprocess.run(['ffmpeg','-v','error','-i',str(source),'-c','copy','-metadata:s:v:0','rotate=90',str(rotated)],
+                   check=True,capture_output=True)
+    video,_,_=await media.video_info(str(rotated))
+    assert abs(video['side_data_list'][0]['rotation'])==90
+    bounds=await media.content_bounds(str(rotated))
+    assert bounds=={'x':.125,'y':.25,'width':.75,'height':.5}
