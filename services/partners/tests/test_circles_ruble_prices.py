@@ -114,3 +114,59 @@ async def test_old_card_button_below_minimum_cannot_enqueue_invoice(app, monkeyp
         assert await session.scalar(select(Order.id)) is None
         row = await session.scalar(select(Outbox).where(Outbox.method == "sendMessage").order_by(Outbox.id.desc()))
         assert "50.00 ₽" in json.loads(keys.decrypt(row.payload_ciphertext))["text"]
+
+
+@pytest.mark.asyncio
+async def test_author_reduction_updates_promotion_and_preserves_invoices_and_other_prices(app, client):
+    from test_circles_promotions import PREFIX, setup
+    from test_team import admin_headers
+
+    from gramly_partners.circles_admin import router
+
+    app.include_router(router)
+    sessions, settings, keys, author_id, _ = await setup(app)
+    mapping = {50000: 40000, 70000: 55000}
+    async with sessions() as session, session.begin():
+        authors = list(await session.scalars(select(Author).order_by(Author.id)))
+        authors[1].rub_price_cents = 70000
+        for author in authors:
+            author.stars_price = 13
+        user = await session.scalar(select(Customer))
+        order = Order(customer_id=user.id, kind="author", target_id=author_id, units=1,
+            purchase={"title": "Existing invoice", "promotion": {"version": 1}}, provider="hosted",
+            gateway_amount=50000, gateway_currency="RUB", gateway_method="sbp", is_test=False,
+            status="pending", expires_at=utcnow()+timedelta(hours=1))
+        session.add(order)
+        await session.flush()
+        preview = await prices.update_author_prices(session, mapping, RATES)
+        assert authors[0].rub_price_cents == 50000
+        with pytest.raises(RuntimeError, match="CatalogueChangedSincePreview"):
+            await prices.update_author_prices(session, mapping, RATES, apply=True, expected=[])
+        await prices.update_author_prices(session, mapping, RATES, apply=True, expected=preview["before"])
+        assert [(a.rub_price_cents, a.price_cents, a.stars_price) for a in authors] == [
+            (40000, prices.usd_cents(40000, RATES), 13),
+            (55000, prices.usd_cents(55000, RATES), 13), (74500, 900, 13)]
+        for a in authors[:2]:
+            assert (await circles_bot.sale_offer(session, "author", a.id, rubles=True, user=user))[0] == a.rub_price_cents
+            assert (await circles_bot.sale_offer(session, "author", a.id, user=user))[0] == a.price_cents
+        assert order.gateway_amount == 50000 and order.status == "pending"
+        assert order.purchase == {"title": "Existing invoice", "promotion": {"version": 1}}
+        assert len((await prices.update_author_prices(session, mapping, RATES))["before"]) == 0
+        assert await session.scalar(select(Pack.id)) is not None
+    response = await client.get(PREFIX+"/catalogue", headers=admin_headers())
+    assert response.status_code == 200
+    assert {a["rub_price_cents"] for a in response.json()["items"]} == {40000, 55000, 74500}
+    await tap(sessions, settings, keys, 301, "promotion:0")
+    async with sessions() as session:
+        row = await session.scalar(select(Outbox).where(Outbox.method=="sendMessage").order_by(Outbox.id.desc()))
+        message = json.loads(keys.decrypt(row.payload_ciphertext))
+        buttons = [b["text"] for group in message["reply_markup"]["inline_keyboard"] for b in group]
+        for price in ("400.00 ₽", "550.00 ₽", "745.00 ₽"):
+            assert any(price in button for button in buttons)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("mapping", [{}, {50000: 0}, {50000: 60000}, {50000: 400.0}])
+async def test_author_reduction_rejects_invalid_mapping_before_sql(mapping):
+    with pytest.raises(ValueError, match="InvalidAuthorPriceReduction"):
+        await prices.update_author_prices(None, mapping, RATES)

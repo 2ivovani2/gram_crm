@@ -15,6 +15,42 @@ def usd_cents(rub_cents, rates):
     return int((Decimal(rub_cents) * usd / rub).quantize(Decimal(1), rounding=ROUND_HALF_UP))
 
 
+async def update_author_prices(session, mapping, rates, *, apply=False, expected=None):
+    if not mapping or any(type(old) is not int or type(new) is not int or
+                          not 0 < new < old for old, new in mapping.items()):
+        raise ValueError("InvalidAuthorPriceReduction")
+    await session.execute(text("SET LOCAL lock_timeout='50ms'"))
+    await session.execute(text("SET LOCAL statement_timeout='500ms'"))
+    query = select(Author.id, Author.price_cents, Author.rub_price_cents, Author.stars_price).where(
+        Author.rub_price_cents.in_(mapping)).order_by(Author.id).limit(1001)
+    before = [dict(row._mapping) for row in await session.execute(
+        query.with_for_update() if apply else query)]
+    if len(before) == 1001:
+        raise RuntimeError("CatalogueExceedsBoundedPriceUpdate")
+    changes = [{"old_rub_price_cents": old, "rub_price_cents": new,
+                "price_cents": usd_cents(new, rates),
+                "count": sum(row["rub_price_cents"] == old for row in before)}
+               for old, new in mapping.items()]
+    if any(change["price_cents"] <= 0 for change in changes):
+        raise ValueError("InvalidAuthorUsdPrice")
+    if apply:
+        if expected is None or before != expected:
+            raise RuntimeError("CatalogueChangedSincePreview")
+        for change in changes:
+            ids = [row["id"] for row in before if row["rub_price_cents"] == change["old_rub_price_cents"]]
+            if ids:
+                result = await session.execute(update(Author).where(Author.id.in_(ids)).values(
+                    rub_price_cents=change["rub_price_cents"], price_cents=change["price_cents"]))
+                if result.rowcount != len(ids):
+                    raise RuntimeError("AuthorPriceUpdateIncomplete")
+        session.add(AdminAudit(actor="codex:explicit-owner-request", action="UPDATE circles author prices",
+            resource="circles:authors", reason="Owner-approved author price reduction; USD via CryptoPay cross-rates; "
+            "existing invoices, Stars and promotion obligations unchanged", result="success"))
+        await session.flush()
+    return {"before": before, "changes": changes, "applied": apply,
+            "existing_invoices_changed": False, "stars_prices_changed": False}
+
+
 async def update_prices(session, rates, *, apply=False, expected=None):
     await session.execute(text("SET LOCAL lock_timeout='50ms'"))
     await session.execute(text("SET LOCAL statement_timeout='500ms'"))
