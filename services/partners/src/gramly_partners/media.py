@@ -24,6 +24,7 @@ from fastapi.responses import Response, StreamingResponse
 from starlette.background import BackgroundTask
 
 from .auth import AdminDep, MutationAdminDep, SessionDep, SettingsDep
+from .media_framing import router as framing_router
 from .metrics import STORAGE_DOWNLOAD
 from .models import IdempotencyRecord, Media
 from .services import mutate
@@ -46,10 +47,10 @@ async def download_client(client=None):
             yield owned
 
 
-async def download_video(settings, media: Media, target, *, client=None) -> None:
+async def download_video(settings, media: Media, target, *, client=None, max_bytes=None) -> None:
     started, status = time.perf_counter(), "success"
     try:
-        await _download_video(settings, media, target, client=client)
+        await _download_video(settings, media, target, client=client, max_bytes=max_bytes)
     except BaseException:
         status = "error"
         raise
@@ -57,8 +58,8 @@ async def download_video(settings, media: Media, target, *, client=None) -> None
         STORAGE_DOWNLOAD.labels(status).observe(time.perf_counter() - started)
 
 
-async def _download_video(settings, media: Media, target, *, client=None) -> None:
-    if not 0 < media.size_bytes <= settings.media_max_bytes:
+async def _download_video(settings, media: Media, target, *, client=None, max_bytes=None) -> None:
+    if not 0 < media.size_bytes <= (max_bytes or settings.media_max_bytes):
         raise TelegramError("media_size_invalid")
     if not settings.s3_access_key_id or not settings.s3_secret_access_key:
         raise TelegramError("media_unconfigured", retry_after=30)
@@ -113,6 +114,14 @@ async def _drain_s3(task: asyncio.Task) -> None:
             task.exception()
 
 
+async def watch_disconnect(request, parent):
+    while True:
+        await asyncio.sleep(.25)
+        if await request.is_disconnected():
+            parent.cancel()
+            return
+
+
 async def media_process(program: str, *args: str, timeout: int) -> tuple[int, bytes]:
     try:
         process = await asyncio.create_subprocess_exec(
@@ -134,7 +143,7 @@ async def video_info(path: str) -> tuple[dict, float, dict]:
         "ffprobe", "-v", "error", "-protocol_whitelist", "file,pipe",
         "-format_whitelist", VIDEO_FORMATS, "-show_entries",
         "format=format_name,duration:format_tags=major_brand:stream=codec_type,codec_name,width,height,pix_fmt,sample_aspect_ratio:"
-        "stream_disposition=attached_pic",
+        "stream_disposition=attached_pic:stream_side_data=rotation",
         "-of", "json", path, timeout=10)
     try:
         info = json.loads(stdout)
@@ -165,15 +174,67 @@ def circle_crop(raw: str | None) -> dict | None:
     if raw is None:
         return None
     try:
-        value = json.loads(raw) if len(raw) <= 128 else None
-        if (not isinstance(value, dict) or set(value) != {"x", "y", "zoom"}
-                or any(type(v) not in (int, float) or not isfinite(v) for v in value.values())
-                or not 0 <= value["x"] <= 1 or not 0 <= value["y"] <= 1
-                or not 1 <= value["zoom"] <= 4):
+        value = json.loads(raw) if len(raw) <= 512 else None
+        if (not isinstance(value, dict) or not {"x", "y", "zoom"} <= value.keys()
+                or value.keys() - {"x", "y", "zoom", "mode", "rotation", "bounds"}
+                or any(type(value[k]) not in (int, float) or not isfinite(value[k]) for k in ("x", "y", "zoom"))
+                or not 0 <= value["x"] <= 1 or not 0 <= value["y"] <= 1 or not 1 <= value["zoom"] <= 4
+                or type(value.get("rotation", 0)) is not int or value.get("rotation", 0) not in (0, 90, 180, 270)
+                or value.get("mode", "manual") not in ("auto", "manual")):
             raise ValueError
+        if "bounds" in value:
+            b = value["bounds"]
+            if (not isinstance(b, dict) or set(b) != {"x", "y", "width", "height"}
+                    or any(type(v) not in (int, float) or not isfinite(v) for v in b.values())
+                    or min(b["x"], b["y"]) < 0 or min(b["width"], b["height"]) <= 0
+                    or b["x"] + b["width"] > 1.00001 or b["y"] + b["height"] > 1.00001):
+                raise ValueError
         return value
     except (ValueError, TypeError):
         raise HTTPException(422, "Выберите область видео заново: положение 0–100%, масштаб 1–4×") from None
+
+
+async def content_bounds(source: str) -> dict | None:
+    # Six sampled frames, conservative union: dark scenes must not turn into tiny crops.
+    code, data = await media_process("ffmpeg", "-nostdin", "-v", "error", "-protocol_whitelist", "file,pipe",
+        "-format_whitelist", VIDEO_FORMATS, "-threads", "2", "-i", source, "-t", "3", "-an",
+        "-filter_threads", "1", "-vf", "fps=2,cropdetect=limit=0.0941176:round=2:skip=0,metadata=mode=print:file=-",
+        "-frames:v", "6", "-f", "null", "-", timeout=10)
+    frames = []
+    for block in data.decode("utf-8", "replace").split("frame:")[1:]:
+        values = {k: int(v) for k, v in re.findall(r"lavfi.cropdetect.(x1|x2|y1|y2)=(\d+)", block)}
+        if len(values) == 4 and values["x2"] > values["x1"] and values["y2"] > values["y1"]:
+            frames.append(values)
+    if code or len(frames) < 3:
+        return None
+    video, _, _ = await video_info(source)
+    w, h = video["width"], video["height"]
+    if any(abs(v.get("rotation", 0)) % 180 == 90 for v in video.get("side_data_list", [])):
+        w, h = h, w
+    x, y = min(v["x1"] for v in frames), min(v["y1"] for v in frames)
+    right, bottom = max(v["x2"] for v in frames)+1, max(v["y2"] for v in frames)+1
+    if not (0 <= x < right <= w and 0 <= y < bottom <= h) or (right-x)*(bottom-y) < w*h*.2:
+        return None
+    return {"x": x/w, "y": y/h, "width": (right-x)/w, "height": (bottom-y)/h}
+
+
+def crop_filter(crop: dict | None) -> str:
+    c = crop or {"mode": "auto", "rotation": 0}
+    rotation = c.get("rotation", 0)
+    filters = {0: [], 90: ["transpose=clock"], 180: ["hflip", "vflip"], 270: ["transpose=cclock"]}[rotation].copy()
+    b = c.get("bounds")
+    if b:
+        x, y, w, h = (b[k] for k in ("x", "y", "width", "height"))
+        for _ in range(rotation // 90):
+            x, y, w, h = 1-y-h, x, h, w
+        filters.append(f"crop='max(2,trunc(iw*{w}/2)*2)':'max(2,trunc(ih*{h}/2)*2)':"
+                       f"'trunc(iw*{x}/2)*2':'trunc(ih*{y}/2)*2'")
+    if c.get("mode") == "auto":
+        filters.append("crop='min(iw,ih)':'min(iw,ih)':(iw-ow)/2:'min(ih-oh,(ih-oh)/2+ih*0.05)'")
+    else:
+        filters.append(f"crop='max(2,trunc(min(iw,ih)/{c['zoom']}/2)*2)':ow:"
+                       f"'trunc((iw-ow)*{c['x']}/2)*2':'trunc((ih-oh)*{c['y']}/2)*2'")
+    return ",".join([*filters, "scale='min(640,iw)':-2", "setsar=1", "fps=30"])
 
 
 async def normalize_circle(source, output, size: int, limit: int, crop: dict | None = None) -> tuple[bool, float, bool]:
@@ -193,15 +254,9 @@ async def normalize_circle(source, output, size: int, limit: int, crop: dict | N
     audio = next((i for i, stream in enumerate(info["streams"]) if stream["codec_type"] == "audio"), None)
     # ffprobe returns streams in input order, including attached thumbnails.
     index = info["streams"].index(video)
-    filters = ("crop='min(iw,ih)':'min(iw,ih)',"
-               "scale='min(640,trunc(iw/2)*2)':-2,setsar=1,fps=30")
-    if crop is not None:
-        # Browser and encoder must agree on geometry; anamorphic input needs a dedicated preview first.
-        if video.get("sample_aspect_ratio", "1:1") not in ("1:1", "0:1", "N/A"):
-            raise HTTPException(422, "Для выбора области сохраните исходное видео с квадратными пикселями")
-        filters = (f"crop='max(2,trunc(min(iw,ih)/{crop['zoom']}/2)*2)':ow:"
-                   f"'trunc((iw-ow)*{crop['x']}/2)*2':'trunc((ih-oh)*{crop['y']}/2)*2',"
-                   "scale='min(640,iw)':-2,setsar=1,fps=30")
+    if crop is not None and video.get("sample_aspect_ratio", "1:1") not in ("1:1", "0:1", "N/A"):
+        raise HTTPException(422, "Для выбора области сохраните исходное видео с квадратными пикселями")
+    filters = crop_filter(crop)
     code, _ = await media_process(
         "ffmpeg", "-nostdin", "-hide_banner", "-loglevel", "error", "-y",
         "-protocol_whitelist", "file,pipe", "-format_whitelist", VIDEO_FORMATS, "-threads", "2", "-i", source,
@@ -312,16 +367,24 @@ async def _upload(request, admin, session, settings, *, kind="video") -> dict:
                     await validate_video(handle.name)
                 extension, mime = "mp4", "video/mp4"
             content_hash = digest.hexdigest()
+            original, original_size, original_hash = handle, size, content_hash
             scope, body = f"admin:{admin.username}", {"sha256": content_hash}
             if kind != "video":
                 body["kind"] = kind
             if crop is not None:
                 body["crop"] = crop
+            save_key = request.headers.get("X-Circles-Save-Key")
+            if save_key:
+                from .media_framing import check_cancelled, upload_lock
+                await check_cancelled(session, admin.username, save_key)
+                await session.close()
             key = request.headers.get("Idempotency-Key", "")
             if not 8 <= len(key) <= 128 or any(ord(c) < 32 for c in key):
                 raise HTTPException(422, "Требуется Idempotency-Key длиной 8–128 символов")
             fingerprint = hashlib.sha256(json.dumps({"path": request.url.path, "body": body}, sort_keys=True,
                                                     separators=(",", ":")).encode()).hexdigest()
+            disconnect = None
+            object_keys = []
             try:
                 previous = await session.get(IdempotencyRecord, (scope, key))
                 receipt = (previous.request_hash, previous.response or {}) if previous else None
@@ -330,8 +393,13 @@ async def _upload(request, admin, session, settings, *, kind="video") -> dict:
                     if receipt[0] != fingerprint:
                         raise HTTPException(409, "Этот ключ уже использован для другого действия")
                     return receipt[1]
+                disconnect = asyncio.create_task(watch_disconnect(request, asyncio.current_task()))
                 metadata = {}
                 if kind == "circle":
+                    if crop is None or (crop.get("mode") == "auto" and "bounds" not in crop):
+                        bounds = await content_bounds(handle.name)
+                        crop = {**(crop or {"x": .5, "y": .5, "zoom": 1, "mode": "auto", "rotation": 0}),
+                                **({"bounds": bounds} if bounds else {})}
                     output = temporary.enter_context(tempfile.NamedTemporaryFile(suffix=".mp4"))
                     args = (handle.name, output.name, size, settings.media_max_bytes)
                     converted, duration, trimmed = await normalize_circle(*args, **({"crop": crop} if crop else {}))
@@ -344,11 +412,30 @@ async def _upload(request, admin, session, settings, *, kind="video") -> dict:
                 media_id = str(uuid5(NAMESPACE_URL, json.dumps([scope, key], separators=(",", ":"))))
                 storage_key = f"partners/catalog/{media_id}/{content_hash}.{extension}"
                 async def operation() -> dict:
-                    session.add(Media(id=media_id, storage_key=storage_key, size_bytes=size,
+                    if save_key:
+                        await upload_lock(session, admin.username, save_key)
+                        try:
+                            await check_cancelled(session, admin.username, save_key)
+                        except HTTPException:
+                            from .media_framing import CLEANUP_SCOPE
+                            session.add(IdempotencyRecord(scope=CLEANUP_SCOPE, key=media_id, request_hash="cleanup",
+                                response={"keys": [storage_key, source_key] if source_id else [storage_key]}))
+                            return {"cancelled": True}
+                    if source_id:
+                        session.add(Media(id=source_id, storage_key=source_key, size_bytes=original_size,
+                                          content_type="video/mp4", uploaded_by=admin.username))
+                        await session.flush()
+                    session.add(Media(id=media_id, source_media_id=source_id,
+                                      framing={"crop": crop or {"x": .5, "y": .5, "zoom": 1, "mode": "auto", "rotation": 0},
+                                               "legacy_source": False} if source_id else None,
+                                      storage_key=storage_key, size_bytes=size,
                                       content_type=mime, uploaded_by=admin.username, **metadata))
                     prefix = "/api/admin/v1/partners"
                     return {"id": media_id, "preview_url": f"{prefix}/media/{media_id}",
                             "size_bytes": size, "content_type": mime, **metadata}
+                source_id = str(uuid5(NAMESPACE_URL, json.dumps([scope, key, "source"], separators=(",", ":")))) if kind == "circle" else None
+                source_key = f"partners/catalog/{source_id}/{original_hash}.mp4"
+                object_keys = [storage_key, source_key] if source_id else [storage_key]
                 client = storage(settings)
                 handle.seek(0)
                 upload_task = asyncio.create_task(asyncio.to_thread(
@@ -356,18 +443,39 @@ async def _upload(request, admin, session, settings, *, kind="video") -> dict:
                     ExtraArgs={"ContentType": mime}))
                 try:
                     await asyncio.shield(upload_task)
+                    if source_id:
+                        original.seek(0)
+                        upload_task = asyncio.create_task(asyncio.to_thread(client.upload_fileobj, original,
+                            settings.s3_bucket_name, source_key, ExtraArgs={"ContentType": "video/mp4"}))
+                        await asyncio.shield(upload_task)
                 except BaseException:
                     await _drain_s3(upload_task)
                     raise
                 finally:
                     client.close()
-                return await mutate(request, session, scope, body, operation,
-                                    actor=admin.username, resource="media")
-            except (HTTPException, TimeoutError):
-                raise
-            except Exception:
-                # The commit can be unknown: keep the object and replay the same key.
+                result = await mutate(request, session, scope, body, operation,
+                                      actor=admin.username, resource="media")
+                if result.get("cancelled"):
+                    raise HTTPException(409, "Загрузка отменена; новый кружок не создан")
+                return result
+            except BaseException as error:
+                if save_key and object_keys:
+                    from .media_framing import record_cancelled_objects
+                    with CancelScope(shield=True):
+                        try:
+                            await record_cancelled_objects(request.app.state.sessions, admin.username,
+                                                           save_key, media_id, object_keys)
+                        except Exception:
+                            pass  # Unknown commits retain their objects for replay; never delete speculatively.
+                if isinstance(error, (HTTPException, TimeoutError)) or not isinstance(error, Exception):
+                    raise
                 raise HTTPException(503, "Не удалось сохранить файл. Повторите загрузку с тем же ключом") from None
+            finally:
+                if disconnect:
+                    disconnect.cancel()
+                    with CancelScope(shield=True):
+                        await asyncio.gather(disconnect, return_exceptions=True)
+
 
 
 @router.api_route("/{media_id}", methods=["GET", "HEAD"])
@@ -441,3 +549,6 @@ async def preview(media_id: str, admin: AdminDep, session: SessionDep, settings:
             close()
     return StreamingResponse(chunks(), media_type=content_type, status_code=206 if selected else 200,
         background=BackgroundTask(close), headers=headers)
+
+
+router.include_router(framing_router)

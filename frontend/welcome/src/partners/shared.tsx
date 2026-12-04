@@ -187,6 +187,7 @@ export function Confirm({
   busy,
   disabled = false,
   confirmLabel = "Подтвердить",
+  cancelLabel = "Отмена",
   confirmVariant = "default",
   onCancel,
   onConfirm,
@@ -196,6 +197,7 @@ export function Confirm({
   busy: boolean;
   disabled?: boolean;
   confirmLabel?: string;
+  cancelLabel?: string;
   confirmVariant?: "default" | "destructive";
   onCancel: () => void;
   onConfirm: () => void;
@@ -220,7 +222,7 @@ export function Confirm({
       <div>{children}</div>
       <div className="partners-actions">
         <Button variant="outline" disabled={busy} onClick={onCancel}>
-          Отмена
+          {cancelLabel}
         </Button>
         <Button variant={confirmVariant} loading={busy} disabled={disabled} onClick={onConfirm}>
           {confirmLabel}

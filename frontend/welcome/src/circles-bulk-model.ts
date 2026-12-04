@@ -19,7 +19,7 @@ export type BulkRow = BulkValues & {
   status: "queued" | "uploading" | "saving" | "success" | "error" | "interrupted" | "excluded";
   mediaId?: string; clipId?: number | string; attempt?: ClipPayload; saveUncertain?: boolean; rejectedFile?: boolean; excluded?: boolean; error?: string;
   errors?: BulkErrors; formattingError?: string;
-  crop?:CircleCrop;
+  crop?:CircleCrop; cancelPending?:boolean;
 };
 export type BulkDraft = {
   version: 1; common: BulkValues; fields: BulkField[]; scope: "all" | "selected"; rows: BulkRow[];
@@ -34,7 +34,7 @@ export function emptyBulkDraft(author?: BulkAuthor): BulkDraft {
     fields: [], scope: "all", rows: [] };
 }
 export function editableBulkRow(row: BulkRow) {
-  return !row.clipId && !row.excluded && !row.attempt && !["uploading", "saving", "success"].includes(row.status);
+  return !row.cancelPending && !row.clipId && !row.excluded && !row.attempt && !["uploading", "saving", "success"].includes(row.status);
 }
 export function priceCents(value: string): number | undefined {
   const text = value.trim().replace(",", ".");
@@ -157,6 +157,7 @@ export function checkedBulkDraft(value: unknown): BulkDraft {
       (row.attempt!==undefined&&(!object(row.attempt)||typeof row.attempt.media_id!=="string"||typeof row.attempt.title!=="string"))) return fail();
     keys.add(row.uploadKey);keys.add(row.saveKey);
     if(row.status==="success"&&!row.clipId)return fail();
+    if(row.cancelPending!==undefined&&typeof row.cancelPending!=="boolean")return fail();
     if(row.excluded && (!row.rejectedFile || row.mediaId || row.attempt || row.clipId || row.status!=="excluded"))return fail();
     if(row.attempt){
       let expected:ClipPayload;

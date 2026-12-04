@@ -188,6 +188,8 @@ class Media(Base):
     content_type: Mapped[str] = mapped_column(String(64), default="video/mp4")
     duration_seconds: Mapped[float | None]
     was_trimmed: Mapped[bool | None]
+    source_media_id: Mapped[str | None] = mapped_column(ForeignKey("partners_media.id", ondelete="RESTRICT"), index=True)
+    framing: Mapped[dict | None] = mapped_column(JSONB)
     uploaded_by: Mapped[str] = mapped_column(String(256))
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 

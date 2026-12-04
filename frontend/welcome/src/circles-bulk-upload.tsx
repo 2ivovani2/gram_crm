@@ -6,9 +6,9 @@ import {CircleEmoji, CirclesRichField} from "./circles-rich-field";
 import {addBulkRows, applyBulkValues, BULK_FIELD_LABELS, BULK_PAGE_SIZE, BulkAuthor, BulkDraft, BulkErrors,
   BulkField, BulkRow, BulkState, bulkTargets, checkedBulkDraft, clipPayload, editableBulkRow, emptyBulkDraft,
   resumeBulkDraft, validateBulkCommon, validateBulkRow} from "./circles-bulk-model";
-import {closeBulkDraft, loadBulkDraft, saveBulkDraft} from "./circles-bulk-storage";
+import {closeBulkDraft, loadBulkDraft, pruneBulkFiles, saveBulkDraft} from "./circles-bulk-storage";
 import "./circles-bulk.css";
-import {CircleVideoCrop,circleUploadPath} from "./circles-video-crop";
+import {CircleCrop,CircleVideoCrop,circleUploadPath} from "./circles-video-crop";
 
 type Props={account?:string;initialAuthor?:BulkAuthor;canPrice:boolean;dirty:(value:boolean)=>void;
   retained:(value:boolean)=>void;done:()=>void};
@@ -32,7 +32,10 @@ export default function CirclesBulkUpload({account,initialAuthor,canPrice,dirty,
   const storageBlocked=useRef(false);
   const current=useRef(draft),alive=useRef(false),operation=useRef<Promise<unknown>>(Promise.resolve());
   const abort=useRef<AbortController|null>(null),fileInput=useRef<HTMLInputElement>(null),panel=useRef<HTMLElement>(null);
-  const persisting=useRef(false);
+  const persisting=useRef(false),stop=useRef(false),activeKey=useRef<string|null>(null),removing=useRef(new Set<string>());
+  const cancellation=useRef<Promise<unknown>>(Promise.resolve());
+  const [removingBusy,setRemovingBusy]=useState(false),[removeTarget,setRemoveTarget]=useState<string|null>(null);
+  const [interrupt,setInterrupt]=useState(false),[frameDraft,setFrameDraft]=useState<CircleCrop>();
   const [ready,setReady]=useState(false),[opened,setOpened]=useState(!!initialAuthor),[busy,setBusy]=useState(false);
   const [storageError,setStorageError]=useState(""),[error,setError]=useState(""),[version,reload]=useState(0);
   const [page,setPage]=useState(1),[query,setQuery]=useState(""),[search,setSearch]=useState(""),[authorPage,setAuthorPage]=useState(1);
@@ -72,7 +75,7 @@ export default function CirclesBulkUpload({account,initialAuthor,canPrice,dirty,
         display(next);setOpened(!!stored||!!initialAuthor);setStorageError("");setReady(true);
       }catch(cause){if(alive.current)setStorageError(message(cause));}
       finally{clearTimeout(timer);}
-      await held;await operation.current.catch(()=>{});
+      await held;await operation.current.catch(()=>{});await cancellation.current.catch(()=>{});
     }).catch(cause=>{if(alive.current&&!controller.signal.aborted)setStorageError(message(cause));});
     return()=>{alive.current=false;clearTimeout(timer);controller.abort();abort.current?.abort();release();callbacks.current.retained(false);callbacks.current.dirty(false);};
   },[account,version]);
@@ -110,37 +113,42 @@ export default function CirclesBulkUpload({account,initialAuthor,canPrice,dirty,
     finally{persisting.current=false;if(alive.current)setBusy(false);}
   }
   function prepareUpload(){
-    const next={...current.current,rows:current.current.rows.map(row=>row.selected&&!row.clipId&&!row.excluded&&!row.attempt?
+    const next={...current.current,rows:current.current.rows.map(row=>row.selected&&!row.cancelPending&&!row.clipId&&!row.excluded&&!row.attempt?
       {...row,errors:validateBulkRow(row)}:row)};
     change(next);
-    const valid=next.rows.filter(row=>row.selected&&!row.clipId&&!row.excluded&&(row.attempt||!Object.keys(row.errors??{}).length));
-    if(!valid.length){setError("Нет выбранных строк без ошибок. Исправьте отмеченные поля.");const index=next.rows.findIndex(row=>row.selected&&!row.clipId&&!row.excluded&&Object.keys(row.errors??{}).length);if(index>=0){setPage(Math.floor(index/BULK_PAGE_SIZE)+1);firstError(next.rows[index].uploadKey);}return;}
+    const valid=next.rows.filter(row=>row.selected&&!row.cancelPending&&!row.clipId&&!row.excluded&&(row.attempt||!Object.keys(row.errors??{}).length));
+    if(!valid.length){setError("Нет выбранных строк без ошибок. Исправьте отмеченные поля.");const index=next.rows.findIndex(row=>row.selected&&!row.cancelPending&&!row.clipId&&!row.excluded&&Object.keys(row.errors??{}).length);if(index>=0){setPage(Math.floor(index/BULK_PAGE_SIZE)+1);firstError(next.rows[index].uploadKey);}return;}
     setError("");setConfirmation("upload");
   }
   async function upload(){
-    setConfirmation(null);setBusy(true);setError("");storageBlocked.current=false;const controller=new AbortController();abort.current=controller;
-    const keys=current.current.rows.filter(row=>row.selected&&!row.clipId&&!row.excluded&&(row.attempt||!Object.keys(validateBulkRow(row)).length)).map(row=>row.uploadKey);
+    setConfirmation(null);setBusy(true);setError("");storageBlocked.current=false;stop.current=false;
+    const keys=current.current.rows.filter(row=>row.selected&&!row.cancelPending&&!row.clipId&&!row.excluded&&(row.attempt||!Object.keys(validateBulkRow(row)).length)).map(row=>row.uploadKey);
     let changed=false;
     try{for(const key of keys){
-      if(controller.signal.aborted)break;
+      if(stop.current)break;
+      const controller=new AbortController();abort.current=controller;activeKey.current=key;
       let row=current.current.rows.find(item=>item.uploadKey===key);
-      if(!row||row.clipId||row.excluded||!row.selected)continue;
+      if(!row||row.cancelPending||removing.current.has(key)||row.clipId||row.excluded||!row.selected)continue;
       try{
         row={...row,started:true,status:row.mediaId?"saving":"uploading",error:undefined,errors:{}};
         await checkpoint({...current.current,rows:current.current.rows.map(item=>item.uploadKey===key?row!:item)});
+        if(removing.current.has(key)||stop.current)continue;
         if(!row.mediaId){
           const body=new FormData();body.append("file",row.file);
-          const media=await partnersApi<{id:string}>(circleUploadPath(row.crop),{method:"POST",body,signal:controller.signal,headers:{"Idempotency-Key":row.uploadKey}},true);
+          const media=await partnersApi<{id:string}>(circleUploadPath(row.crop),{method:"POST",body,signal:controller.signal,headers:{"Idempotency-Key":row.uploadKey,"X-Circles-Save-Key":row.saveKey}},true);
           row={...row,mediaId:media.id,status:"saving"};
           await checkpoint({...current.current,rows:current.current.rows.map(item=>item.uploadKey===key?row!:item)});
         }
+        if(removing.current.has(key)||stop.current)continue;
         row={...row,attempt:row.attempt??clipPayload(row)};
         await checkpoint({...current.current,rows:current.current.rows.map(item=>item.uploadKey===key?row!:item)});
+        if(removing.current.has(key)||stop.current)continue;
         const result=await partnersApi<{id:number|string}>("/circles/clips",{method:"POST",body:JSON.stringify(row.attempt),signal:controller.signal,headers:{"Idempotency-Key":row.saveKey}},true);
         if(!result.id)throw new Error("Ответ сервера не подтвердил сохранение. Повторите сверку этой строки.");
         row={...row,clipId:result.id,status:"success",selected:false,error:undefined};changed=true;
         await checkpoint({...current.current,rows:current.current.rows.map(item=>item.uploadKey===key?row!:item)});
       }catch(cause){
+        if(removing.current.has(key))continue;
         // A timeout may follow a committed save. Keep its exact request/key for reconciliation.
         const rejected=cause instanceof PartnersError&&[400,401,403,404,422].includes(cause.status);
         const safeToEdit=rejected&&!row.saveUncertain;
@@ -148,12 +156,44 @@ export default function CirclesBulkUpload({account,initialAuthor,canPrice,dirty,
         row={...row,status:controller.signal.aborted?"interrupted":"error",attempt:safeToEdit?undefined:row.attempt,saveUncertain:row.saveUncertain||!!row.attempt&&!rejected,rejectedFile,error:message(cause)};
         try{await checkpoint({...current.current,rows:current.current.rows.map(item=>item.uploadKey===key?row!:item)});}
         catch{break;}
-        if(controller.signal.aborted||storageBlocked.current)break;
+        if(stop.current||storageBlocked.current)break;
       }
     }}finally{if(alive.current){setBusy(false);if(changed)callbacks.current.done();
-      const invalid=current.current.rows.findIndex(row=>row.selected&&!row.clipId&&!row.excluded&&Object.keys(row.errors??{}).length);
+      const invalid=current.current.rows.findIndex(row=>row.selected&&!row.cancelPending&&!row.clipId&&!row.excluded&&Object.keys(row.errors??{}).length);
       if(invalid>=0){setPage(Math.floor(invalid/BULK_PAGE_SIZE)+1);firstError(current.current.rows[invalid].uploadKey);}
-    }abort.current=null;}
+    }abort.current=null;activeKey.current=null;}
+  }
+  async function removeRows(keys:string[],closeAfter=false){
+    if(removingBusy)return;
+    setRemovingBusy(true);setError("");setRemoveTarget(null);setInterrupt(false);
+    if(closeAfter)stop.current=true;
+    for(const key of keys)removing.current.add(key);
+    if(closeAfter||keys.includes(activeKey.current??""))abort.current?.abort();
+    const pending=current.current.rows.filter(row=>keys.includes(row.uploadKey));
+    let changed=false,failed=false;
+    try{await checkpoint({...current.current,rows:current.current.rows.map(row=>keys.includes(row.uploadKey)?{...row,cancelPending:true}:row)});
+    for(const row of pending){
+      try{
+        if(row.started&&!row.clipId){
+          const result=await partnersApi<{status:string;clip_id?:number}>(`/media/circle-uploads/${row.saveKey}/cancel`,
+            {method:"POST",body:JSON.stringify({upload_key:row.uploadKey}),headers:{"Idempotency-Key":`cancel-${row.saveKey}`}},true);
+          if(!["saved","cancelled"].includes(result.status))throw new Error("Сервер не подтвердил отмену");
+          changed ||= result.status==="saved";
+        }
+        await checkpoint({...current.current,rows:current.current.rows.filter(item=>item.uploadKey!==row.uploadKey)});
+      }catch(cause){failed=true;changeRow(row.uploadKey,item=>({...item,cancelPending:true,status:"interrupted",error:`Отмена не подтверждена: ${message(cause)}. Повторите удаление; загрузка этой строки заблокирована.`}));}
+    }
+    await pruneBulkFiles(account!);
+    if(closeAfter){
+      await operation.current.catch(()=>{});
+      if(!failed){await closeBulkDraft(account!);display(emptyBulkDraft(initialAuthor));setOpened(false);setPage(1);}
+    }
+    }catch(cause){setError(message(cause));}
+    finally{for(const key of keys)removing.current.delete(key);setRemovingBusy(false);if(changed)callbacks.current.done();}
+  }
+  function requestRemove(row:BulkRow){
+    if(current.current.rows.some(item=>item.selected&&item.uploadKey!==row.uploadKey))setRemoveTarget(row.uploadKey);
+    else cancellation.current=removeRows([row.uploadKey]);
   }
   async function close(){
     if(current.current.rows.some(row=>!row.clipId&&!row.excluded)||busy)return;
@@ -161,11 +201,11 @@ export default function CirclesBulkUpload({account,initialAuthor,canPrice,dirty,
     catch(cause){setStorageError(message(cause));}finally{if(alive.current)setBusy(false);}
   }
   const completed=draft.rows.filter(row=>!!row.clipId).length,excluded=draft.rows.filter(row=>row.excluded).length;
-  const selected=draft.rows.filter(row=>row.selected&&!row.clipId&&!row.excluded);
+  const selected=draft.rows.filter(row=>row.selected&&!row.cancelPending&&!row.clipId&&!row.excluded);
   const valid=selected.filter(row=>row.attempt||!Object.keys(validateBulkRow(row)).length);
   const totalPages=Math.max(1,Math.ceil(draft.rows.length/BULK_PAGE_SIZE)),visiblePage=Math.min(page,totalPages);
   const visible=draft.rows.slice((visiblePage-1)*BULK_PAGE_SIZE,visiblePage*BULK_PAGE_SIZE);
-  const disabled=!ready||busy||!!storageError||!canPrice;
+  const disabled=!ready||busy||removingBusy||!!storageError||!canPrice;
   return <section ref={panel} className="circles-bulk" aria-label="Массовая загрузка кружков">
     {storageError&&<ErrorNotice error={storageError} retry={()=>{
       if(ready){operation.current=checkpoint(current.current).catch(()=>{});}else reload(value=>value+1);
@@ -214,22 +254,25 @@ export default function CirclesBulkUpload({account,initialAuthor,canPrice,dirty,
       {error&&<ErrorNotice error={error}/>}
       {draft.rows.filter(row=>row.uploadKey===framing).map(row=><section key={row.uploadKey} ref={framingPanel} tabIndex={-1} aria-label={`Область: ${row.file.name}`}>
         <h4>{row.file.name}</h4>
-        <CircleVideoCrop file={row.file} value={row.crop} disabled={disabled||!!row.started}
-          onChange={crop=>changeRow(row.uploadKey,item=>({...item,crop}))}/>
-        <Button type="button" variant="outline" onClick={()=>setFraming(null)}>Закрыть настройку области</Button>
+        <CircleVideoCrop file={row.file} value={frameDraft} disabled={disabled||!!row.started}
+          onChange={setFrameDraft}/>
+        <div className="partners-actions"><Button type="button" disabled={disabled} onClick={()=>{changeRow(row.uploadKey,item=>({...item,crop:frameDraft}));setFraming(null);}}>Сохранить область файла</Button>
+        <Button type="button" variant="outline" onClick={()=>setFraming(null)}>Отмена настройки области</Button></div>
       </section>)}
       {!!draft.rows.length&&<>
-        <label className="circles-bulk-select"><input type="checkbox" disabled={disabled} checked={draft.rows.some(row=>!row.clipId&&!row.excluded)&&draft.rows.filter(row=>!row.clipId&&!row.excluded).every(row=>row.selected)}
-          onChange={event=>change({...current.current,rows:current.current.rows.map(row=>row.clipId||row.excluded?row:{...row,selected:event.target.checked})})}/>Выбрать все незавершённые строки</label>
+        <label className="circles-bulk-select"><input type="checkbox" disabled={!ready||!!storageError||removingBusy} checked={draft.rows.length>0&&draft.rows.every(row=>row.selected)}
+          onChange={event=>change({...current.current,rows:current.current.rows.map(row=>({...row,selected:event.target.checked}))})}/>Выбрать все строки</label>
         <div className="circles-bulk-table-scroll" tabIndex={0} role="region" aria-label="Файлы и параметры кружков">
           <table className="circles-bulk-table"><thead><tr>{['Выбор','Исходный файл','Название','Оформление','Автор','Crypto Pay, USD','Stars','Цена, ₽','Порядок','Состояние','Результат'].map(label=><th scope="col" key={label}>{label}</th>)}</tr></thead>
             <tbody>{visible.map((row,localIndex)=>{const index=(visiblePage-1)*BULK_PAGE_SIZE+localIndex;const locked=!editableBulkRow(row)||disabled;
               const replace=(next:BulkRow)=>changeRow(row.uploadKey,()=>next);
               return <tr key={row.uploadKey} data-bulk-row={row.uploadKey}>
-                <td data-label="Выбор"><label className="circles-bulk-row-select"><input type="checkbox" aria-label={`Выбрать файл ${row.file.name}`} checked={row.selected} disabled={!!row.clipId||!!row.excluded||busy||!ready||!!storageError} onChange={event=>replace({...row,selected:event.target.checked})}/></label></td>
+                <td data-label="Выбор"><label className="circles-bulk-row-select"><input type="checkbox" aria-label={`Выбрать файл ${row.file.name}`} checked={row.selected} disabled={!ready||!!storageError||removingBusy} onChange={event=>replace({...row,selected:event.target.checked})}/></label></td>
                 <td data-label="Исходный файл"><strong tabIndex={row.errors?.file?0:undefined} aria-invalid={!!row.errors?.file} aria-describedby={row.errors?.file?`${row.uploadKey}-file-error`:undefined}>{row.file.name}</strong><small>{(row.file.size/1024/1024).toFixed(1)} МБ</small>{row.errors?.file&&<p className="circles-bulk-error" id={`${row.uploadKey}-file-error`}>{row.errors.file}</p>}
-                  {!row.started&&!row.clipId&&<><Button variant="outline" type="button" disabled={disabled} onClick={()=>setFraming(row.uploadKey)} aria-label={`Выбрать область ${row.file.name}`}>Выбрать область</Button>
-                  <Button variant="ghost" type="button" disabled={!ready||!!storageError||persisting.current} aria-label={`Убрать файл ${row.file.name}`} onClick={()=>change({...current.current,rows:current.current.rows.filter(item=>item.uploadKey!==row.uploadKey)})}>Убрать</Button></>}
+                  {!row.started&&!row.clipId&&<><Button variant="outline" type="button" disabled={disabled} onClick={()=>{setFrameDraft(row.crop);setFraming(row.uploadKey);}} aria-label={`Выбрать область ${row.file.name}`}>Выбрать область</Button>
+                  </>}
+                  <Button variant="ghost" type="button" disabled={!ready||!!storageError||persisting.current||removingBusy}
+                    aria-label={`Удалить из загрузки ${row.file.name}`} onClick={()=>requestRemove(row)}>Удалить из загрузки</Button>
                   {row.crop&&<small>Выбрана область · {row.crop.zoom.toFixed(2)}×</small>}</td>
                 <BulkTitle row={row} index={index} disabled={locked} catalog={emojis.data??undefined} change={next=>{if(!locked)replace(next);}}/>
                 <td data-label="Автор">{authorSelect(row.author,`Автор кружка ${index+1}`,author=>replace({...row,author,errors:{...row.errors,author:undefined}}),locked,row.errors?.author,`${row.uploadKey}-author-error`)}</td>
@@ -241,10 +284,18 @@ export default function CirclesBulkUpload({account,initialAuthor,canPrice,dirty,
               </tr>;
             })}</tbody></table></div>
         {totalPages>1&&<nav className="partners-actions" aria-label="Страницы пакета"><Button variant="outline" disabled={visiblePage===1} onClick={()=>setPage(visiblePage-1)}>Назад по файлам</Button><span>{visiblePage} / {totalPages}</span><Button variant="outline" disabled={visiblePage===totalPages} onClick={()=>setPage(visiblePage+1)}>Далее по файлам</Button></nav>}
-        <div className="circles-bulk-actions"><Button type="button" disabled={disabled||!selected.length} onClick={prepareUpload}>{busy?'Загружаем…':draft.rows.some(row=>row.error)?'Повторить выбранные незавершённые':'Загрузить выбранные'}</Button>
+        <div className="circles-bulk-actions"><Button type="button" variant="outline" disabled={!ready||persisting.current||removingBusy} onClick={()=>setInterrupt(true)}>Прервать обработку</Button><Button type="button" disabled={disabled||!selected.length} onClick={prepareUpload}>{busy?'Загружаем…':draft.rows.some(row=>row.error)?'Повторить выбранные незавершённые':'Загрузить выбранные'}</Button>
           {completed+excluded===draft.rows.length&&<Button type="button" variant="outline" disabled={busy||!!storageError} onClick={()=>setConfirmation("close")}>Закрыть завершённый пакет</Button>}</div>
         <p aria-live="polite">Выбрано: {selected.length}. Готово к отправке: {valid.length}. Успешные и исключённые строки повторно не загружаются.</p>
       </>}
+      {interrupt&&<Confirm title="Прервать обработку пакета?" busy={removingBusy} cancelLabel="Продолжить обработку" confirmLabel="Прервать обработку"
+        onCancel={()=>setInterrupt(false)} onConfirm={()=>{cancellation.current=removeRows(current.current.rows.map(row=>row.uploadKey),true);}}>
+        <p>Новые файлы не начнут обработку. Незавершённые загрузки отменятся, уже сохранённые кружки останутся в каталоге.</p></Confirm>}
+      {removeTarget&&<Confirm title="Удалить строки из загрузки?" busy={removingBusy} confirmLabel="Все отмеченные" onCancel={()=>setRemoveTarget(null)}
+        onConfirm={()=>{cancellation.current=removeRows([...new Set([removeTarget,...current.current.rows.filter(row=>row.selected).map(row=>row.uploadKey)])]);}}>
+        <p>Сохранённые кружки останутся в каталоге. Удаляются строки пакета и незавершённые загрузки.</p>
+        <Button type="button" variant="outline" disabled={removingBusy} onClick={()=>{cancellation.current=removeRows([removeTarget]);}}>Только эту строку</Button>
+      </Confirm>}
       {emojis.error&&<ErrorNotice error={emojis.error} retry={emojis.reload}/>}
       {exclude&&<Confirm title="Исключить отклонённый файл?" busy={false} onCancel={()=>setExclude(null)} confirmLabel="Исключить файл" onConfirm={()=>{
         changeRow(exclude,row=>row.rejectedFile&&!row.mediaId&&!row.attempt?{...row,excluded:true,selected:false,status:"excluded"}:row);setExclude(null);

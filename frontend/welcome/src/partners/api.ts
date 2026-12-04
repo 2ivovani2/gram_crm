@@ -186,6 +186,7 @@ export async function partnersApi<T>(
   path: string,
   options: RequestInit = {},
   admin: ApiScope = false,
+  timeoutMs?: number,
 ): Promise<T> {
   const headers = new Headers(options.headers);
   const mutation = options.method && !["GET", "HEAD"].includes(options.method);
@@ -208,10 +209,11 @@ export async function partnersApi<T>(
   const controller = new AbortController();
   const timeout = window.setTimeout(
     () => controller.abort(),
-    options.body instanceof FormData ? 120000 : 12000,
+    timeoutMs ?? (options.body instanceof FormData ? 120000 : 12000),
   );
   const abort = () => controller.abort();
   options.signal?.addEventListener("abort", abort, { once: true });
+  if(options.signal?.aborted)controller.abort();
   try {
     const response = await fetch(
       `${admin === true ? "/api/admin/v1/partners" : "/api/v1"}${path}`,

@@ -8,6 +8,7 @@ import random
 import secrets
 import signal
 import tempfile
+import time
 from datetime import datetime, timedelta
 from functools import lru_cache
 from pathlib import Path
@@ -1083,10 +1084,18 @@ async def work(settings: Settings, *, stop: asyncio.Event | None = None) -> None
 
         async def housekeeping() -> None:
             from .maintenance import cleanup_tick, terminal_metrics
+            from .media_framing import cleanup_cancelled_media
+            media_cleanup_at = 0.0
             while not stop.is_set():
                 LOOP_HEARTBEAT.labels("housekeeping").set_to_current_time()
                 removed = 0
                 if not paused:
+                    if time.monotonic() >= media_cleanup_at:
+                        media_cleanup_at = time.monotonic() + 60
+                        try:
+                            await cleanup_cancelled_media(sessions, settings)
+                        except Exception:
+                            logger.warning("partners_cancelled_media_cleanup_unavailable")
                     for queue in ("inbox", "outbox", "sessions"):
                         if paused or stop.is_set():
                             break

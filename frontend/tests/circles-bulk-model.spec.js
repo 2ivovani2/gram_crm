@@ -41,3 +41,19 @@ test('restored uncertain save keeps frozen body, rejects corrupted partial paylo
   });
   expect(result).toMatchObject({status:'interrupted',uncertain:true,damaged:true,duplicates:true,attempt:{price_cents:100,stars_price:50,rub_price_cents:10000}});
 });
+
+
+test('crop geometry keeps a square inside content after every rotation, with automatic 5% downward offset',async({page})=>{
+  await page.goto(`${origin}/admin.html`);
+  const result=await page.evaluate(async()=>{
+    const m=await import('/src/circles-video-framing.ts');
+    const auto=m.cropGeometry(100,200);const original={x:.2,y:.8,zoom:2,mode:'manual',rotation:0,bounds:{x:.1,y:.1,width:.8,height:.8}};
+    let crop=original;const frames=[];
+    for(let i=0;i<4;i++){crop=m.rotateCrop(crop,1);const g=m.cropGeometry(100,200,crop);frames.push(g.x>=0&&g.y>=0&&g.x+g.size<=g.width&&g.y+g.size<=g.height);}
+    const pixels=new Uint8ClampedArray(10*10*4);for(let y=2;y<8;y++)for(let x=1;x<9;x++){const i=(y*10+x)*4;pixels[i]=255;pixels[i+3]=255;}
+    return {auto,roundtrip:crop,original,frames,bounds:m.detectFrameBounds(pixels,10,10),dark:m.detectFrameBounds(new Uint8ClampedArray(400),10,10)};
+  });
+  expect(result.auto.x).toBe(0);expect(result.auto.y).toBe(60);expect(result.auto.size).toBe(100);
+  expect(result.roundtrip).toEqual(result.original);expect(result.frames).toEqual([true,true,true,true]);
+  expect(result.bounds).toEqual({x:.1,y:.2,width:.8,height:.6});expect(result.dark).toBeUndefined();
+});

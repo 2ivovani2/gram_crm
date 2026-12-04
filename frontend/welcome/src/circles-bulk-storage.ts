@@ -156,6 +156,20 @@ export async function loadBulkDraft<T>(account: string): Promise<T | null> {
   } catch (error) { throw storageError(error, "восстановить"); }
 }
 
+/** Remove bytes only after the remaining journal is durably saved. */
+export async function pruneBulkFiles(account:string):Promise<void>{
+  const metadata=localStorage.getItem(journalKey(account));if(!metadata)return;
+  const ids=new Set<string>();
+  function collect(value:unknown){if(!value||typeof value!=="object")return;
+    if(FILE_REF in value)ids.add(String((value as Record<string,unknown>)[FILE_REF]));
+    else for(const child of Object.values(value))collect(child);
+  }
+  collect(JSON.parse(metadata));
+  await inStore("readwrite",store=>{const cursor=store.index("account").openCursor(IDBKeyRange.only(account));
+    cursor.onsuccess=()=>{const item=cursor.result;if(!item)return;if(!ids.has(item.value.id))item.delete();item.continue();};
+  });
+}
+
 /** Only call after the user confirms closing a fully completed package. */
 export async function closeBulkDraft(account: string): Promise<void> {
   let metadata: string | null = null, key = "";

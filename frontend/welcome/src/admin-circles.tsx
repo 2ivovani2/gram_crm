@@ -11,6 +11,7 @@ import "./admin-circles.css";
 import "./circles-analytics.css";
 import "./circles-engagement.css";
 import CirclesBulkUpload from "./circles-bulk-upload";
+import {CirclesSavedFraming} from "./circles-saved-framing";
 import {CircleCrop, CircleVideoCrop, circleUploadPath} from "./circles-video-crop";
 const CirclesAnalytics = React.lazy(() => import("./circles-analytics"));
 const CirclesReferrals = React.lazy(() => import("./circles-referrals"));
@@ -247,8 +248,8 @@ function ClipPreview({ url, duration, trimmed, size }: {
   </figure>;
 }
 
-function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
-  kind: ItemType; row?: RecordRow; author?: RecordRow; canPrice: boolean; done: () => void; cancel: () => void; setDirty: (dirty: boolean) => void;
+function Editor({ kind, row, author, canPrice, done, cancel, setDirty, mediaSaved }: {
+  kind: ItemType; row?: RecordRow; author?: RecordRow; canPrice: boolean; done: () => void; cancel: () => void; setDirty: (dirty: boolean) => void; mediaSaved?:()=>void;
 }) {
   const mutation = useMutation(true);
   const upload = useMutation(true);
@@ -439,6 +440,8 @@ function Editor({ kind, row, author, canPrice, done, cancel, setDirty }: {
           </div>
           {upload.error && <ErrorNotice error={upload.error} />}
         </>}
+        {row&&<CirclesSavedFraming clipId={String(row.id)} disabled={busy||upload.busy} onDirty={()=>setDirty(true)}
+          onSaved={saved=>{setMedia(saved.id);setPreview(saved.preview_url);setPrepared(saved);setFile(null);mediaSaved?.();}}/>}
         {preview && <ClipPreview url={preview} duration={prepared?.duration_seconds ?? row?.duration_seconds}
           size={prepared?.size_bytes ?? row?.size_bytes} trimmed={prepared?.was_trimmed ?? row?.was_trimmed} />}
       </>}
@@ -534,7 +537,7 @@ function Catalogue({ kind, access, dirty, guard, author, openClips, retained = (
   };
   const editor = edit && <Editor key={edit === "create" ? "create" : edit.id} kind={kind}
     row={edit === "create" ? undefined : edit} setDirty={dirty} author={author} canPrice={allowed(access, "pricing.manage")}
-    done={() => { finish(); res.reload(); }} cancel={() => guard(finish)} />;
+    mediaSaved={res.reload} done={() => { finish(); res.reload(); }} cancel={() => guard(finish)} />;
   const selectedIndex = edit && edit !== "create" ? res.data?.items.findIndex(item => item.id === edit.id) ?? -1 : -1;
   const next = selectedIndex >= 0 ? res.data?.items[selectedIndex + 1] : undefined;
   return <section>

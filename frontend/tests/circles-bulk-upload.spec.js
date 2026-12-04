@@ -135,7 +135,7 @@ test('default author affects new files only, rejects empty files by name and pre
   await expect(batch.getByLabel('Автор кружка 1',{exact:true})).toHaveValue('1');await batch.getByLabel('Автор кружка 2',{exact:true}).selectOption('2');
   await batch.getByLabel('Автор по умолчанию',{exact:true}).selectOption('2');await add(page,[{...files[0],name:'Третье.mp4'}]);
   await expect(batch.getByLabel('Автор кружка 1',{exact:true})).toHaveValue('1');await expect(batch.getByLabel('Автор кружка 2',{exact:true})).toHaveValue('2');await expect(batch.getByLabel('Автор кружка 3',{exact:true})).toHaveValue('2');
-  await batch.getByRole('button',{name:'Убрать файл Первый.mp4',exact:true}).click();await expect(batch.locator('tbody tr')).toHaveCount(2);
+  await batch.getByRole('button',{name:'Удалить из загрузки Первый.mp4',exact:true}).click();await page.getByRole('dialog').getByRole('button',{name:'Только эту строку',exact:true}).click();await expect(batch.locator('tbody tr')).toHaveCount(2);
   await expect(batch.getByLabel('Название кружка 1',{exact:true})).toHaveValue('Второй');await expect(batch.getByLabel('Порядок кружка 1',{exact:true})).toHaveValue('1');
 });
 
@@ -170,10 +170,11 @@ test('manual crop survives reload, remains per file and reaches the upload reque
   const batch=panel(page);
   await batch.getByRole('button',{name:'Выбрать область framing.mp4',exact:true}).click();
   const zoom=batch.getByRole('slider',{name:/Масштаб/});await expect(zoom).toBeEnabled();await zoom.focus();await zoom.press('End');
+  await batch.getByRole('button',{name:'Сохранить область файла',exact:true}).click();
   await expect(batch.getByText('Выбрана область · 4.00×')).toBeVisible();
   await page.reload();await expect(batch.getByText('Выбрана область · 4.00×')).toBeVisible();
   await upload(page);await expect(batch.getByText('Сохранено 2 · исключено 0 · всего 2')).toBeVisible();
-  expect(crops.map(v=>v?JSON.parse(v):null)).toEqual([{x:.5,y:.5,zoom:4},null]);
+  expect(crops.map(v=>v?JSON.parse(v):null)).toEqual([{x:.5,y:.5,zoom:4,mode:'manual',rotation:0},null]);
 });
 
 for(const width of [390,430,1440])test(`single upload chooses area and invalidates prepared preview ${width}`,async({page},testInfo)=>{
@@ -185,10 +186,90 @@ for(const width of [390,430,1440])test(`single upload chooses area and invalidat
   const zoom=editor.getByRole('slider',{name:/Масштаб/});await expect(zoom).toBeEnabled();await zoom.focus();await zoom.press('End');
   await expect.poll(()=>editor.getByLabel('Выбор области исходного видео').evaluate(v=>v.readyState)).toBeGreaterThanOrEqual(2);
   await editor.getByRole('button',{name:'Загрузить и обработать',exact:true}).click();
-  await expect(editor.getByText('Готово к проверке')).toBeVisible();expect(JSON.parse(paths[0])).toEqual({x:.5,y:.5,zoom:4});
+  await expect(editor.getByText('Готово к проверке')).toBeVisible();expect(JSON.parse(paths[0])).toEqual({x:.5,y:.5,zoom:4,mode:'manual',rotation:0});
   await zoom.focus();await zoom.press('Home');
   await expect(editor.getByRole('button',{name:'Загрузить и обработать',exact:true})).toBeVisible();
   const rect=await editor.locator('.circles-crop-frame').boundingBox();expect(rect.width).toBeLessThanOrEqual(320.1);
   expect(await editor.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBeTruthy();
   await page.screenshot({path:testInfo.outputPath(`crop-${width}.png`)});
+});
+
+
+test('interrupt cancels unfinished rows, keeps committed clips and closes the package',async({page})=>{
+  let saves=0,uploads=0,cancels=0;let release;
+  const held=new Promise(resolve=>{release=resolve;});
+  await setup(page,{media:async route=>{uploads++;if(uploads===2)await held;try{await route.fulfill({json:{id:`cancel-media-${uploads}`}});}catch{}},save:route=>route.fulfill({json:{id:++saves}})});
+  await page.route('**/media/circle-uploads/*/cancel',route=>{cancels++;return route.fulfill({json:{status:'cancelled'}});});
+  await add(page);await commonPrices(page);await upload(page);
+  await expect.poll(()=>uploads).toBe(2);await expect(panel(page).getByText('Кружок сохранён',{exact:true})).toBeVisible();
+  await panel(page).getByRole('button',{name:'Прервать обработку',exact:true}).click();
+  await page.getByRole('dialog').getByRole('button',{name:'Продолжить обработку',exact:true}).click();
+  await expect(panel(page).getByRole('button',{name:'Прервать обработку',exact:true})).toBeEnabled();
+  await panel(page).getByRole('button',{name:'Прервать обработку',exact:true}).click();
+  await page.getByRole('dialog').getByRole('button',{name:'Прервать обработку',exact:true}).click();
+  release();await expect(panel(page).getByRole('button',{name:'Загрузить несколько кружков',exact:true})).toBeVisible();
+  expect(saves).toBe(1);expect(cancels).toBe(1);
+  expect(await page.evaluate(()=>localStorage.getItem('gramly:circles:bulk:v1:task89-admin'))).toBeNull();
+});
+
+test('group removal includes completed rows, preserves the catalogue and blocks unknown cancellation retries',async({page})=>{
+  let saves=0,uploads=0,cancelled=false;
+  await setup(page,{media:route=>{uploads++;return route.fulfill({json:{id:'group-media'}});},save:route=>{saves++;return route.fulfill(saves===1?{json:{id:1}}:{status:503,json:{detail:'Неизвестный результат'}});}});
+  await page.route('**/media/circle-uploads/*/cancel',route=>route.fulfill(cancelled?{json:{status:'cancelled'}}:{status:503,json:{detail:'Повторите отмену'}}));
+  await add(page);await commonPrices(page);await upload(page);
+  await expect(panel(page).getByText('Неизвестный результат',{exact:true})).toBeVisible();
+  await panel(page).getByLabel('Выбрать файл Первый.mp4',{exact:true}).check();
+  await panel(page).getByRole('button',{name:'Удалить из загрузки Второй.mov',exact:true}).click();
+  await page.getByRole('dialog').getByRole('button',{name:'Все отмеченные',exact:true}).click();
+  await expect(panel(page).locator('tbody tr')).toHaveCount(1);
+  await expect(panel(page).getByText(/Отмена не подтверждена/)).toBeVisible();
+  await expect(panel(page).getByRole('button',{name:'Повторить выбранные незавершённые',exact:true})).toBeDisabled();
+  cancelled=true;await panel(page).getByRole('button',{name:'Удалить из загрузки Второй.mov',exact:true}).click();
+  await expect(panel(page).locator('tbody tr')).toHaveCount(0);expect(saves).toBe(2);expect(uploads).toBe(2);
+});
+
+test('framing draft is isolated, cancellation restores prior frame and four rotations preserve manual selection',async({page})=>{
+  await setup(page);await add(page,[{name:'frame.mp4',mimeType:'video/mp4',buffer:(await import('node:fs')).readFileSync(new URL('./fixtures/circle-crop.mp4',import.meta.url))}]);
+  const batch=panel(page);await batch.getByRole('button',{name:'Выбрать область frame.mp4',exact:true}).click();
+  const zoom=batch.getByRole('slider',{name:/Масштаб/});await expect(zoom).toBeEnabled();await zoom.press('End');
+  await batch.getByRole('button',{name:'Отмена настройки области',exact:true}).click();
+  await expect(batch.getByText('Выбрана область · 4.00×')).toHaveCount(0);
+  await batch.getByRole('button',{name:'Выбрать область frame.mp4',exact:true}).click();
+  await expect(zoom).toBeEnabled();await zoom.press('End');
+  for(let n=0;n<4;n++)await batch.getByRole('button',{name:'Повернуть на 90° по часовой стрелке',exact:true}).click();
+  await expect(batch.getByText('Поворот: 0°',{exact:true})).toBeVisible();
+  await batch.getByRole('button',{name:'Сохранить область файла',exact:true}).click();
+  await page.reload();await expect(batch.getByText('Выбрана область · 4.00×')).toBeVisible();
+});
+
+for(const width of [390,430,1440])test(`saved published clip reframes from master, keeps unsaved fields and retries same request ${width}`,async({page},testInfo)=>{
+  await page.setViewportSize({width,height:932});await setup(page);
+  const saved={id:71,title:'Опубликованный кружок',author_id:1,author_name:'Автор',media_id:'original-media',preview_url:'/old-video.mp4',
+    published_at:'2026-12-01T10:00:00Z',status:'published',sort_order:3,price_cents:100,rub_price_cents:10000,stars_price:70};
+  await page.route('**/api/admin/v1/partners/circles/clips*',route=>route.fulfill({json:{items:[saved],page:1,has_more:false}}));
+  await page.route('**/api/admin/v1/partners/media/raw-master',route=>route.fulfill({path:new URL('./fixtures/circle-crop.mp4',import.meta.url).pathname,contentType:'video/mp4'}));
+  const requests=[];let failure=true;
+  await page.route('**/api/admin/v1/partners/media/circles/71/framing',route=>{
+    const request=route.request();
+    if(request.method()==='GET')return route.fulfill({json:{id:'original-media',source_url:'/api/admin/v1/partners/media/raw-master',preview_url:'/old-video.mp4',legacy_source:true,crop:{x:.5,y:.5,zoom:1,rotation:0,mode:'auto'}}});
+    requests.push({key:request.headers()['idempotency-key'],body:request.postDataJSON()});
+    return route.fulfill(failure?{status:503,json:{detail:'Обработка временно недоступна'}}:{json:{id:'reframed-media',preview_url:'/reframed.mp4',source_url:'/api/admin/v1/partners/media/raw-master',duration_seconds:1,size_bytes:1234}});
+  });
+  await page.reload();await page.getByRole('button',{name:'Проверить',exact:true}).click();
+  const editor=page.getByRole('dialog',{name:'Модерация кружка'});
+  await editor.getByLabel('Название',{exact:true}).fill('Несохранённое название');
+  await editor.getByRole('button',{name:'Изменить область и поворот',exact:true}).click();
+  await expect(editor.getByRole('slider',{name:/Масштаб/})).toBeEnabled();
+  await editor.getByRole('button',{name:'Повернуть на 90° по часовой стрелке',exact:true}).click();
+  await editor.getByRole('button',{name:'Сохранить область',exact:true}).click();
+  await expect(editor.getByText('Обработка временно недоступна',{exact:true})).toBeVisible();
+  await expect(editor.getByLabel('Название',{exact:true})).toHaveValue('Несохранённое название');
+  await expect(editor.locator('video').last()).toHaveAttribute('src','/old-video.mp4');
+  failure=false;await editor.getByRole('button',{name:'Сохранить область',exact:true}).click();
+  await expect(editor.getByRole('button',{name:'Изменить область и поворот',exact:true})).toBeVisible();
+  await expect(editor.locator('video')).toHaveAttribute('src','/reframed.mp4');
+  await expect(editor.getByLabel('Название',{exact:true})).toHaveValue('Несохранённое название');
+  expect(requests[1]).toEqual(requests[0]);expect(requests[0].body.crop.rotation).toBe(90);
+  expect(await editor.evaluate(el=>el.scrollWidth<=el.clientWidth+1)).toBeTruthy();
+  await page.screenshot({path:testInfo.outputPath(`saved-framing-${width}.png`)});
 });

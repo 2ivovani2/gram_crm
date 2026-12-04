@@ -681,6 +681,9 @@ async def save(request, admin, session, resource, item_id, body):
         if resource == "tasks" and body.published and not body.reward:
             raise HTTPException(422, "Укажите награду")
         if resource == "clips":
+            if item_id is None:
+                from .media_framing import check_cancelled
+                await check_cancelled(session, admin.username, request.headers.get("Idempotency-Key", ""))
             author = await session.get(Author, body.author_id)
             media = await session.get(Media, body.media_id)
             if not author or not media or media.content_type != "video/mp4":
