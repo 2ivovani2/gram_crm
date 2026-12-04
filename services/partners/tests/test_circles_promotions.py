@@ -11,7 +11,12 @@ from test_circles import catalog, context, tap
 from test_team import admin_headers
 
 from gramly_partners import circles_bot, circles_campaigns, circles_payments, circles_promotions
-from gramly_partners.circles_campaign_models import CampaignAttempt, CampaignPolicy, CampaignRecipient, CampaignTemplate
+from gramly_partners.circles_campaign_models import (
+    CampaignAttempt,
+    CampaignPolicy,
+    CampaignRecipient,
+    CampaignTemplate,
+)
 from gramly_partners.circles_models import Author, AuthorAccess, Clip, ClipAccess, Customer, Order
 from gramly_partners.circles_promotion_models import Promotion, PromotionChange, PromotionGift
 from gramly_partners.models import Outbox, utcnow
