@@ -544,3 +544,43 @@ async def test_shared_report_inputs_preserve_period_boundaries_and_cohorts(app):
             actual = await collector.product_data(session, days, True, now, prepared)
             assert actual == expected
             assert actual['overview']['new'] == new
+
+
+async def test_promotion_snapshot_is_not_starved_by_engagement_backlog(app, monkeypatch):
+    from gramly_partners import circles_engagement_analytics, worker
+    from gramly_partners.circles_promotion_models import Promotion
+    from gramly_partners.maintenance import ReportSnapshot
+
+    settings = app.state.settings
+    settings.circles_analytics_enabled = True
+    clock = [0.0]
+    monkeypatch.setattr(collector, 'monotonic', lambda: clock[0])
+
+    async def healthy(*_):
+        return False
+
+    async def delayed_backlog(*_):
+        clock[0] = 21.0
+        return 0
+
+    monkeypatch.setattr(worker, 'hello_busy', healthy)
+    monkeypatch.setattr(circles_engagement_analytics, 'collect_pending', delayed_backlog)
+    async with app.state.sessions() as session, session.begin():
+        row = Promotion(interface_bot_id=settings.interface_bot_id, is_test=True, enabled=False,
+            notices_enabled=False, title='Promotion', message='Message', template_ids=[])
+        session.add(row)
+        await session.flush()
+        key = f'circles:promotion:{row.id}'
+
+    def response(request):
+        query = request.url.params.get('query', '')
+        return httpx.Response(200, json={'status': 'success', 'data': {'result':
+            [{'value': [1, '2' if 'kube_deployment_spec_replicas' in query else '0']}]
+            if 'partners_hello_paused' in query or 'kube_deployment_spec_replicas' in query else []}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as client:
+        assert await collector.collect(app.state.sessions, client, settings)
+    async with app.state.sessions() as session:
+        snapshot = await session.get(ReportSnapshot, key)
+        assert snapshot is not None
+        assert snapshot.payload['complete'] and snapshot.payload['source_at']

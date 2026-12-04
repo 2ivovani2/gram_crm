@@ -666,6 +666,12 @@ async def collect(sessions, client, settings, *, now=None):
                 await limits(lock_session)
                 await roll_finance(lock_session, now)
                 state = await coverage(lock_session, now, expected_writers=expected_writers)
+            # Publish the small current promotion snapshot before draining older campaign changes.
+            from .circles_promotions import collect as collect_promotions
+            if monotonic() - started < 20:
+                async with lock_session.begin():
+                    await limits(lock_session)
+                    await collect_promotions(lock_session, now)
             from .circles_engagement_analytics import collect_pending
             # At 1 recipient/sec the durable journal has >=2700 changes per run.
             # Drain short 500-row transactions within the same connection/deadline.
@@ -677,11 +683,6 @@ async def collect(sessions, client, settings, *, now=None):
                     engagement_count = await collect_pending(lock_session, settings, now, state)
                 if engagement_count is None or engagement_count < 500:
                     break
-            from .circles_promotions import collect as collect_promotions
-            if monotonic() - started < 20:
-                async with lock_session.begin():
-                    await limits(lock_session)
-                    await collect_promotions(lock_session, now)
             for realm in (False, True):
                 if realm == (settings.payment_environment == "test") and monotonic() - started < 20:
                     from .circles_workspace import collect_slices
