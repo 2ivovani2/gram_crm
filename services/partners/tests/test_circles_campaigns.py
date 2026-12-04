@@ -687,10 +687,10 @@ async def test_news_fanout_is_batched_resumable_and_single_template_does_not_sta
         await campaigns.record_publication(session, settings, 'clip', clip)
     assert await campaigns.tick(sessions, settings, keys)
     async with sessions() as session:
-        assert await session.scalar(select(func.count()).select_from(CampaignRecipient)) == 10
+        assert await session.scalar(select(func.count()).select_from(CampaignRecipient)) == campaigns.RECIPIENT_BATCH
         assert await session.scalar(select(func.count()).select_from(CampaignRecipient).where(
-            CampaignRecipient.outbox_id.is_not(None))) == 10
-    for step in (1, 2):
+            CampaignRecipient.outbox_id.is_not(None))) == campaigns.RECIPIENT_BATCH
+    for step in range(1, 25 // campaigns.RECIPIENT_BATCH):
         monkeypatch.setattr(campaigns, 'utcnow', lambda step=step: now+timedelta(seconds=step*(campaigns.PLANNING_INTERVAL_SECONDS+1)))
         assert await campaigns.tick(sessions, settings, keys)
     async with sessions() as session:
@@ -730,31 +730,50 @@ async def test_disabled_scheduled_news_releases_capacity_and_does_not_replay(app
         assert (await session.get(CampaignRecipient, ident)).status == 'cancelled'
 
 
-async def test_news_batch_keeps_each_recipient_payload_and_bounds_sql(app, monkeypatch):
+@pytest.mark.parametrize('kind', ['clip', 'task'])
+async def test_news_batch_keeps_each_recipient_payload_and_bounds_sql(app, monkeypatch, kind):
+    from gramly_partners.circles_models import ClipAccess, Task, TaskChannelClaim
+
     sessions, settings, keys, now, clip, _ = await setup(app, monkeypatch, range(301, 311))
     async with sessions() as session, session.begin():
-        await campaigns.record_publication(session, settings, 'clip', clip)
-    statements = []
+        owner = await session.scalar(select(Customer).order_by(Customer.id).limit(1))
+        if kind == 'clip':
+            session.add(ClipAccess(customer_id=owner.id, clip_id=clip, access_kind='permanent'))
+            resource_id = clip
+        else:
+            task = Task(title='Task', kind='channel', target=1, reward_kind='views', reward=1,
+                published=True, is_test=True, channel_id=-100123, channel_url='https://t.me/example',
+                channel_check_status='ready', channel_bot_id=settings.interface_bot_id)
+            session.add(task)
+            await session.flush()
+            session.add(TaskChannelClaim(customer_id=owner.id, channel_id=task.channel_id, task_id=task.id, reward=1))
+            resource_id = task.id
+        await campaigns.record_publication(session, settings, kind, resource_id)
+        owned_id = owner.id
     engine = sessions.kw['bind'].sync_engine
+    for step in range(2):
+        statements = []
 
-    def capture(connection, cursor, statement, parameters, context, executemany):
-        statements.append(statement)
+        def capture(connection, cursor, statement, parameters, context, executemany, statements=statements):
+            statements.append(statement)
 
-    sql_event.listen(engine, 'before_cursor_execute', capture)
-    try:
-        assert await campaigns.tick(sessions, settings, keys)
-    finally:
-        sql_event.remove(engine, 'before_cursor_execute', capture)
-    assert len(statements) <= 30, statements
+        monkeypatch.setattr(campaigns, 'utcnow', lambda step=step: now + timedelta(seconds=step*6))
+        sql_event.listen(engine, 'before_cursor_execute', capture)
+        try:
+            assert await campaigns.tick(sessions, settings, keys)
+        finally:
+            sql_event.remove(engine, 'before_cursor_execute', capture)
+        assert len(statements) <= 30, statements
     async with sessions() as session:
         rows = (await session.execute(select(CampaignRecipient, Outbox, Customer)
             .join(Outbox, Outbox.id == CampaignRecipient.outbox_id)
             .join(Customer, Customer.id == CampaignRecipient.customer_id))).all()
-        assert len(rows) == 10
+        assert len(rows) == 9
         for recipient, row, user in rows:
             payload = json.loads(keys.decrypt(row.payload_ciphertext))
             assert row.chat_id == payload['chat_id'] == user.telegram_id
             assert payload['_circles_notice']['recipient_id'] == recipient.id
-            assert recipient.status == 'queued' and recipient.target.startswith('author:')
+            assert user.id != owned_id
+            assert recipient.status == 'queued' and recipient.target.startswith('author:' if kind == 'clip' else 'task:')
             assert await session.scalar(select(CampaignChange.id).where(
                 CampaignChange.recipient_id == recipient.id, CampaignChange.event == 'queued'))

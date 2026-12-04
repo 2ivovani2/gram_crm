@@ -53,15 +53,15 @@ async def active(session, settings=None):
 def candidates(user, exclude=None):
     unseen = select(Clip.id).where(Clip.author_id == Author.id, Clip.published_at.is_not(None),
         Clip.archived_at.is_(None), ~select(ClipAccess.clip_id).where(ClipAccess.customer_id == user.id,
-            ClipAccess.clip_id == Clip.id, ClipAccess.access_kind == "permanent").exists()).exists()
+            ClipAccess.clip_id == Clip.id, ClipAccess.access_kind == "permanent").correlate_except(ClipAccess).exists()).exists()
     return select(Author.id).where(Author.published, Author.resale_allowed,
         Author.telegram_username.is_not(None), Author.telegram_username != "",
         or_(Author.rub_price_cents > 0, Author.price_cents > 0), unseen,
         Author.id != exclude if exclude is not None else True,
         ~select(Order.id).where(Order.customer_id == user.id, Order.kind == "author",
-            Order.target_id == Author.id, Order.status == "paid").exists(),
+            Order.target_id == Author.id, Order.status == "paid").correlate_except(Order).exists(),
         ~select(PromotionGift.order_id).where(PromotionGift.customer_id == user.id,
-            PromotionGift.author_id == Author.id, PromotionGift.purchase.is_not(None)).exists())
+            PromotionGift.author_id == Author.id, PromotionGift.purchase.is_not(None)).correlate_except(PromotionGift).exists())
 
 
 async def attach(session, user, kind, offer):

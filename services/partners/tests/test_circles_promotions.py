@@ -339,6 +339,37 @@ async def test_settled_referral_facts_are_reused_without_double_count(app):
         assert totals['merchant_fee_micro']==10000 and totals['valuations']==1
 
 
+async def test_batched_eligibility_is_private_to_each_customer(app):
+    sessions, settings, keys, author, clip = await setup(app)
+    now = utcnow()
+    for actor in (302, 303, 304):
+        await tap(sessions, settings, keys, actor, at=now-timedelta(hours=1))
+    async with sessions() as session, session.begin():
+        users = {u.telegram_id: u for u in await session.scalars(select(Customer))}
+        authors = list(await session.scalars(select(Author.id).order_by(Author.id)))
+        session.add(ClipAccess(customer_id=users[301].id, clip_id=clip, access_kind='permanent'))
+        for actor, ident, target in ((303, 'existing-payment', author), (304, 'existing-gift-source', authors[1])):
+            session.add(Order(id=ident, customer_id=users[actor].id, kind='author', target_id=target,
+                units=1, provider='crypto_pay', price_cents=900, is_test=False, status='paid',
+                purchase={'version': 1, 'author_id': target},
+                expires_at=now+timedelta(hours=1)))
+        await session.flush()
+        session.add(PromotionGift(order_id='existing-gift-source', promotion_id=1,
+            customer_id=users[304].id, interface_bot_id=settings.interface_bot_id, is_test=False,
+            version=1, status='issued', author_id=author, purchase={'author_id': author}, due_at=now))
+        await session.execute(update(Outbox).values(status='cancelled'))
+    async with sessions() as session:
+        eligible = dict((await session.execute(select(Customer.telegram_id,
+            func.array(circles_promotions.candidates(Customer).correlate(Customer)
+                .order_by(Author.id).limit(10).scalar_subquery())))).all())
+        assert eligible == {301: authors[1:], 302: authors, 303: authors[1:], 304: [authors[2]]}
+    assert await circles_campaigns.tick(sessions, settings, keys)
+    async with sessions() as session:
+        recipients = set(await session.scalars(select(Customer.telegram_id).join(CampaignRecipient,
+            CampaignRecipient.customer_id == Customer.id)))
+        assert recipients == {301, 302, 303}
+
+
 @pytest.mark.skipif(os.environ.get('PARTNERS_PROMOTION_LOAD_CHECK')!='1',reason='Opt in on an idle isolated database')
 async def test_promotion_p95_budget(app,tmp_path):
     sessions,settings,keys,author,clip=await setup(app)

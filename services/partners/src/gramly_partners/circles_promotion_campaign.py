@@ -56,7 +56,7 @@ async def tick(session, settings, keyring, waiting_count, now):
     busy=select(CampaignRecipient.id).where(CampaignRecipient.customer_id == Customer.id,
         CampaignRecipient.interface_bot_id == settings.interface_bot_id,
         CampaignRecipient.status.in_(("queued","sending"))).exists()
-    from .circles_campaigns import IDLE, enqueue_notices
+    from .circles_campaigns import IDLE, RECIPIENT_BATCH, enqueue_notices
     last = select(CampaignRecipient.attempted_at).join(Campaign).where(
         Campaign.promotion_id == promo.id, CampaignRecipient.customer_id == Customer.id,
         CampaignRecipient.attempted_at.is_not(None)).order_by(CampaignRecipient.attempted_at.desc()).limit(1).correlate(Customer)
@@ -67,7 +67,7 @@ async def tick(session, settings, keyring, waiting_count, now):
         last.scalar_subquery(), previous.scalar_subquery()).where(Customer.id > campaign.recipient_cursor,
         Customer.interface_bot_id == settings.interface_bot_id,Customer.is_test == promo.is_test,
         ~Customer.delivery_blocked,Customer.last_activity_at <= now-IDLE,~existing,~busy,
-        ~paid(promo.id,Customer.id)).order_by(Customer.id).limit(min(10,200-waiting_count))
+        ~paid(promo.id,Customer.id)).order_by(Customer.id).limit(min(RECIPIENT_BATCH,200-waiting_count))
         .with_for_update(of=Customer, skip_locked=True))).all())
     if not users:
         campaign.recipient_cursor=0

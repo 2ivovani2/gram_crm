@@ -24,6 +24,7 @@ from .interface_transport import activated, origin
 from .models import Outbox, utcnow
 
 PLANNING_INTERVAL_SECONDS = 5
+RECIPIENT_BATCH = 5  # Match the shared 1/s send rate over one planner interval.
 MAX_PER_DAY = 4
 INTERVAL = timedelta(hours=4)
 IDLE = timedelta(minutes=30)
@@ -106,7 +107,7 @@ def task_query(session, user, resource_ids=None):
         Task.is_test == user.is_test, Task.channel_check_status == 'ready',
         Task.channel_bot_id == user.interface_bot_id,
         ~select(TaskChannelClaim.task_id).where(TaskChannelClaim.customer_id == user.id,
-                                       TaskChannelClaim.channel_id == Task.channel_id).exists())
+            TaskChannelClaim.channel_id == Task.channel_id).correlate_except(TaskChannelClaim).exists())
     if resource_ids is not None:
         query = query.where(Task.id.in_(resource_ids))
     return query.order_by(Task.id.desc()).limit(1)
@@ -122,7 +123,7 @@ def clip_query(user, resource_ids=None):
     query = select(Clip.author_id).join(Author).where(Author.published,
         Clip.published_at.is_not(None), Clip.archived_at.is_(None),
         ~select(ClipAccess.clip_id).where(ClipAccess.customer_id == user.id,
-            ClipAccess.clip_id == Clip.id, ClipAccess.access_kind == 'permanent').exists())
+            ClipAccess.clip_id == Clip.id, ClipAccess.access_kind == 'permanent').correlate_except(ClipAccess).exists())
     if resource_ids is not None:
         query = query.where(Clip.id.in_(resource_ids))
     return query.order_by(Clip.id.desc()).limit(1)
@@ -335,7 +336,7 @@ async def news_tick(session, settings, keyring, policy, now):
             # skipped. Unique(campaign,customer) makes resume/reset harmless.
             ids = list(await session.scalars(select(Customer.id).where(Customer.id > campaign.recipient_cursor,
                 Customer.interface_bot_id == settings.interface_bot_id, Customer.is_test == realm,
-                ~Customer.delivery_blocked).order_by(Customer.id).limit(min(10, slots))))
+                ~Customer.delivery_blocked).order_by(Customer.id).limit(min(RECIPIENT_BATCH, slots))))
             if ids:
                 created = list(await session.scalars(insert(CampaignRecipient).values([dict(campaign_id=campaign.id, customer_id=ident,
                     interface_bot_id=settings.interface_bot_id, is_test=realm, template_id=options[0].id,
@@ -363,7 +364,7 @@ async def news_tick(session, settings, keyring, policy, now):
         .join(Customer, Customer.id == CampaignRecipient.customer_id).where(
         CampaignRecipient.interface_bot_id == settings.interface_bot_id, CampaignRecipient.is_test == realm,
         CampaignRecipient.status == 'scheduled', Campaign.kind.in_(kinds), ~busy).order_by(
-            case((Campaign.kind == 'task', 0), else_=1), Campaign.created_at, CampaignRecipient.id).limit(10)
+            case((Campaign.kind == 'task', 0), else_=1), Campaign.created_at, CampaignRecipient.id).limit(RECIPIENT_BATCH)
         .with_for_update(of=CampaignRecipient, skip_locked=True))).all())
     customer_ids = [row[1].id for row in scheduled]
     if customer_ids:
