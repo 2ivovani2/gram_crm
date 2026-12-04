@@ -221,20 +221,26 @@ def recurring_attempts(customer_id, now):
     ).order_by(CampaignAttempt.at.desc()).limit(4)
 
 
-async def enqueue_notice(session, settings, keyring, user, recipient, template, kind):
+def notice_values(settings, keyring, user, recipient, template, kind):
     button = 'Выбрать анкету + подарок' if kind == 'promotion' else 'Получить просмотры' if recipient.target.startswith('task:') else 'Выбрать просмотры' if recipient.target.startswith('shop:') else 'Смотреть кружки'
-    row = Outbox(chat_id=user.telegram_id, interface_bot_id=settings.interface_bot_id,
+    return dict(chat_id=user.telegram_id, interface_bot_id=settings.interface_bot_id,
         method='sendMessage', circles_notice=True, payload_ciphertext=keyring.encrypt(json.dumps({
             'chat_id': user.telegram_id, 'text': render_text(template, 'message'), 'parse_mode': 'HTML',
             'reply_markup': markup([[(button, f'campaign:{recipient.id}:open',
                 'tasks' if recipient.target.startswith('task:') else 'watch', 'success')]]),
             '_circles_notice': {'policy': 3, 'recipient_id': recipient.id, 'customer_id': user.id,
                                 'revision': user.notice_revision, 'kind': kind}})))
-    recipient.status, recipient.template_id = 'queued', template.id
-    session.add(row)
-    await session.flush()
-    recipient.outbox_id = row.id
-    changed(session, recipient, 'queued')
+
+
+async def enqueue_notices(session, settings, keyring, notices):
+    if not notices:
+        return
+    # RETURNING preserves the association without flushing the whole session per recipient.
+    ids = list(await session.scalars(insert(Outbox).returning(Outbox.id, sort_by_parameter_order=True),
+        [notice_values(settings, keyring, *notice) for notice in notices]))
+    for ident, (_, recipient, template, _) in zip(ids, notices, strict=True):
+        recipient.status, recipient.template_id, recipient.outbox_id = 'queued', template.id, ident
+        changed(session, recipient, 'queued')
 
 
 async def preempt_recurring(session, settings, keyring, customer_ids=None):
@@ -345,25 +351,36 @@ async def news_tick(session, settings, keyring, policy, now):
         prior.customer_id == CampaignRecipient.customer_id, prior.interface_bot_id == settings.interface_bot_id,
         prior.status.in_(('queued', 'sending')),
         or_(prior.status == 'sending', prior_campaign.kind != 'recurring')).exists()
-    scheduled = list(await session.scalars(select(CampaignRecipient).join(Campaign).where(
+    previous = select(prior.template_id).where(prior.customer_id == Customer.id,
+        prior.attempted_at.is_not(None)).order_by(prior.attempted_at.desc()).limit(1).correlate(Customer)
+    publications = select(CampaignPublication.resource_id).where(
+        CampaignPublication.campaign_id == CampaignRecipient.campaign_id).correlate(CampaignRecipient)
+    task = task_query(session, Customer, publications)
+    scheduled = list((await session.execute(select(CampaignRecipient, Customer, Campaign,
+        previous.scalar_subquery(), task.correlate(Customer, CampaignRecipient).scalar_subquery() if task is not None else literal(None),
+        clip_query(Customer, publications).correlate(Customer, CampaignRecipient).scalar_subquery())
+        .join(Campaign, Campaign.id == CampaignRecipient.campaign_id)
+        .join(Customer, Customer.id == CampaignRecipient.customer_id).where(
         CampaignRecipient.interface_bot_id == settings.interface_bot_id, CampaignRecipient.is_test == realm,
         CampaignRecipient.status == 'scheduled', Campaign.kind.in_(kinds), ~busy).order_by(
             case((Campaign.kind == 'task', 0), else_=1), Campaign.created_at, CampaignRecipient.id).limit(10)
-        .with_for_update(of=CampaignRecipient, skip_locked=True)))
-    promoted = 0
-    for recipient in scheduled:
-        user = await session.get(Customer, recipient.customer_id)
-        current = await session.get(Campaign, recipient.campaign_id)
+        .with_for_update(of=CampaignRecipient, skip_locked=True))).all())
+    customer_ids = [row[1].id for row in scheduled]
+    if customer_ids:
+        await preempt_recurring(session, settings, keyring, customer_ids)
+    occupied = set(await session.scalars(select(CampaignRecipient.customer_id).where(
+        CampaignRecipient.customer_id.in_(customer_ids),
+        CampaignRecipient.interface_bot_id == settings.interface_bot_id,
+        CampaignRecipient.status.in_(('queued', 'sending'))))) if customer_ids else set()
+    notices = []
+    for recipient, user, current, previous_template, task_id, author_id in scheduled:
         if not await available(session, settings, user):
             recipient.status = 'cancelled'
             changed(session, recipient, 'cancelled')
             continue
-        await preempt_recurring(session, settings, keyring, [user.id])
-        if await session.scalar(select(CampaignRecipient.id).where(CampaignRecipient.customer_id == user.id,
-                CampaignRecipient.interface_bot_id == settings.interface_bot_id,
-                CampaignRecipient.status.in_(('queued', 'sending'))).limit(1)):
+        if user.id in occupied:
             continue
-        target = await target_for(session, user, current)
+        target = (f'task:{task_id}' if task_id else None) if current.kind == 'task' else (f'author:{author_id}' if author_id else None)
         if not target:
             recipient.status = 'cancelled'
             changed(session, recipient, 'cancelled')
@@ -371,14 +388,12 @@ async def news_tick(session, settings, keyring, policy, now):
         options = by_kind['task' if current.kind == 'task' else 'clips']
         if not options:
             continue
-        previous = await session.scalar(select(CampaignRecipient.template_id).where(
-            CampaignRecipient.customer_id == user.id, CampaignRecipient.attempted_at.is_not(None))
-            .order_by(CampaignRecipient.attempted_at.desc()).limit(1))
-        template = next((row for row in options if row.id > (previous or 0)), options[0])
+        template = next((row for row in options if row.id > (previous_template or 0)), options[0])
         recipient.target = target
-        await enqueue_notice(session, settings, keyring, user, recipient, template, current.kind)
-        promoted += 1
-    return bool(promoted or has_scheduled or any(row.status == 'scheduled' for row in created))
+        notices.append((user, recipient, template, current.kind))
+        occupied.add(user.id)
+    await enqueue_notices(session, settings, keyring, notices)
+    return bool(notices or has_scheduled or any(row.status == 'scheduled' for row in created))
 
 
 async def tick(sessions, settings, keyring):
@@ -469,7 +484,7 @@ async def tick(sessions, settings, keyring):
                 interface_bot_id=settings.interface_bot_id, is_test=realm, template_id=template.id, target=target)
             session.add(recipient)
             await session.flush()
-            await enqueue_notice(session, settings, keyring, user, recipient, template, campaign.kind)
+            await enqueue_notices(session, settings, keyring, [(user, recipient, template, campaign.kind)])
             return True
 
 

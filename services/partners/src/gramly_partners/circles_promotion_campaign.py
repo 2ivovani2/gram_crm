@@ -1,7 +1,7 @@
 """Bounded promotion fanout, sharing the existing global marketing rate lock."""
 from datetime import timedelta
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from .circles_campaign_models import Campaign, CampaignRecipient, CampaignTemplate
 from .circles_models import Customer
@@ -56,32 +56,38 @@ async def tick(session, settings, keyring, waiting_count, now):
     busy=select(CampaignRecipient.id).where(CampaignRecipient.customer_id == Customer.id,
         CampaignRecipient.interface_bot_id == settings.interface_bot_id,
         CampaignRecipient.status.in_(("queued","sending"))).exists()
-    from .circles_campaigns import IDLE, enqueue_notice
-    users=list(await session.scalars(select(Customer).where(Customer.id > campaign.recipient_cursor,
+    from .circles_campaigns import IDLE, enqueue_notices
+    last = select(CampaignRecipient.attempted_at).join(Campaign).where(
+        Campaign.promotion_id == promo.id, CampaignRecipient.customer_id == Customer.id,
+        CampaignRecipient.attempted_at.is_not(None)).order_by(CampaignRecipient.attempted_at.desc()).limit(1).correlate(Customer)
+    previous = select(CampaignRecipient.template_id).where(CampaignRecipient.customer_id == Customer.id,
+        CampaignRecipient.attempted_at.is_not(None)).order_by(CampaignRecipient.attempted_at.desc()).limit(1).correlate(Customer)
+    users=list((await session.execute(select(Customer,
+        func.array(candidates(Customer).correlate(Customer).limit(2).scalar_subquery()),
+        last.scalar_subquery(), previous.scalar_subquery()).where(Customer.id > campaign.recipient_cursor,
         Customer.interface_bot_id == settings.interface_bot_id,Customer.is_test == promo.is_test,
         ~Customer.delivery_blocked,Customer.last_activity_at <= now-IDLE,~existing,~busy,
         ~paid(promo.id,Customer.id)).order_by(Customer.id).limit(min(10,200-waiting_count))
-        .with_for_update(skip_locked=True)))
+        .with_for_update(of=Customer, skip_locked=True))).all())
     if not users:
         campaign.recipient_cursor=0
         campaign.scan_complete=True
         campaign.ready_at=now+timedelta(seconds=60)
         return False
-    for user in users:
+    notices = []
+    for user, eligible, last, previous in users:
         campaign.recipient_cursor=user.id
-        if not await available(session,settings,user,campaign):
+        if len(eligible) != 2:
             continue
-        last=await latest_attempt(session,campaign,user)
         if last and last > now-INTERVAL:
             continue
-        previous=await session.scalar(select(CampaignRecipient.template_id).where(
-            CampaignRecipient.customer_id == user.id,CampaignRecipient.attempted_at.is_not(None))
-            .order_by(CampaignRecipient.attempted_at.desc()).limit(1))
         template=next((t for t in templates if t.id > (previous or 0)),templates[0])
         recipient=CampaignRecipient(campaign_id=campaign.id,customer_id=user.id,
             interface_bot_id=settings.interface_bot_id,is_test=promo.is_test,template_id=template.id,
             target="promotion",created_at=now,status="queued")
         session.add(recipient)
+        notices.append((user, recipient, template, "promotion"))
+    if notices:
         await session.flush()
-        await enqueue_notice(session,settings,keyring,user,recipient,template,"promotion")
+        await enqueue_notices(session,settings,keyring,notices)
     return True

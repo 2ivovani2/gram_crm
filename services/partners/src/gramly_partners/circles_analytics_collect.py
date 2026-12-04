@@ -411,12 +411,11 @@ def conversion_results(people, finance, now):
     return {"version": 2, "tracking_since": min((p.first_seen.isoformat() for p in people), default=None), "cohorts": result}
 
 
-async def product_data(session, days, is_test, now):
+async def product_inputs(session, days, is_test, now):
     budget = [0]
     end_day = now.astimezone(MOSCOW).date() + timedelta(days=1)
     start_day = end_day - timedelta(days=days)
     previous_day = start_day - timedelta(days=days)
-    start = datetime.combine(start_day, time.min, MOSCOW)
     previous = datetime.combine(previous_day, time.min, MOSCOW)
     # The only range scans are bounded analytics tables, never message payloads or live ledgers.
     activity_query = select(AnalyticsDay).where(AnalyticsDay.is_test == is_test,
@@ -430,6 +429,22 @@ async def product_data(session, days, is_test, now):
         (AnalyticsPerson.first_seen >= previous) | AnalyticsPerson.customer_id.in_(observed)), budget)
     content = await report_rows(session, select(AnalyticsContentDay).where(AnalyticsContentDay.is_test == is_test,
         AnalyticsContentDay.day >= start_day, AnalyticsContentDay.day < end_day), budget)
+    return activity, finance, people, content
+
+
+async def product_data(session, days, is_test, now, prepared=None):
+    end_day = now.astimezone(MOSCOW).date() + timedelta(days=1)
+    start_day = end_day - timedelta(days=days)
+    previous_day = start_day - timedelta(days=days)
+    start = datetime.combine(start_day, time.min, MOSCOW)
+    previous = datetime.combine(previous_day, time.min, MOSCOW)
+    activity, finance, people, content = prepared if prepared is not None else await product_inputs(session, days, is_test, now)
+    activity = [r for r in activity if previous_day <= r.day < end_day]
+    finance = [r for r in finance if r.created_at >= previous or r.paid_at and r.paid_at >= previous]
+    observed = {r.customer_id for r in (*activity, *finance)}
+    people = [r for r in people if r.first_seen and r.first_seen >= previous or r.customer_id in observed]
+    content = [r for r in content if start_day <= r.day < end_day]
+    budget = [sum(map(len, (activity, finance, people, content)))]
     current = [r for r in activity if r.day >= start_day]
     active_days = defaultdict(set)
     for row in activity:
@@ -704,9 +719,17 @@ async def collect(sessions, client, settings, *, now=None):
             except ValueError:
                 logger.warning("circles_analytics_reactions_unavailable")
             for is_test in (False, True):
+                if monotonic() - started > 25:
+                    return True
                 from .circles_referral_analytics import period_report
                 from .circles_referral_analytics import report as referral_report
                 referral = None
+                prepared = None
+                if is_test == (settings.payment_environment == "test"):
+                    # The 7/30/90-day reports share one bounded 90-day working set.
+                    async with lock_session.begin():
+                        await limits(lock_session)
+                        prepared = await product_inputs(lock_session, 90, is_test, now)
                 if settings.circles_referrals_started_at and is_test == (settings.payment_environment == "test"):
                     async with lock_session.begin():
                         await limits(lock_session)
@@ -719,7 +742,7 @@ async def collect(sessions, client, settings, *, now=None):
                     if active_realm:
                         async with lock_session.begin():
                             await limits(lock_session)
-                            data = await product_data(lock_session, days, is_test, now)
+                            data = await product_data(lock_session, days, is_test, now, prepared)
                         for section in ("overview", "content"):
                             data[section].update(catalogue=catalogue, reactions=reactions)
                         data["referrals"] = period_report(referral, days, now) if referral else None

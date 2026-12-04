@@ -728,3 +728,33 @@ async def test_disabled_scheduled_news_releases_capacity_and_does_not_replay(app
     await campaigns.tick(sessions, settings, keys)
     async with sessions() as session:
         assert (await session.get(CampaignRecipient, ident)).status == 'cancelled'
+
+
+async def test_news_batch_keeps_each_recipient_payload_and_bounds_sql(app, monkeypatch):
+    sessions, settings, keys, now, clip, _ = await setup(app, monkeypatch, range(301, 311))
+    async with sessions() as session, session.begin():
+        await campaigns.record_publication(session, settings, 'clip', clip)
+    statements = []
+    engine = sessions.kw['bind'].sync_engine
+
+    def capture(connection, cursor, statement, parameters, context, executemany):
+        statements.append(statement)
+
+    sql_event.listen(engine, 'before_cursor_execute', capture)
+    try:
+        assert await campaigns.tick(sessions, settings, keys)
+    finally:
+        sql_event.remove(engine, 'before_cursor_execute', capture)
+    assert len(statements) <= 30, statements
+    async with sessions() as session:
+        rows = (await session.execute(select(CampaignRecipient, Outbox, Customer)
+            .join(Outbox, Outbox.id == CampaignRecipient.outbox_id)
+            .join(Customer, Customer.id == CampaignRecipient.customer_id))).all()
+        assert len(rows) == 10
+        for recipient, row, user in rows:
+            payload = json.loads(keys.decrypt(row.payload_ciphertext))
+            assert row.chat_id == payload['chat_id'] == user.telegram_id
+            assert payload['_circles_notice']['recipient_id'] == recipient.id
+            assert recipient.status == 'queued' and recipient.target.startswith('author:')
+            assert await session.scalar(select(CampaignChange.id).where(
+                CampaignChange.recipient_id == recipient.id, CampaignChange.event == 'queued'))

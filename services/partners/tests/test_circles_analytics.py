@@ -524,3 +524,23 @@ async def test_unique_open_survives_a_category_move_between_days(app):
         assert content["clips"] == [{"id": 7, "open": 1}]
         assert content["authors"] == [{"id": 3, "open": 1}]
         assert {r["id"]: r["open"] for r in content["categories"]} == {"female": 1, "alt": 1}
+
+
+async def test_shared_report_inputs_preserve_period_boundaries_and_cohorts(app):
+    sessions = app.state.sessions
+    now = datetime(2026, 12, 4, 10, tzinfo=UTC)
+    async with sessions() as session, session.begin():
+        for ident, age in enumerate((1, 20, 60, 130), 1):
+            joined = now - timedelta(days=age)
+            session.add_all([AnalyticsEvent(id=f'new-{ident}', at=joined, customer_id=ident,
+                is_test=True, kind='new', data={}), AnalyticsEvent(id=f'active-{ident}',
+                at=joined+timedelta(hours=1), customer_id=ident, is_test=True, kind='active', data={})])
+    async with sessions() as session, session.begin():
+        await collector.roll_events(session, now)
+    async with sessions() as session:
+        prepared = await collector.product_inputs(session, 90, True, now)
+        for days, new in ((7, 1), (30, 2), (90, 3)):
+            expected = await collector.product_data(session, days, True, now)
+            actual = await collector.product_data(session, days, True, now, prepared)
+            assert actual == expected
+            assert actual['overview']['new'] == new
