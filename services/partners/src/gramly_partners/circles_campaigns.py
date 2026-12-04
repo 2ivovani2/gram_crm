@@ -217,7 +217,7 @@ def recurring_attempts(customer_id, now):
         CampaignRecipient.id == CampaignAttempt.recipient_id).join(Campaign,
         Campaign.id == CampaignRecipient.campaign_id).where(
         CampaignAttempt.customer_id == customer_id, CampaignAttempt.is_recurring,
-        Campaign.kind == 'recurring', CampaignAttempt.at > now-timedelta(hours=24)
+        Campaign.kind.in_(('recurring', 'promotion')), CampaignAttempt.at > now-timedelta(hours=24)
     ).order_by(CampaignAttempt.at.desc()).limit(4)
 
 

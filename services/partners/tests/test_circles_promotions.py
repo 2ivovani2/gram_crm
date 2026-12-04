@@ -11,7 +11,7 @@ from test_circles import catalog, context, tap
 from test_team import admin_headers
 
 from gramly_partners import circles_bot, circles_campaigns, circles_payments, circles_promotions
-from gramly_partners.circles_campaign_models import CampaignPolicy, CampaignRecipient, CampaignTemplate
+from gramly_partners.circles_campaign_models import CampaignAttempt, CampaignPolicy, CampaignRecipient, CampaignTemplate
 from gramly_partners.circles_models import Author, AuthorAccess, Clip, ClipAccess, Customer, Order
 from gramly_partners.circles_promotion_models import Promotion, PromotionChange, PromotionGift
 from gramly_partners.models import Outbox, utcnow
@@ -179,9 +179,13 @@ async def test_promotion_rotates_all_four_templates_before_repeating(app):
             recipient=await session.scalar(select(CampaignRecipient).order_by(CampaignRecipient.id.desc()).limit(1))
             chosen.append(recipient.template_id)
             recipient.status,recipient.attempted_at='sent',now
+            session.add(CampaignAttempt(recipient_id=recipient.id,customer_id=recipient.customer_id,at=now,is_recurring=True))
             (await session.get(Outbox,recipient.outbox_id)).status='sent'
         now+=timedelta(hours=13)
     assert chosen==expected+[expected[0]]
+    async with sessions() as session:
+        attempts=list(await session.scalars(circles_campaigns.recurring_attempts(recipient.customer_id,now-timedelta(hours=13))))
+        assert len(attempts)==2
 
 
 async def test_admin_contract_real_permission_routes_and_versions(app,client):
