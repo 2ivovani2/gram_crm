@@ -111,8 +111,12 @@ async def test_native_rotation_is_retained_and_letterbox_bounds_follow_display(t
     source,rotated=tmp_path/'base.mp4',tmp_path/'native-rotation.mp4'
     subprocess.run(['ffmpeg','-v','error','-f','lavfi','-i','color=red:s=80x120:r=4:d=2,pad=160:160:40:20:black',
         '-c:v','libx264','-pix_fmt','yuv420p',str(source)],check=True,capture_output=True)
-    subprocess.run(['ffmpeg','-v','error','-i',str(source),'-c','copy','-metadata:s:v:0','rotate=90',str(rotated)],
-                   check=True,capture_output=True)
+    # FFmpeg 6+ replaced the old output rotate tag with an input display-matrix override.
+    result=subprocess.run(['ffmpeg','-v','error','-display_rotation','90','-i',str(source),'-c','copy',str(rotated)],
+                          capture_output=True)
+    if result.returncode:
+        subprocess.run(['ffmpeg','-v','error','-y','-i',str(source),'-c','copy','-metadata:s:v:0','rotate=90',str(rotated)],
+                       check=True,capture_output=True)
     video,_,_=await media.video_info(str(rotated))
     assert abs(video['side_data_list'][0]['rotation'])==90
     bounds=await media.content_bounds(str(rotated))
