@@ -3,7 +3,7 @@ const origin=process.env.WELCOME_CATALOG_TEST_URL;
 test.skip(!origin,'Local Welcome server required');
 const at=new Date().toISOString();
 const coverage={financial:true,referrals:true,behavior:true,prepared:true,holes:0};
-const meta={source_at:at,stale:false,since:'2026-11-25',until:'2026-11-30',coverage};
+const meta={source_at:new Date(Date.now()-7*86400000).toISOString(),collected_at:at,stale:false,since:'2026-11-25',until:'2026-11-30',coverage};
 const rate={numerator:6,denominator:100,percent:6};
 const cohort={conversion:rate,repeat:{numerator:2,denominator:100,percent:2},immature:20,per_user:{rub_cents:'150',usd_cents:'10',stars:'2'},funnel:[100,80,50,30,6]};
 const report={...meta,overview:{started:120,active:80,unique_opens:32,random_users:9,repeat_random_users:3,totals:{delivery:180,trial_delivery:90,like:20,dislike:3,spin:10},
@@ -41,14 +41,16 @@ async function setup(page,{partial=false,behaviorGap=false,failed=false,permissi
   return {requests,recover:()=>{failure=false;}};
 }
 const open=(page,tab='Аналитика')=>page.goto(`${origin}/admin.html?section=GramlyPartners&circles_tab=${encodeURIComponent(tab)}`);
-for(const width of [390,430,1440])test(`workspace analytics and registries remain usable at ${width}`,async({page})=>{
+for(const width of [390,430,1440])test(`workspace analytics and registries remain usable at ${width}`,async({page},testInfo)=>{
   await page.setViewportSize({width,height:1000});const {requests}=await setup(page);
   await open(page);
   await expect(page.getByRole('heading',{name:'Пульс «Кружочков»'})).toBeVisible();
   await expect(page.getByText('Финансовые данные сверены',{exact:true})).toBeVisible();
+  await expect(page.getByText(/^Обновлено:/)).toBeVisible();
+  await expect(page.getByText(/^Самый ранний срез периода:/)).toContainText('не последнего обновления');
   await expect(page.locator('.studio-metric').filter({hasText:'Начали новый бот'}).locator('strong')).toHaveText('120');
   const nav=page.getByRole('navigation',{name:'Разделы магазина'});
-  expect(await nav.getByRole('button').allTextContents()).toEqual(['Аналитика','Рефералы','Пользователи','Платежи','Кружки','Тарифы','Задания','Уведомления']);
+  expect(await nav.getByRole('button').allTextContents()).toEqual(['Аналитика','Рефералы','Пользователи','Платежи','Кружки','Тарифы','Задания','Уведомления','Акции']);
   await page.getByLabel('Период · Москва').selectOption('30');await expect(page).toHaveURL(/cw_period=30/);
   await page.getByRole('button',{name:'Вовлечённость',exact:true}).click();
   await expect(page.getByText('Удержание D7',{exact:true})).toBeVisible();
@@ -56,7 +58,7 @@ for(const width of [390,430,1440])test(`workspace analytics and registries remai
   await expect(page.getByRole('heading',{name:'Контент за выбранный период'})).toBeVisible();
   await expect(page.getByRole('link',{name:'Кружок для проверки'})).toBeVisible();
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
-  await page.screenshot({path:`output/circles-analytics-workspace-20261130/content-${width}.png`,fullPage:true});
+  await page.screenshot({path:testInfo.outputPath('content.png'),fullPage:true});
   await page.getByRole('button',{name:'Качество',exact:true}).click();
   await expect(page.locator('.studio-metric').filter({hasText:'Кнопки · p95'}).locator('strong')).toHaveText('300 мс');
   await expect(page.locator('.studio-metric').filter({has:page.getByText('Видео · p95',{exact:true})}).locator('strong')).toHaveText('—');
@@ -67,7 +69,7 @@ for(const width of [390,430,1440])test(`workspace analytics and registries remai
   await page.getByRole('button',{name:'Финансы',exact:true}).click();
   await expect(page.getByText('Gramly до расходов',{exact:true})).toBeVisible();
   await page.getByRole('button',{name:'Привлечение',exact:true}).click();
-  await page.screenshot({path:`output/circles-analytics-workspace-20261130/referrals-${width}.png`,fullPage:true});
+  await page.screenshot({path:testInfo.outputPath('referrals.png'),fullPage:true});
   await page.getByRole('button',{name:ref.name,exact:true}).click();
   await expect(page).toHaveURL(/cw_referrer=11/);
   await expect(page.getByRole('heading',{name:'Приглашённые выбранной когорты'})).toBeVisible();
@@ -80,14 +82,14 @@ for(const width of [390,430,1440])test(`workspace analytics and registries remai
   await page.getByRole('button',{name:'order-123456',exact:true}).click();
   await expect(page.getByRole('heading',{name:'Детали платежа'})).toBeVisible();
   await page.getByRole('button',{name:'К платежам',exact:true}).click();
-  await page.screenshot({path:`output/circles-analytics-workspace-20261130/payments-${width}.png`,fullPage:true});
+  await page.screenshot({path:testInfo.outputPath('payments.png'),fullPage:true});
   await nav.getByRole('button',{name:'Пользователи',exact:true}).click();
   await page.getByRole('button',{name:user.name,exact:true}).click();
   await expect(page).toHaveURL(/cw_user=21/);await page.reload();
   await expect(page.getByRole('heading',{name:user.name,exact:true})).toBeVisible();
   await page.getByRole('button',{name:'К пользователям',exact:true}).click();
   await expect.poll(()=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth)).toBe(true);
-  await page.screenshot({path:`output/circles-analytics-workspace-20261130/users-${width}.png`,fullPage:true});
+  await page.screenshot({path:testInfo.outputPath('users.png'),fullPage:true});
   expect(requests.every(r=>r.method==='GET')).toBe(true);
 });
 test('partial coverage, retry and period keyboard preserve truthful metrics',async({page})=>{

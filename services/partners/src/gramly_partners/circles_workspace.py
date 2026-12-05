@@ -7,7 +7,7 @@ from time import monotonic
 from zoneinfo import ZoneInfo
 
 from fastapi import HTTPException
-from sqlalchemy import func, or_, select, text
+from sqlalchemy import and_, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert
 
 from .circles_analytics import parse_time
@@ -266,10 +266,16 @@ async def collect_slices(session, settings, realm, now):
     if initial:
         began = max(CUTOVER.astimezone(MOSCOW).date(), today - timedelta(days=179))
         await dirty(session, (), [(realm, began + timedelta(days=d)) for d in range((today-began).days+1)])
-    await dirty(session, (), [(realm, today - timedelta(days=d)) for d in (0, 1, 2, 7, 8, 31)])
-    # Dirty slices are incremental; the initial history is spread across bounded runs.
+    # Rolling24h/7d cohorts mature during the day; calendar retention changes once per day.
+    await dirty(session, (), [(realm, today - timedelta(days=d)) for d in (0, 1, 7)])
+    if not saved or (saved.payload or {}).get("calendar_refresh_day") != today.isoformat():
+        await dirty(session, (), [(realm, today - timedelta(days=d)) for d in (2, 8, 31)])
+    # Publish today first, then the least recently prepared work so old days cannot starve new data.
     pending = list(await session.scalars(select(AnalyticsDirty).where(AnalyticsDirty.is_test == realm)
-        .order_by(AnalyticsDirty.day).limit(3 if initial else 8)))
+        .outerjoin(AnalyticsSlice, and_(AnalyticsSlice.interface_bot_id == settings.interface_bot_id,
+            AnalyticsSlice.is_test == AnalyticsDirty.is_test, AnalyticsSlice.day == AnalyticsDirty.day))
+        .order_by(AnalyticsDirty.day != today, AnalyticsSlice.source_at.asc().nulls_first(), AnalyticsDirty.day)
+        .limit(3 if initial else 8)))
     started = monotonic()
     for item in pending:
         if monotonic() - started > 8:
@@ -287,6 +293,7 @@ async def collect_slices(session, settings, realm, now):
     valuation = await session.scalar(select(ReferralSale.order_id).where(ReferralSale.is_test == realm, ReferralSale.stage == "valuation").limit(1))
     await save(session, key, {"backfill_complete": remaining is None, "financial_complete": financial_complete,
         "referrals_complete": bool(settings.circles_referrals_started_at and valuation is None),
+        "calendar_refresh_day": today.isoformat(),
         "cutover_at": CUTOVER.isoformat(), "source_at": now.isoformat()}, now)
 
 

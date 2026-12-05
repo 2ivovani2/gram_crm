@@ -584,3 +584,38 @@ async def test_promotion_snapshot_is_not_starved_by_engagement_backlog(app, monk
         snapshot = await session.get(ReportSnapshot, key)
         assert snapshot is not None
         assert snapshot.payload['complete'] and snapshot.payload['source_at']
+
+
+async def test_workspace_is_not_skipped_when_campaign_journal_uses_its_budget(app, monkeypatch):
+    from gramly_partners import circles_engagement_analytics, circles_workspace, worker
+
+    settings = app.state.settings
+    settings.circles_analytics_enabled = True
+    clock = [0.0]
+    calls = []
+    monkeypatch.setattr(collector, "monotonic", lambda: clock[0])
+
+    async def healthy(*_):
+        return False
+
+    async def journal(*_):
+        calls.append("journal")
+        clock[0] = 21.0
+        return 0
+
+    async def workspace(*_):
+        calls.append("workspace")
+
+    monkeypatch.setattr(worker, "hello_busy", healthy)
+    monkeypatch.setattr(circles_engagement_analytics, "collect_pending", journal)
+    monkeypatch.setattr(circles_workspace, "collect_slices", workspace)
+
+    def response(request):
+        query = request.url.params.get("query", "")
+        return httpx.Response(200, json={"status": "success", "data": {"result":
+            [{"value": [1, "2" if "kube_deployment_spec_replicas" in query else "0"]}]
+            if "partners_hello_paused" in query or "kube_deployment_spec_replicas" in query else []}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as client:
+        assert await collector.collect(app.state.sessions, client, settings)
+    assert calls[:2] == ["workspace", "journal"]

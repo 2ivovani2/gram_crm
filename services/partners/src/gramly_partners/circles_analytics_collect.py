@@ -672,6 +672,12 @@ async def collect(sessions, client, settings, *, now=None):
                 async with lock_session.begin():
                     await limits(lock_session)
                     await collect_promotions(lock_session, now)
+            for realm in (False, True):
+                if realm == (settings.payment_environment == "test") and monotonic() - started < 20:
+                    from .circles_workspace import collect_slices
+                    async with lock_session.begin():
+                        await limits(lock_session)
+                        await collect_slices(lock_session, settings, realm, now)
             from .circles_engagement_analytics import collect_pending
             # At 1 recipient/sec the durable journal has >=2700 changes per run.
             # Drain short 500-row transactions within the same connection/deadline.
@@ -683,12 +689,6 @@ async def collect(sessions, client, settings, *, now=None):
                     engagement_count = await collect_pending(lock_session, settings, now, state)
                 if engagement_count is None or engagement_count < 500:
                     break
-            for realm in (False, True):
-                if realm == (settings.payment_environment == "test") and monotonic() - started < 20:
-                    from .circles_workspace import collect_slices
-                    async with lock_session.begin():
-                        await limits(lock_session)
-                        await collect_slices(lock_session, settings, realm, now)
             async with lock_session.begin():
                 await limits(lock_session)
                 financial = await lock_session.get(ReportSnapshot, "circles:finance:backfill")

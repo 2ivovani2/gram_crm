@@ -9,7 +9,7 @@ import "./circles-workspace.css";
 export type Rate={numerator:number;denominator:number;percent:number|null};
 export type Values=Record<string,number>;
 export type Coverage={financial:boolean;referrals?:boolean;behavior:boolean;prepared:boolean;holes:number;tracking_since?:string;partial_cutover_day?:boolean};
-export type Report={source_at:string|null;stale:boolean;since:string;until:string;coverage:Coverage;
+export type Report={source_at:string|null;collected_at?:string|null;stale:boolean;since:string;until:string;coverage:Coverage;
   overview:{unique_opens:number;random_users:number;repeat_random_users:number;started:number;active:number;totals:Values;series:({date:string}&Values)[];retention:Record<string,Rate>;
     cohorts:Record<string,{conversion:Rate;repeat:Rate;immature:number;per_user:Record<string,string|null>;funnel:number[]}>};
   referral_finance?:Values;
@@ -66,12 +66,13 @@ export function PeriodToolbar({children,reload,busy,sinceLabel="После пе�
     {children}{reload&&<Button variant="outline" disabled={busy} onClick={reload}>Обновить</Button>}
   </AdminDataToolbar>{error&&<p role="alert">{error}</p>}</div>;
 }
-export function CoverageNotice({data}:{data:Pick<Report,"source_at"|"stale"|"coverage"|"since"|"until">}) {
+export function CoverageNotice({data}:{data:Pick<Report,"source_at"|"collected_at"|"stale"|"coverage"|"since"|"until">}) {
   const financial=Boolean(data.coverage?.financial),behavior=Boolean(data.coverage?.behavior);
   return <div className="cw-freshness" role="status"><div><AdminStatus tone={data.stale?"warning":financial?"success":"warning"}>
     {data.stale?"Снимок устарел":financial?"Финансовые данные сверены":"Данные ещё сверяются"}</AdminStatus>
-    <span>{data.source_at?`Источник: ${date(data.source_at)} · Москва`:"Первый снимок ещё не готов"}</span></div>
+    <span>{data.collected_at?`Обновлено: ${date(data.collected_at)} · Москва`:data.source_at?`Самый ранний срез: ${date(data.source_at)} · Москва`:"Первый снимок ещё не готов"}</span></div>
     <small>{data.since} — {data.until} · обновление раз в 15 минут. {!behavior&&"Поведенческое покрытие неполное: точные конверсии и удержание не подтверждены."}</small>
+    {data.collected_at&&data.source_at&&<small>Самый ранний срез периода: {date(data.source_at)} · Москва. Это время источника среза, а не последнего обновления отчёта.</small>}
   </div>;
 }
 /** Layout/pagination adapted from Ephraim Duncan's MIT Table05 through Gramly owners. */

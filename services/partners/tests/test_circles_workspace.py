@@ -433,6 +433,46 @@ async def test_three_dirty_days_fit_the_reserved_snapshot_budget(app,monkeypatch
             assert row.source_at==now
 
 
+async def test_current_day_is_published_before_repeated_historical_refresh(app, monkeypatch):
+    from sqlalchemy import delete
+
+    from gramly_partners import circles_workspace as workspace
+
+    await seed(app)
+    sessions, settings, _ = context(app)
+    now = CUTOVER+timedelta(days=10)
+    today = now.astimezone(workspace.MOSCOW).date()
+    clock = [0]
+    processed = []
+    original = workspace.prepare_day
+
+    async def throttled(session, settings, realm, day, at):
+        processed.append(day)
+        await original(session, settings, realm, day, at)
+        clock[0] += 4
+
+    monkeypatch.setattr(workspace, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(workspace, "prepare_day", throttled)
+    async with sessions() as session, session.begin():
+        await session.execute(delete(AnalyticsDirty))
+        await save(session, f"circles:workspace:{settings.interface_bot_id}:1",
+                   {"backfill_complete": True}, now-timedelta(days=1))
+        await workspace.collect_slices(session, settings, True, now)
+    assert processed[0] == today
+    async with sessions() as session:
+        assert (await session.get(AnalyticsSlice, (settings.interface_bot_id, True, today))).source_at == now
+    # A later tick must drain the remaining history instead of requeueing the same old days.
+    for offset in (15, 30):
+        clock[0] = 0
+        processed.clear()
+        async with sessions() as session, session.begin():
+            await workspace.collect_slices(session, settings, True, now+timedelta(minutes=offset))
+        assert processed[0] == today
+    assert set(processed) == {today, today-timedelta(days=1), today-timedelta(days=7)}
+    async with sessions() as session:
+        assert not list(await session.scalars(select(AnalyticsDirty).where(AnalyticsDirty.is_test)))
+
+
 async def test_activity_invalidates_only_relevant_cohorts_and_finance_keeps_full_invalidation(app):
     from sqlalchemy import delete
 
