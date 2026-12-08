@@ -30,6 +30,8 @@ MOSCOW = ZoneInfo("Europe/Moscow")
 # Verified migration release proof; never substitute the date of a later deployment.
 CUTOVER = datetime(2026, 11, 25, 15, 35, 9, 677268, tzinfo=UTC)
 MAX_ROWS = 50_000
+# shortcut: bound prepared-period memory to 16MiB; add period rollups before this ceiling is reached.
+MAX_REPORT_BYTES = 16 * 1024 * 1024
 FIELDS = ("rub_cents", "usd_cents", "stars")
 
 
@@ -384,12 +386,20 @@ async def read(session, settings, realm, period="since", since=None, until=None,
     size = await session.scalar(select(func.sum(AnalyticsSlice.size_bytes)).where(
         AnalyticsSlice.interface_bot_id == settings.interface_bot_id, AnalyticsSlice.is_test == realm,
         AnalyticsSlice.day >= lower, AnalyticsSlice.day <= upper))
-    if size and size > 8 * 1024 * 1024:
+    if size and size > MAX_REPORT_BYTES:
         raise HTTPException(422, "Уменьшите период: превышен размер готового отчёта")
-    prepared = list(await session.scalars(select(AnalyticsSlice).where(AnalyticsSlice.interface_bot_id == settings.interface_bot_id,
-        AnalyticsSlice.is_test == realm, AnalyticsSlice.day >= lower, AnalyticsSlice.day <= upper).order_by(AnalyticsSlice.day).limit(180)))
-    if sum(len(dumps(r.payload)) for r in prepared) > 8 * 1024 * 1024:
-        raise HTTPException(422, "Уменьшите период: превышен размер готового отчёта")
+    result = await session.stream_scalars(select(AnalyticsSlice).where(AnalyticsSlice.interface_bot_id == settings.interface_bot_id,
+        AnalyticsSlice.is_test == realm, AnalyticsSlice.day >= lower, AnalyticsSlice.day <= upper)
+        .order_by(AnalyticsSlice.day).limit(180).execution_options(yield_per=1))
+    prepared, actual_size = [], 0
+    try:
+        async for row in result:
+            actual_size += len(dumps(row.payload))
+            if actual_size > MAX_REPORT_BYTES:
+                raise HTTPException(422, "Уменьшите период: превышен размер готового отчёта")
+            prepared.append(row)
+    finally:
+        await result.close()
     data = combine([(r.day, r.payload) for r in prepared], lower, upper, now, filters, basis, group)
     financial_ready = bool(saved and saved.payload.get("financial_complete"))
     collected = saved.collected_at if saved else None

@@ -560,3 +560,67 @@ async def test_referral_ledger_updates_buyer_and_entry_days_without_rebuilding_r
         assert buyer_state.started_at.astimezone(MOSCOW).date() in days
         assert now.astimezone(MOSCOW).date() in days
         assert CUTOVER.astimezone(MOSCOW).date() not in days
+
+
+@pytest.mark.parametrize('stored_size,payload_size,allowed', [(9, 9, True), (17, 1, False), (1, 17, False)])
+async def test_prepared_period_above_old_limit_streams_with_a_finite_memory_budget(stored_size, payload_size, allowed):
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from gramly_partners import circles_workspace as workspace
+
+    now = utcnow()
+    row = SimpleNamespace(day=now.astimezone(workspace.MOSCOW).date(), source_at=now,
+                          payload={'padding': 'x' * (payload_size * 1024 * 1024)})
+
+    class Stream:
+        closed = False
+        def __aiter__(self):
+            async def values():
+                yield row
+            return values()
+        async def close(self):
+            self.closed = True
+
+    stream = Stream()
+    session = SimpleNamespace(execute=AsyncMock(), scalar=AsyncMock(return_value=stored_size * 1024 * 1024),
+                              scalars=AsyncMock(return_value=[]), get=AsyncMock(return_value=None),
+                              stream_scalars=AsyncMock(return_value=stream))
+    settings = SimpleNamespace(interface_bot_id=123)
+    if allowed:
+        report = await workspace.read(session, settings, False, 'today')
+        assert report['overview']['started'] == 0
+        assert report['coverage']['prepared'] is False
+        query = session.stream_scalars.call_args.args[0]
+        assert query.get_execution_options()['yield_per'] == 1
+    else:
+        with pytest.raises(HTTPException) as error:
+            await workspace.read(session, settings, False, 'today')
+        assert error.value.status_code == 422
+    assert stream.closed == (stored_size <= 16)
+    assert session.execute.call_args_list[0].args[0].text == "SET LOCAL statement_timeout='500ms'"
+    assert session.execute.call_args_list[1].args[0].text == "SET LOCAL lock_timeout='50ms'"
+
+
+async def test_real_prepared_period_larger_than_eight_mib_remains_readable(app):
+    from json import dumps
+
+    from gramly_partners.circles_workspace import MOSCOW
+
+    sessions, settings, _ = context(app)
+    now = utcnow()
+    lower, upper = bounds('since', now=now)
+    days = (upper - lower).days + 1
+    padding = 'x' * (9 * 1024 * 1024 // days)
+    async with sessions() as session, session.begin():
+        for offset in range(days):
+            payload = {'padding': padding, 'activity': [{'id': offset + 1, 'active': 1}]}
+            session.add(AnalyticsSlice(interface_bot_id=settings.interface_bot_id, is_test=True,
+                day=lower + timedelta(days=offset), payload=payload, size_bytes=len(dumps(payload)), source_at=now))
+        await save(session, f'circles:workspace:{settings.interface_bot_id}:1',
+                   {'financial_complete': True, 'referrals_complete': True, 'backfill_complete': True}, now)
+    async with sessions() as session:
+        report = await read(session, settings, True)
+    assert report['coverage']['prepared'] and report['coverage']['financial']
+    assert not report['stale'] and report['overview']['active'] == days
+    assert report['until'] == now.astimezone(MOSCOW).date().isoformat()
