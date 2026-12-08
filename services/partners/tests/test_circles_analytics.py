@@ -619,3 +619,43 @@ async def test_workspace_is_not_skipped_when_campaign_journal_uses_its_budget(ap
     async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as client:
         assert await collector.collect(app.state.sessions, client, settings)
     assert calls[:2] == ["workspace", "journal"]
+
+
+async def test_all_product_periods_publish_before_draining_campaign_backlog(app, monkeypatch):
+    from gramly_partners import circles_engagement_analytics, worker
+
+    settings = app.state.settings
+    settings.circles_analytics_enabled = True
+    clock, calls = [0.0], []
+    monkeypatch.setattr(collector, 'monotonic', lambda: clock[0])
+    original = collector.product_data
+
+    async def healthy(*_):
+        return False
+
+    async def journal(*_):
+        calls.append('journal')
+        clock[0] = 1.0 if calls.count('journal') == 1 else 28.0
+        return 500
+
+    async def report(*args, **kwargs):
+        calls.append('report')
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(worker, 'hello_busy', healthy)
+    monkeypatch.setattr(circles_engagement_analytics, 'collect_pending', journal)
+    monkeypatch.setattr(collector, 'product_data', report)
+
+    def response(request):
+        query = request.url.params.get('query', '')
+        return httpx.Response(200, json={'status': 'success', 'data': {'result':
+            [{'value': [1, '2' if 'kube_deployment_spec_replicas' in query else '0']}]
+            if 'partners_hello_paused' in query or 'kube_deployment_spec_replicas' in query else []}})
+
+    async with httpx.AsyncClient(transport=httpx.MockTransport(response)) as client:
+        assert await collector.collect(app.state.sessions, client, settings)
+    assert calls == ['journal', 'report', 'report', 'report', 'journal']
+    async with app.state.sessions() as session:
+        for days in (7, 30, 90):
+            snapshot = await session.get(ReportSnapshot, f'circles:analytics:1:{days}:overview')
+            assert snapshot is not None and snapshot.payload['status'] == 'ready'

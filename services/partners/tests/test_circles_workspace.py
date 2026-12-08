@@ -624,3 +624,30 @@ async def test_real_prepared_period_larger_than_eight_mib_remains_readable(app):
     assert report['coverage']['prepared'] and report['coverage']['financial']
     assert not report['stale'] and report['overview']['active'] == days
     assert report['until'] == now.astimezone(MOSCOW).date().isoformat()
+
+
+async def test_fresh_pending_finance_keeps_last_prepared_numbers_visible(app):
+    from gramly_partners.circles_workspace import MOSCOW
+    from gramly_partners.maintenance import ReportSnapshot
+
+    await seed(app)
+    sessions, settings, _ = context(app)
+    now = utcnow()
+    today = now.astimezone(MOSCOW).date()
+    async with sessions() as session, session.begin():
+        saved = await session.get(ReportSnapshot, f'circles:workspace:{settings.interface_bot_id}:1')
+        saved.collected_at = now
+        saved.payload = {**saved.payload, 'financial_complete': True, 'referrals_complete': True}
+        session.add(AnalyticsDirty(is_test=True, day=today))
+    async with sessions() as session:
+        report = await read(session, settings, True, 'today')
+        assert report['coverage']['pending_days'] == [today.isoformat()]
+        assert report['coverage']['financial'] and report['coverage']['referrals']
+        assert not report['coverage']['behavior']
+    async with sessions() as session, session.begin():
+        item = await session.get(AnalyticsSlice, (settings.interface_bot_id, True, today))
+        item.source_at = now - timedelta(minutes=21)
+    async with sessions() as session:
+        report = await read(session, settings, True, 'today')
+        assert report['coverage']['pending_old']
+        assert not report['coverage']['financial'] and not report['coverage']['referrals']

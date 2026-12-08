@@ -679,16 +679,10 @@ async def collect(sessions, client, settings, *, now=None):
                         await limits(lock_session)
                         await collect_slices(lock_session, settings, realm, now)
             from .circles_engagement_analytics import collect_pending
-            # At 1 recipient/sec the durable journal has >=2700 changes per run.
-            # Drain short 500-row transactions within the same connection/deadline.
-            for _ in range(20):
-                if monotonic() - started >= 20:
-                    break
-                async with lock_session.begin():
-                    await limits(lock_session)
-                    engagement_count = await collect_pending(lock_session, settings, now, state)
-                if engagement_count is None or engagement_count < 500:
-                    break
+            # Advance campaign facts once, then reserve time for every product period.
+            async with lock_session.begin():
+                await limits(lock_session)
+                engagement_count = await collect_pending(lock_session, settings, now, state)
             async with lock_session.begin():
                 await limits(lock_session)
                 financial = await lock_session.get(ReportSnapshot, "circles:finance:backfill")
@@ -721,7 +715,7 @@ async def collect(sessions, client, settings, *, now=None):
                 logger.warning("circles_analytics_reactions_unavailable")
             for is_test in (False, True):
                 if monotonic() - started > 25:
-                    return True
+                    break
                 from .circles_referral_analytics import period_report
                 from .circles_referral_analytics import report as referral_report
                 referral = None
@@ -737,7 +731,7 @@ async def collect(sessions, client, settings, *, now=None):
                         referral = await referral_report(lock_session, 90, is_test, now)
                 for days in (7, 30, 90):
                     if monotonic() - started > 27:
-                        return True
+                        break
                     active_realm = is_test == (settings.payment_environment == "test")
                     data = dict.fromkeys(("overview", "activation", "content", "referrals"))
                     if active_realm:
@@ -770,6 +764,13 @@ async def collect(sessions, client, settings, *, now=None):
                         statement = insert(ReportSnapshot).values(reports)
                         await lock_session.execute(statement.on_conflict_do_update(index_elements=[ReportSnapshot.key],
                             set_={"payload": statement.excluded.payload, "collected_at": statement.excluded.collected_at}))
+            # Drain remaining campaign changes without starving7/30/90-day snapshots.
+            for _ in range(19):
+                if engagement_count is None or engagement_count < 500 or monotonic() - started >= 27:
+                    break
+                async with lock_session.begin():
+                    await limits(lock_session)
+                    engagement_count = await collect_pending(lock_session, settings, now, state)
             async with lock_session.begin():
                 await limits(lock_session)
                 for model, field, cutoff in ((AnalyticsEvent, AnalyticsEvent.at, now - timedelta(days=30)),
